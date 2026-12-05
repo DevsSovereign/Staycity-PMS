@@ -1,6 +1,10 @@
+"use client";
+
+import Link from "next/link";
 import { BedDouble, LogIn, LogOut, type LucideIcon } from "lucide-react";
 import { getOptionLabel, type Reservation } from "@/lib/data/reservations";
 import type { RoomTypeAvailability } from "@/lib/data/room-types";
+import { useReservationHref } from "@/lib/hooks/use-reservation-href";
 import { cn } from "@/lib/utils/cn";
 import { formatDayHeader, isSameDay, parseDateKey } from "@/lib/utils/dates";
 import { StatusBadge } from "../status-badge";
@@ -25,6 +29,7 @@ const plural = (count: number, one: string, many: string) =>
   `${count} ${count === 1 ? one : many}`;
 
 export function DayAgenda({ day, roomTypes, reservations }: DayAgendaProps) {
+  const reservationHref = useReservationHref();
   const isArrival = (reservation: Reservation) =>
     isSameDay(parseDateKey(reservation.checkIn), day);
   const isDeparture = (reservation: Reservation) =>
@@ -118,9 +123,12 @@ export function DayAgenda({ day, roomTypes, reservations }: DayAgendaProps) {
                           {reservation.guest}
                         </p>
                         <p className="text-xs text-ink-muted">
-                          <span className="font-semibold text-brand-600">
+                          <Link
+                            href={reservationHref(reservation.reference)}
+                            className="rounded font-semibold text-brand-600 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30"
+                          >
                             {reservation.reference}
-                          </span>{" "}
+                          </Link>{" "}
                           · {reservation.rooms} ×{" "}
                           {getOptionLabel("roomType", reservation.roomType)}
                         </p>

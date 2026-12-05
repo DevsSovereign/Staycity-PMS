@@ -1,11 +1,13 @@
 "use client";
 
 import type { ReactNode } from "react";
+import Link from "next/link";
 import {
   getOptionLabel,
   reservationColumns,
   type Reservation,
 } from "@/lib/data/reservations";
+import { useReservationHref } from "@/lib/hooks/use-reservation-href";
 import { useToday } from "@/lib/hooks/use-today";
 import { cn } from "@/lib/utils/cn";
 import { daysBetween, formatDate, parseDateKey } from "@/lib/utils/dates";
@@ -26,6 +28,7 @@ export function ReservationsTable({
   empty,
 }: ReservationsTableProps) {
   const today = useToday();
+  const reservationHref = useReservationHref();
 
   return (
     <div className="overflow-hidden rounded-xl border border-line bg-surface">
@@ -62,7 +65,12 @@ export function ReservationsTable({
                     className="border-t border-line transition-colors hover:bg-canvas"
                   >
                     <td className={cn(cell, "font-semibold text-brand-600")}>
-                      {reservation.reference}
+                      <Link
+                        href={reservationHref(reservation.reference)}
+                        className="rounded hover:text-brand-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30"
+                      >
+                        {reservation.reference}
+                      </Link>
                     </td>
                     <td className={cn(cell, "font-semibold text-ink")}>
                       {reservation.guest}

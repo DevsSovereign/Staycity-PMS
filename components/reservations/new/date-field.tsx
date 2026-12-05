@@ -19,6 +19,8 @@ type DateFieldProps = {
   onChange: (value: Date) => void;
   rangeStart?: Date | null;
   minDate?: Date | null;
+  floating?: boolean;
+  className?: string;
 };
 
 export function DateField({
@@ -27,21 +29,28 @@ export function DateField({
   onChange,
   rangeStart,
   minDate,
+  floating,
+  className,
 }: DateFieldProps) {
   return (
     <div>
       <p className="mb-1.5 text-[13px] font-semibold text-ink">{label}</p>
       <Menu
         panelRole="dialog"
-        className="max-sm:static"
+        floating={floating}
+        className={floating ? undefined : "max-sm:static"}
         triggerLabel={value ? `${label}: ${formatDayDate(value)}` : label}
         triggerClassName={(open) =>
           cn(
             "flex h-10 w-full items-center gap-2 rounded-lg border bg-surface px-3 text-left text-[13px] whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30 sm:w-[184px]",
             open ? "border-brand-500" : "border-line hover:border-line-strong",
+            className,
           )
         }
-        panelClassName="w-[296px] p-4 max-sm:inset-x-0 max-sm:w-auto"
+        panelClassName={cn(
+          "w-[296px] p-4",
+          !floating && "max-sm:inset-x-0 max-sm:w-auto",
+        )}
         trigger={(open) => (
           <>
             <CalendarIcon

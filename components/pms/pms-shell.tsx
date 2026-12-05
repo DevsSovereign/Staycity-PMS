@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
+import { Toaster } from "@/components/ui/toaster";
 import { Sidebar } from "./sidebar";
 import { Topbar, type PropertySummary } from "./topbar";
 
@@ -37,6 +38,7 @@ export function PmsShell({ property, properties, children }: PmsShellProps) {
         />
         <main className="flex flex-1 flex-col">{children}</main>
       </div>
+      <Toaster />
     </div>
   );
 }

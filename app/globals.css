@@ -29,6 +29,23 @@
   --color-success: #1fa855;
   --color-success-50: #e7f9ed;
 
+  --animate-toast-in: toast-in 200ms ease-out;
+  --animate-modal-in: modal-in 160ms ease-out;
+
+  @keyframes toast-in {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+  }
+
+  @keyframes modal-in {
+    from {
+      opacity: 0;
+      transform: translateY(6px) scale(0.98);
+    }
+  }
+
   --text-display: clamp(2.5rem, 3.889vw, 3.5rem);
   --text-display--line-height: 1.143;
   --text-display--font-weight: 700;

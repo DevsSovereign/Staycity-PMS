@@ -105,3 +105,13 @@ export function formatWeekday(date: Date) {
 export function formatDayHeader(date: Date) {
   return dayHeaderFormat.format(date);
 }
+
+const longDateFormat = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+});
+
+export function formatLongDate(date: Date) {
+  return longDateFormat.format(date);
+}

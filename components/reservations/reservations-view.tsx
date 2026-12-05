@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Plus, Search, X } from "lucide-react";
+import { FileClock, Plus, Search, X } from "lucide-react";
 import Link from "next/link";
 import { buttonClasses } from "@/components/ui/button";
 import { queryReservations } from "@/lib/data/query-reservations";
@@ -115,6 +115,13 @@ export function ReservationsView({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
+          <Link
+            href={`/properties/${propertyId}/reservations/records`}
+            className="flex h-11 items-center gap-2 rounded-lg border border-line bg-surface px-4 text-[13px] font-semibold whitespace-nowrap text-ink transition-colors hover:border-line-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30"
+          >
+            <FileClock className="size-4 text-ink-muted" strokeWidth={1.75} />
+            Cancellation &amp; no-show records
+          </Link>
           <ViewToggle value={view} onChange={setView} />
           <Link
             href={`/properties/${propertyId}/reservations/new`}

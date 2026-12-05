@@ -1,8 +1,10 @@
 "use client";
 
 import { MoreVertical } from "lucide-react";
+import Link from "next/link";
 import { Menu, menuItemClasses } from "@/components/ui/menu";
 import type { Reservation } from "@/lib/data/reservations";
+import { useReservationHref } from "@/lib/hooks/use-reservation-href";
 import { cn } from "@/lib/utils/cn";
 
 const actionsByStatus: Record<Reservation["status"], string[]> = {
@@ -19,6 +21,8 @@ const actionsByStatus: Record<Reservation["status"], string[]> = {
 };
 
 export function RowActions({ reservation }: { reservation: Reservation }) {
+  const reservationHref = useReservationHref();
+
   return (
     <Menu
       floating
@@ -28,21 +32,33 @@ export function RowActions({ reservation }: { reservation: Reservation }) {
       trigger={<MoreVertical className="size-4" />}
     >
       {(close) =>
-        actionsByStatus[reservation.status].map((action) => (
-          <button
-            key={action}
-            type="button"
-            role="menuitem"
-            onClick={close}
-            className={cn(
-              menuItemClasses,
-              "text-[13px]",
-              action === "Cancel reservation" && "text-danger",
-            )}
-          >
-            {action}
-          </button>
-        ))
+        actionsByStatus[reservation.status].map((action) =>
+          action === "View reservation" ? (
+            <Link
+              key={action}
+              href={reservationHref(reservation.reference)}
+              role="menuitem"
+              onClick={close}
+              className={cn(menuItemClasses, "text-[13px]")}
+            >
+              {action}
+            </Link>
+          ) : (
+            <button
+              key={action}
+              type="button"
+              role="menuitem"
+              onClick={close}
+              className={cn(
+                menuItemClasses,
+                "text-[13px]",
+                action === "Cancel reservation" && "text-danger",
+              )}
+            >
+              {action}
+            </button>
+          ),
+        )
       }
     </Menu>
   );

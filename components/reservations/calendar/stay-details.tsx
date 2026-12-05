@@ -1,5 +1,10 @@
+"use client";
+
+import { ArrowRight } from "lucide-react";
+import Link from "next/link";
 import { getOptionLabel, type Reservation } from "@/lib/data/reservations";
 import { daysBetween, formatDateRange, parseDateKey } from "@/lib/utils/dates";
+import { useReservationHref } from "@/lib/hooks/use-reservation-href";
 import { StatusBadge } from "../status-badge";
 
 export function stayNights(reservation: Reservation) {
@@ -18,6 +23,7 @@ export function stayRange(reservation: Reservation) {
 }
 
 export function StayDetails({ reservation }: { reservation: Reservation }) {
+  const reservationHref = useReservationHref();
   const rows = [
     { label: "Stay", value: stayRange(reservation) },
     {
@@ -52,6 +58,13 @@ export function StayDetails({ reservation }: { reservation: Reservation }) {
           </div>
         ))}
       </dl>
+      <Link
+        href={reservationHref(reservation.reference)}
+        className="mt-3 flex items-center justify-center gap-1.5 rounded-lg border border-line py-2 text-xs font-semibold text-brand-600 transition-colors hover:bg-brand-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30"
+      >
+        View reservation
+        <ArrowRight className="size-3.5" />
+      </Link>
     </div>
   );
 }
