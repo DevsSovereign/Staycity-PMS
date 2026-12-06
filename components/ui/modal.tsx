@@ -63,9 +63,10 @@ export function ModalButton({
 type ModalProps = {
   onClose: () => void;
   title: string;
-  description: string;
+  description?: string;
+  icon?: ReactNode;
   busy?: boolean;
-  size?: "md" | "lg";
+  size?: "sm" | "md" | "lg";
   children: ReactNode;
 };
 
@@ -73,6 +74,7 @@ export function Modal({
   onClose,
   title,
   description,
+  icon,
   busy = false,
   size = "md",
   children,
@@ -96,7 +98,7 @@ export function Modal({
     <dialog
       ref={ref}
       aria-labelledby={titleId}
-      aria-describedby={descriptionId}
+      aria-describedby={description ? descriptionId : undefined}
       onCancel={(e) => {
         e.preventDefault();
         requestClose();
@@ -106,18 +108,27 @@ export function Modal({
       }}
       className={cn(
         "m-auto w-[calc(100%-2rem)] overflow-visible rounded-2xl bg-transparent p-0 backdrop:bg-ink/45 open:animate-modal-in",
-        size === "md" ? "max-w-[460px]" : "max-w-[540px]",
+        { sm: "max-w-[420px]", md: "max-w-[460px]", lg: "max-w-[540px]" }[size],
       )}
     >
       <div className="flex max-h-[calc(100dvh-2rem)] flex-col rounded-2xl bg-surface shadow-xl shadow-ink/20">
         <div className="flex items-start justify-between gap-4 px-5 pt-5 sm:px-6 sm:pt-6">
           <div className="min-w-0">
-            <h2 id={titleId} className="text-xl font-bold text-ink">
+            <h2
+              id={titleId}
+              className="flex items-center gap-2.5 text-xl font-bold text-ink"
+            >
+              {icon}
               {title}
             </h2>
-            <p id={descriptionId} className="mt-1 text-[13px] text-ink-muted">
-              {description}
-            </p>
+            {description ? (
+              <p
+                id={descriptionId}
+                className="mt-1 text-[13px] text-ink-muted"
+              >
+                {description}
+              </p>
+            ) : null}
           </div>
           <button
             type="button"

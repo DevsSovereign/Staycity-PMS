@@ -1,0 +1,80 @@
+"use client";
+
+import { Check, ChevronDown } from "lucide-react";
+import { cn } from "@/lib/utils/cn";
+import { Menu } from "./menu";
+
+type SelectMenuProps = {
+  label: string;
+  value: string;
+  options: { value: string; label: string }[];
+  onChange: (value: string) => void;
+  className?: string;
+};
+
+export function SelectMenu({
+  label,
+  value,
+  options,
+  onChange,
+  className,
+}: SelectMenuProps) {
+  const selected = options.find((option) => option.value === value);
+
+  return (
+    <Menu
+      className={cn("w-full", className)}
+      triggerLabel={`${label}: ${selected?.label ?? ""}`}
+      triggerClassName={(open) =>
+        cn(
+          "flex h-9 w-full items-center justify-between gap-2 rounded-lg border bg-surface px-3 text-left text-[13px] text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30",
+          open ? "border-brand-500" : "border-line hover:border-line-strong",
+        )
+      }
+      panelClassName="z-40 mt-1 w-full min-w-0 overflow-hidden p-0"
+      trigger={(open) => (
+        <>
+          <span className="truncate">{selected?.label}</span>
+          <ChevronDown
+            className={cn(
+              "size-4 shrink-0 text-ink-muted transition-transform",
+              open && "rotate-180",
+            )}
+          />
+        </>
+      )}
+    >
+      {(close) => (
+        <ul className="divide-y divide-line">
+          {options.map((option) => {
+            const active = option.value === value;
+            return (
+              <li key={option.value}>
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={active}
+                  onClick={() => {
+                    onChange(option.value);
+                    close();
+                  }}
+                  className={cn(
+                    "flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[13px] transition-colors focus-visible:bg-canvas focus-visible:outline-none",
+                    active
+                      ? "bg-brand-50 text-ink"
+                      : "text-ink hover:bg-canvas",
+                  )}
+                >
+                  {option.label}
+                  {active ? (
+                    <Check className="size-4 shrink-0 text-brand-500" />
+                  ) : null}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Menu>
+  );
+}

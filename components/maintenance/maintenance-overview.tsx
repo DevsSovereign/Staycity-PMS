@@ -1,0 +1,311 @@
+import {
+  ArrowRight,
+  CircleAlert,
+  ClipboardCheck,
+  ClipboardList,
+  FileText,
+  History,
+  ShieldAlert,
+  ShieldCheck,
+  Users,
+  Wrench,
+  type LucideIcon,
+} from "lucide-react";
+import Link from "next/link";
+import type { MaintenanceData } from "@/lib/data/maintenance";
+import { cn } from "@/lib/utils/cn";
+import {
+  DataTable,
+  EmptyState,
+  IssueStatusChart,
+  Panel,
+  SeverityPill,
+  StatCard,
+  StatusPill,
+  ViewButton,
+  activityIcons,
+  cellClasses,
+  focusRing,
+  linkButton,
+} from "./maintenance-parts";
+
+const secondaryButton = cn(
+  "inline-flex h-11 items-center justify-center gap-2 rounded-lg border border-brand-500/60 bg-surface px-4 text-[13px] font-semibold whitespace-nowrap text-ink transition-colors hover:bg-brand-50",
+  focusRing,
+);
+
+export function MaintenanceOverview({
+  propertyId,
+  data,
+}: {
+  propertyId: string;
+  data: MaintenanceData;
+}) {
+  const issuesHref = `/properties/${propertyId}/maintenance/issues`;
+  const { counts, blockedRooms, blocks, attention, activity } = data;
+  const totalIssues = counts.reported + counts["in-progress"] + counts.resolved;
+
+  const stats: {
+    label: string;
+    value: number;
+    hint: string;
+    icon: LucideIcon;
+    tone: string;
+  }[] = [
+    {
+      label: "Open issues",
+      value: counts.reported + counts["in-progress"],
+      hint: "All unresolved issues",
+      icon: FileText,
+      tone: "bg-brand-50 text-brand-500",
+    },
+    {
+      label: "Reported",
+      value: counts.reported,
+      hint: "Awaiting work",
+      icon: CircleAlert,
+      tone: "bg-[#fef6e7] text-[#dd900d]",
+    },
+    {
+      label: "In progress",
+      value: counts["in-progress"],
+      hint: "Work currently underway",
+      icon: Wrench,
+      tone: "bg-brand-50 text-brand-500",
+    },
+    {
+      label: "Blocked rooms",
+      value: blockedRooms,
+      hint: "Active maintenance blocks",
+      icon: ShieldAlert,
+      tone: "bg-[#fdecec] text-danger",
+    },
+  ];
+
+  return (
+    <>
+      <header className="flex flex-wrap items-start justify-between gap-4">
+        <div className="max-w-md">
+          <h1 className="text-heading font-bold text-ink">
+            Maintenance Overview
+          </h1>
+          <p className="mt-1 text-sm text-ink-muted">
+            Monitor maintenance issues, track repair progress and manage rooms
+            affected by maintenance.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <Link
+            href={`/properties/${propertyId}/maintenance/team`}
+            className={secondaryButton}
+          >
+            <Users className="size-4 text-ink-muted" strokeWidth={1.75} />
+            Manage maintenance team
+          </Link>
+          <Link href={issuesHref} className={secondaryButton}>
+            View all issues
+          </Link>
+          <button
+            type="button"
+            className={cn(
+              "inline-flex h-11 items-center justify-center rounded-lg bg-brand-500 px-5 text-[13px] font-semibold whitespace-nowrap text-white transition-colors hover:bg-brand-600",
+              focusRing,
+            )}
+          >
+            Report an issue
+          </button>
+        </div>
+      </header>
+
+      <dl className="mt-6 grid grid-cols-2 gap-3 xl:grid-cols-4">
+        {stats.map((stat) => (
+          <StatCard key={stat.label} {...stat} />
+        ))}
+      </dl>
+
+      <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)]">
+        <Panel title="Issue Status Overview">
+          {totalIssues ? (
+            <IssueStatusChart counts={counts} />
+          ) : (
+            <EmptyState
+              icon={ClipboardList}
+              tone="bg-brand-50 text-brand-500"
+              title="No maintenance issues yet"
+              description="Reported maintenance issues will appear here."
+            />
+          )}
+        </Panel>
+        <Panel title="Rooms with Active Maintenance Blocks">
+          {blocks.length ? (
+            <DataTable
+              columns={["Room", "Issue", "Severity", "Issue status", "Action"]}
+              minWidth="520px"
+            >
+              {blocks.map((block) => (
+                <tr key={block.room}>
+                  <td className={cellClasses}>
+                    <span className="inline-block w-11 font-semibold text-ink">
+                      {block.room}
+                    </span>
+                    <span className="text-ink-muted">{block.roomType}</span>
+                  </td>
+                  <td className={cn(cellClasses, "text-ink")}>{block.issue}</td>
+                  <td className={cellClasses}>
+                    <SeverityPill value={block.severity} />
+                  </td>
+                  <td className={cellClasses}>
+                    <StatusPill value={block.status} />
+                  </td>
+                  <td className={cellClasses}>
+                    <ViewButton
+                      label="View issue"
+                      description={`View issue for room ${block.room}`}
+                    />
+                  </td>
+                </tr>
+              ))}
+            </DataTable>
+          ) : (
+            <EmptyState
+              icon={ShieldCheck}
+              tone="bg-success-50 text-success"
+              title="No active maintenance blocks"
+              description="No rooms are currently blocked for maintenance."
+            />
+          )}
+        </Panel>
+      </div>
+
+      <div className="mt-4 flex flex-col gap-4">
+        <Panel
+          title="Issues Requiring Attention"
+          action={
+            attention.length ? (
+              <Link href={issuesHref} className={linkButton}>
+                View all issues
+                <ArrowRight className="size-4" />
+              </Link>
+            ) : null
+          }
+        >
+          {attention.length ? (
+            <DataTable
+              columns={[
+                "Issue",
+                "Location",
+                "Severity",
+                "Status",
+                "Assigned to",
+                "Reported on",
+                "Action",
+              ]}
+              minWidth="760px"
+            >
+              {attention.map((item) => (
+                <tr key={`${item.issue}-${item.location}`}>
+                  <td className={cn(cellClasses, "font-semibold text-ink")}>
+                    {item.issue}
+                  </td>
+                  <td className={cn(cellClasses, "text-ink-muted")}>
+                    {item.location}
+                  </td>
+                  <td className={cellClasses}>
+                    <SeverityPill value={item.severity} />
+                  </td>
+                  <td className={cellClasses}>
+                    <StatusPill value={item.status} />
+                  </td>
+                  <td className={cn(cellClasses, "text-ink-muted")}>
+                    {item.assignedTo ?? "Unassigned"}
+                  </td>
+                  <td className={cn(cellClasses, "text-ink-muted")}>
+                    {item.reportedOn}
+                  </td>
+                  <td className={cellClasses}>
+                    <ViewButton
+                      label="View"
+                      description={`View ${item.issue} in ${item.location}`}
+                    />
+                  </td>
+                </tr>
+              ))}
+            </DataTable>
+          ) : (
+            <EmptyState
+              icon={ClipboardCheck}
+              tone="bg-[#f2f4f7] text-ink-muted"
+              title="No issues requiring attention"
+              description="There are no outstanding maintenance issues requiring action."
+            />
+          )}
+        </Panel>
+
+        <Panel
+          title="Recent Maintenance Activity"
+          description={
+            activity.length
+              ? "Track the latest maintenance activities across your property."
+              : undefined
+          }
+          action={
+            <button type="button" className={linkButton}>
+              View full history
+              <ArrowRight className="size-4" />
+            </button>
+          }
+        >
+          {activity.length ? (
+            <DataTable
+              columns={[
+                "Date & time",
+                "Location",
+                "Activity",
+                "Issue ref.",
+                "Updated by",
+              ]}
+              minWidth="640px"
+            >
+              {activity.map((item, index) => {
+                const { icon: Icon, className } = activityIcons[item.kind];
+                return (
+                  <tr key={`${item.reference}-${index}`}>
+                    <td className={cn(cellClasses, "text-ink-muted")}>
+                      {item.at}
+                    </td>
+                    <td className={cn(cellClasses, "text-ink-muted")}>
+                      {item.location}
+                    </td>
+                    <td className={cn(cellClasses, "text-ink")}>
+                      <span className="flex items-center gap-2.5">
+                        <Icon
+                          className={cn("size-4 shrink-0", className)}
+                          strokeWidth={1.75}
+                          aria-hidden="true"
+                        />
+                        {item.activity}
+                      </span>
+                    </td>
+                    <td className={cn(cellClasses, "text-ink-muted")}>
+                      {item.reference}
+                    </td>
+                    <td className={cn(cellClasses, "text-ink")}>
+                      {item.updatedBy}
+                    </td>
+                  </tr>
+                );
+              })}
+            </DataTable>
+          ) : (
+            <EmptyState
+              icon={History}
+              tone="bg-brand-50 text-brand-500"
+              title="No recent maintenance activity"
+              description="Issue reports, work updates and room block changes will appear here."
+            />
+          )}
+        </Panel>
+      </div>
+    </>
+  );
+}
