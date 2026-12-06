@@ -74,3 +74,20 @@ export function useIssueDetail(
   const current = useSyncExternalStore(subscribe, getVersion, getServerVersion);
   return current ? (details[keyOf(propertyId, reference)] ?? base) : base;
 }
+
+export function useIssueDetailsList(propertyId: string, bases: IssueDetail[]) {
+  const current = useSyncExternalStore(subscribe, getVersion, getServerVersion);
+  return useMemo(() => {
+    if (!current) return bases;
+    const added = (reported[propertyId] ?? empty).map(
+      (issue) =>
+        details[keyOf(propertyId, issue.reference)] ?? buildIssueDetail(issue),
+    );
+    return [
+      ...added,
+      ...bases.map(
+        (detail) => details[keyOf(propertyId, detail.reference)] ?? detail,
+      ),
+    ];
+  }, [current, propertyId, bases]);
+}

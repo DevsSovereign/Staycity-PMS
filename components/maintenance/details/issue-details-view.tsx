@@ -72,6 +72,8 @@ import {
   type BlockDraft,
 } from "./issue-modals";
 
+type Entry = [EventKind, string, string?, string?];
+
 type ModalKind =
   "start" | "note" | "resolve" | "release" | "extend" | "block" | "assign";
 
@@ -167,18 +169,18 @@ export function IssueDetailsView({
 
   const closeModal = () => setModal(null);
 
-  const update = (
-    patch: Partial<IssueDetail>,
-    entries: [EventKind, string, string?][],
-  ) => {
+  const update = (patch: Partial<IssueDetail>, entries: Entry[]) => {
     const at = stampOf(new Date());
-    const events: IssueEvent[] = entries.map(([kind, title, by], index) => ({
-      id: `${kind}-${at}-${Math.random()}-${index}`,
-      kind,
-      title,
-      at,
-      by: by ?? user,
-    }));
+    const events: IssueEvent[] = entries.map(
+      ([kind, title, by, note], index) => ({
+        id: `${kind}-${at}-${Math.random()}-${index}`,
+        kind,
+        title,
+        at,
+        by: by ?? user,
+        note: note || undefined,
+      }),
+    );
     saveIssueDetail(propertyId, {
       ...detail,
       ...patch,
@@ -208,13 +210,13 @@ export function IssueDetailsView({
         work: { startedAt: at, startedBy: user, note: note || undefined },
       },
       [
-        ["started", "Work started"],
+        ["started", "Work started", undefined, note],
         ...(changed
           ? [
               [
                 "assigned",
                 `Technician assigned to ${technicianOf(next)?.short ?? next}`,
-              ] as [EventKind, string],
+              ] as Entry,
             ]
           : []),
       ],
@@ -233,7 +235,7 @@ export function IssueDetailsView({
           ? { ...detail.work, note, progressNote: true }
           : undefined,
       },
-      [["note", "Progress note added"]],
+      [["note", "Progress note added", undefined, note]],
     );
     closeModal();
     toast({
@@ -256,18 +258,23 @@ export function IssueDetailsView({
       note,
       evidence: toAttachments(evidence),
     };
-    const entries: [EventKind, string, string?][] = [];
+    const entries: Entry[] = [];
     let nextBlock = block;
     if (block?.status === "active") {
       const handoff = otherBlocks === 0;
       nextBlock = { ...block, status: "released", releasedAt: at, handoff };
       if (handoff) entries.push(["handoff", "Housekeeping handoff", "System"]);
-      entries.push(["released", "Maintenance block released", "System"]);
+      entries.push([
+        "released",
+        "Maintenance block released",
+        "System",
+        "The linked maintenance issue was resolved.",
+      ]);
     } else if (block?.status === "scheduled") {
       nextBlock = { status: "none" };
       entries.push(["released", "Scheduled block cancelled", "System"]);
     }
-    entries.push(["resolved", "Issue resolved"]);
+    entries.push(["resolved", "Issue resolved", undefined, note]);
     update({ status: "resolved", resolution, block: nextBlock }, entries);
     closeModal();
     toast({
@@ -279,12 +286,12 @@ export function IssueDetailsView({
     });
   };
 
-  const release = () => {
+  const release = (reason: string) => {
     if (!block) return;
     const at = stampOf(new Date());
     if (block.status === "scheduled") {
       update({ block: { status: "none" } }, [
-        ["released", "Scheduled block cancelled"],
+        ["released", "Scheduled block cancelled", undefined, reason],
       ]);
       closeModal();
       toast({
@@ -298,15 +305,9 @@ export function IssueDetailsView({
       { block: { ...block, status: "released", releasedAt: at, handoff } },
       [
         ...(handoff
-          ? [
-              ["handoff", "Housekeeping handoff", "System"] as [
-                EventKind,
-                string,
-                string,
-              ],
-            ]
+          ? [["handoff", "Housekeeping handoff", "System"] as Entry]
           : []),
-        ["released", "Maintenance block released"],
+        ["released", "Maintenance block released", undefined, reason],
       ],
     );
     closeModal();
@@ -318,10 +319,10 @@ export function IssueDetailsView({
     });
   };
 
-  const extend = ({ end }: { end: string }) => {
+  const extend = ({ end, reason }: { end: string; reason: string }) => {
     if (!block) return;
     update({ block: { ...block, end } }, [
-      ["block", "Maintenance block extended"],
+      ["block", "Maintenance block extended", undefined, reason],
     ]);
     closeModal();
     toast({
@@ -330,12 +331,14 @@ export function IssueDetailsView({
     });
   };
 
-  const blockRoom = ({ mode, start, end }: BlockDraft) => {
+  const blockRoom = ({ mode, start, end, note }: BlockDraft) => {
     const now = mode === "now";
     update({ block: { status: now ? "active" : "scheduled", start, end } }, [
       [
         "block",
         now ? "Maintenance block activated" : "Maintenance block scheduled",
+        undefined,
+        note,
       ],
     ]);
     closeModal();
@@ -348,7 +351,14 @@ export function IssueDetailsView({
   };
 
   const flagConflict = (date: string) => {
-    update({}, [["flagged", "Reservation conflict flagged for review"]]);
+    update({}, [
+      [
+        "flagged",
+        "Reservation conflict flagged for review",
+        undefined,
+        `Selected dates conflict with reservations on ${formatDay(date)}.`,
+      ],
+    ]);
     closeModal();
     toast({
       title: "Conflict flagged for review",
@@ -357,7 +367,13 @@ export function IssueDetailsView({
     });
   };
 
-  const assign = ({ technician: next }: { technician: string }) => {
+  const assign = ({
+    technician: next,
+    reason,
+  }: {
+    technician: string;
+    reason: string;
+  }) => {
     const target = technicianOf(next);
     const reassigned = Boolean(detail.technician);
     update(
@@ -366,6 +382,8 @@ export function IssueDetailsView({
         [
           "assigned",
           `Technician ${reassigned ? "reassigned" : "assigned"} to ${target?.short ?? next}`,
+          undefined,
+          reason,
         ],
       ],
     );

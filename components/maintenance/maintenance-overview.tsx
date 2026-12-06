@@ -251,10 +251,13 @@ export function MaintenanceOverview({
               : undefined
           }
           action={
-            <button type="button" className={linkButton}>
+            <Link
+              href={`/properties/${propertyId}/maintenance/history`}
+              className={linkButton}
+            >
               View full history
               <ArrowRight className="size-4" />
-            </button>
+            </Link>
           }
         >
           {activity.length ? (

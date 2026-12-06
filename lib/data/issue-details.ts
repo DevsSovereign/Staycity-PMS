@@ -24,6 +24,7 @@ export type IssueEvent = {
   title: string;
   at: string;
   by: string;
+  note?: string;
 };
 
 export type Attachment = {
@@ -260,13 +261,20 @@ export function buildIssueDetail(issue: MaintenanceIssue): IssueDetail {
     (number === 24 || number === 19 ? reporters[0] : reporters[number % 4]);
   const timing = timings[issue.reference] ?? { assigned: 10, started: 15 };
   const events: IssueEvent[] = [];
-  const event = (kind: EventKind, title: string, at: string, by: string) =>
+  const event = (
+    kind: EventKind,
+    title: string,
+    at: string,
+    by: string,
+    note?: string,
+  ) =>
     events.unshift({
       id: `${kind}-${at}-${events.length}`,
       kind,
       title,
       at,
       by,
+      note,
     });
 
   event("reported", "Issue reported", issue.reportedAt, reportedBy.name);
@@ -319,7 +327,13 @@ export function buildIssueDetail(issue: MaintenanceIssue): IssueDetail {
       note: progressNotes[issue.reference] ?? workNotes[issue.reference],
       progressNote: Boolean(progressNotes[issue.reference]),
     };
-    event("started", "Work started", work.startedAt, maintenanceLead);
+    event(
+      "started",
+      "Work started",
+      work.startedAt,
+      maintenanceLead,
+      work.progressNote ? undefined : work.note,
+    );
   }
 
   let resolution: IssueDetail["resolution"];
@@ -333,11 +347,23 @@ export function buildIssueDetail(issue: MaintenanceIssue): IssueDetail {
         "Repair completed and tested successfully.",
       evidence: [],
     };
-    event("resolved", "Issue resolved", resolvedAt, maintenanceLead);
+    event(
+      "resolved",
+      "Issue resolved",
+      resolvedAt,
+      maintenanceLead,
+      resolution.note,
+    );
     if (block?.status === "released") {
       block.releasedAt = resolvedAt;
       block.handoff = true;
-      event("released", "Maintenance block released", resolvedAt, "System");
+      event(
+        "released",
+        "Maintenance block released",
+        resolvedAt,
+        "System",
+        "The linked maintenance issue was resolved.",
+      );
       event("handoff", "Housekeeping handoff", resolvedAt, "System");
     }
   }
@@ -379,4 +405,14 @@ export function buildIssueDetail(issue: MaintenanceIssue): IssueDetail {
 
 export function rangeHitsConflict(start: string, end: string) {
   return conflictDates.find((date) => date >= start && date <= end) ?? null;
+}
+
+export function formatFullStamp(stamp: string) {
+  const date = parseStamp(stamp);
+  const day = new Intl.DateTimeFormat("en-GB", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  }).format(date);
+  return `${day} · ${hourFormat(date)}`;
 }

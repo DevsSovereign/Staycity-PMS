@@ -174,9 +174,20 @@ export const modalLabelClasses =
 export const modalFieldClasses =
   "h-10 w-full rounded-lg border border-line bg-surface px-3 text-[13px] text-ink outline-none transition-colors placeholder:text-ink-placeholder hover:border-line-strong focus:border-brand-500";
 
-export function ModalFooter({ children }: { children: ReactNode }) {
+export function ModalFooter({
+  children,
+  className,
+}: {
+  children: ReactNode;
+  className?: string;
+}) {
   return (
-    <div className="sticky bottom-0 mt-5 flex flex-wrap justify-end gap-3 border-t border-line bg-surface py-4 sm:pb-5">
+    <div
+      className={cn(
+        "sticky bottom-0 mt-5 flex flex-wrap justify-end gap-3 border-t border-line bg-surface py-4 sm:pb-5",
+        className,
+      )}
+    >
       {children}
     </div>
   );
