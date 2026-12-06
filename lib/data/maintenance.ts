@@ -8,6 +8,7 @@ export type ActivityKind =
   "housekeeping-handoff" | "block-released" | "work-started" | "issue-reported";
 
 export type MaintenanceBlock = {
+  reference: string;
   room: string;
   roomType: string;
   issue: string;
@@ -16,6 +17,7 @@ export type MaintenanceBlock = {
 };
 
 export type AttentionIssue = {
+  reference: string;
   issue: string;
   location: string;
   severity: Severity;
@@ -57,6 +59,7 @@ export const statusLabels: Record<IssueStatus, string> = {
 const oceanview: Pick<MaintenanceData, "attention" | "activity"> = {
   attention: [
     {
+      reference: "MNT-0022",
       issue: "Damaged door lock",
       location: "Room 402",
       severity: "high",
@@ -65,6 +68,7 @@ const oceanview: Pick<MaintenanceData, "attention" | "activity"> = {
       reportedOn: "3 Dec, 9:15 am",
     },
     {
+      reference: "MNT-0024",
       issue: "AC fault",
       location: "Room 201",
       severity: "high",
@@ -73,6 +77,7 @@ const oceanview: Pick<MaintenanceData, "attention" | "activity"> = {
       reportedOn: "3 Dec, 10:35 am",
     },
     {
+      reference: "MNT-0023",
       issue: "Bathroom leak",
       location: "Room 305",
       severity: "medium",
@@ -138,6 +143,7 @@ export function getMaintenance(propertyId: string): MaintenanceData {
     },
     blockedRooms: active.length,
     blocks: active.map((issue) => ({
+      reference: issue.reference,
       room: issue.location.replace("Room ", ""),
       roomType: issue.roomType ?? "",
       issue: issue.title,

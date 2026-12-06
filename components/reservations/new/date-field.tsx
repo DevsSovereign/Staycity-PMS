@@ -20,6 +20,7 @@ type DateFieldProps = {
   rangeStart?: Date | null;
   minDate?: Date | null;
   floating?: boolean;
+  required?: boolean;
   className?: string;
 };
 
@@ -30,11 +31,15 @@ export function DateField({
   rangeStart,
   minDate,
   floating,
+  required,
   className,
 }: DateFieldProps) {
   return (
     <div>
-      <p className="mb-1.5 text-[13px] font-semibold text-ink">{label}</p>
+      <p className="mb-1.5 text-[13px] font-semibold text-ink">
+        {label}
+        {required ? <span className="text-danger"> *</span> : null}
+      </p>
       <Menu
         panelRole="dialog"
         floating={floating}

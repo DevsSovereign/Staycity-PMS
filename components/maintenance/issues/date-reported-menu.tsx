@@ -38,9 +38,16 @@ export function formatDateReported(value: DateReported) {
 type DateReportedMenuProps = {
   value: DateReported;
   onChange: (value: DateReported) => void;
+  label?: string;
+  idleLabel?: string;
 };
 
-export function DateReportedMenu({ value, onChange }: DateReportedMenuProps) {
+export function DateReportedMenu({
+  value,
+  onChange,
+  label = "Date reported",
+  idleLabel = "Date reported",
+}: DateReportedMenuProps) {
   const active = value.preset !== "all";
 
   return (
@@ -48,7 +55,7 @@ export function DateReportedMenu({ value, onChange }: DateReportedMenuProps) {
       align="end"
       panelRole="dialog"
       className={mobileRootClasses}
-      triggerLabel={`Date reported: ${formatDateReported(value)}`}
+      triggerLabel={`${label}: ${formatDateReported(value)}`}
       triggerClassName={(open) =>
         cn(
           toolbarButtonClasses(open || active),
@@ -60,7 +67,7 @@ export function DateReportedMenu({ value, onChange }: DateReportedMenuProps) {
         <>
           <span className="flex items-center gap-2">
             <CalendarIcon className="size-4" strokeWidth={1.75} />
-            {active ? formatDateReported(value) : "Date reported"}
+            {active ? formatDateReported(value) : idleLabel}
           </span>
           <ChevronDown
             className={cn("size-4 transition-transform", open && "rotate-180")}
