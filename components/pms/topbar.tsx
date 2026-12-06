@@ -27,7 +27,7 @@ type TopbarProps = {
 
 export function Topbar({ property, properties, onOpenNav }: TopbarProps) {
   return (
-    <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-4 bg-surface px-4 shadow-[0_1px_0_#f2f2f2] sm:px-6">
+    <header className="sticky top-0 z-20 flex h-[56px] shrink-0 items-center justify-between gap-4 bg-surface px-4 shadow-[0_1px_0_#f2f2f2] sm:px-6">
       <div className="flex min-w-0 items-center gap-3">
         <button
           type="button"
