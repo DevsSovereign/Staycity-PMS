@@ -105,15 +105,15 @@ export function MaintenanceOverview({
           <Link href={issuesHref} className={secondaryButton}>
             View all issues
           </Link>
-          <button
-            type="button"
+          <Link
+            href={`${issuesHref}/new`}
             className={cn(
               "inline-flex h-11 items-center justify-center rounded-lg bg-brand-500 px-5 text-[13px] font-semibold whitespace-nowrap text-white transition-colors hover:bg-brand-600",
               focusRing,
             )}
           >
             Report an issue
-          </button>
+          </Link>
         </div>
       </header>
 

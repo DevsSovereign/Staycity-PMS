@@ -23,6 +23,7 @@ import {
   type MaintenanceIssue,
   type RoomBlock,
 } from "@/lib/data/maintenance-issues";
+import { useIssues } from "@/lib/maintenance/issue-store";
 import { cn } from "@/lib/utils/cn";
 import { startOfDay } from "@/lib/utils/dates";
 import { Pagination } from "../../reservations/pagination";
@@ -71,9 +72,11 @@ type IssuesViewProps = {
 
 export function IssuesView({
   propertyId,
-  issues,
+  issues: initialIssues,
   initialFilters = emptyIssueFilters,
 }: IssuesViewProps) {
+  const issues = useIssues(propertyId, initialIssues);
+  const issuesHref = `/properties/${propertyId}/maintenance/issues`;
   const [search, setSearch] = useState("");
   const [filters, setFilters] = useState<IssueFilters>(initialFilters);
   const [date, setDate] = useState<DateReported>({ preset: "all" });
@@ -156,10 +159,10 @@ export function IssuesView({
             View and manage maintenance issues across your property.
           </p>
         </div>
-        <button type="button" className={primaryButton}>
+        <Link href={`${issuesHref}/new`} className={primaryButton}>
           <Plus className="size-4" />
           Report an issue
-        </button>
+        </Link>
       </header>
 
       <dl className="mt-6 grid grid-cols-2 gap-3 xl:grid-cols-4">
@@ -289,10 +292,13 @@ export function IssuesView({
               Report an issue to start tracking maintenance work at your
               property.
             </p>
-            <button type="button" className={cn(primaryButton, "mt-5")}>
+            <Link
+              href={`${issuesHref}/new`}
+              className={cn(primaryButton, "mt-5")}
+            >
               <Plus className="size-4" />
               Report an issue
-            </button>
+            </Link>
           </div>
         ) : !results.length ? (
           <div className="flex flex-col items-center px-4 py-12 text-center">

@@ -16,6 +16,10 @@ export type MaintenanceIssue = {
   technician: string | null;
   block: RoomBlock | null;
   reportedAt: string;
+  description?: string;
+  blockStart?: string;
+  blockEnd?: string;
+  evidence?: { name: string; size: number }[];
 };
 
 export type IssueFilters = {

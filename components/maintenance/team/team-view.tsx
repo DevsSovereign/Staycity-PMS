@@ -23,6 +23,7 @@ import {
   type Technician,
 } from "@/lib/data/maintenance-issues";
 import { formatPhone } from "@/lib/data/reservation-details";
+import { useIssues } from "@/lib/maintenance/issue-store";
 import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
 import { focusRing } from "../maintenance-parts";
@@ -104,8 +105,9 @@ type TeamViewProps = {
 export function TeamView({
   propertyId,
   technicians: initialTechnicians,
-  issues,
+  issues: initialIssues,
 }: TeamViewProps) {
+  const issues = useIssues(propertyId, initialIssues);
   const router = useRouter();
   const [technicians, setTechnicians] = useState(initialTechnicians);
   const [search, setSearch] = useState("");
