@@ -8,7 +8,7 @@ type Params = PageProps<"/properties/[propertyId]/[section]">["params"];
 
 export function generateStaticParams() {
   return allNavItems
-    .filter((item) => item.slug !== "reservations")
+    .filter((item) => !["reservations", "maintenance"].includes(item.slug))
     .map((item) => ({ section: item.slug }));
 }
 

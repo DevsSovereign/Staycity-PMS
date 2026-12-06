@@ -83,6 +83,7 @@ export function Menu({
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      if (panelRef.current?.querySelector('[aria-expanded="true"]')) return;
       e.preventDefault();
       setOpen(false);
       triggerRef.current?.focus();
