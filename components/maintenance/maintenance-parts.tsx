@@ -14,6 +14,7 @@ import {
   type IssueStatus,
   type Severity,
 } from "@/lib/data/maintenance";
+import Link from "next/link";
 import { cn } from "@/lib/utils/cn";
 
 export const focusRing =
@@ -75,15 +76,17 @@ export function StatusPill({ value }: { value: IssueStatus }) {
 export function ViewButton({
   label,
   description,
+  href,
 }: {
   label: string;
   description: string;
+  href: string;
 }) {
   return (
-    <button type="button" aria-label={description} className={linkButton}>
+    <Link href={href} aria-label={description} className={linkButton}>
       {label}
       <ChevronRight className="size-3.5" />
-    </button>
+    </Link>
   );
 }
 

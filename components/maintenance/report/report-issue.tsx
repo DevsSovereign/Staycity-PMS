@@ -1,13 +1,7 @@
 "use client";
 
 import { useId, useState, useTransition, type ReactNode } from "react";
-import {
-  BedDouble,
-  Building2,
-  Info,
-  TriangleAlert,
-  type LucideIcon,
-} from "lucide-react";
+import { BedDouble, Building2, Info, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -27,6 +21,7 @@ import { cn } from "@/lib/utils/cn";
 import { addDays, startOfDay, toDateKey } from "@/lib/utils/dates";
 import { wait } from "@/lib/utils/wait";
 import { SeverityPill, focusRing } from "../maintenance-parts";
+import { ChoiceCard } from "../choice-card";
 import { EvidenceField, type EvidenceFile } from "./evidence-field";
 
 type LocationChoice = "room" | "facility";
@@ -40,68 +35,6 @@ const severityOptions: { value: Severity; label: string }[] = [
 
 function roomLabel(name: string) {
   return /suite|room/i.test(name) ? name : `${name} Room`;
-}
-
-function ChoiceCard({
-  name,
-  checked,
-  onChange,
-  icon: Icon,
-  title,
-  description,
-}: {
-  name: string;
-  checked: boolean;
-  onChange: () => void;
-  icon?: LucideIcon;
-  title: string;
-  description?: string;
-}) {
-  return (
-    <label
-      className={cn(
-        "relative flex cursor-pointer items-center gap-3 rounded-lg border px-4 transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-brand-500/30",
-        description ? "py-3" : "h-12",
-        checked
-          ? "border-brand-500 bg-brand-50"
-          : "border-line bg-surface hover:border-line-strong",
-      )}
-    >
-      <input
-        type="radio"
-        name={name}
-        checked={checked}
-        onChange={onChange}
-        className="sr-only"
-      />
-      <span
-        aria-hidden="true"
-        className={cn(
-          "flex size-4.5 shrink-0 items-center justify-center rounded-full border-2 bg-surface",
-          checked ? "border-brand-500" : "border-line-strong",
-        )}
-      >
-        {checked ? <span className="size-2 rounded-full bg-brand-500" /> : null}
-      </span>
-      {Icon ? (
-        <Icon
-          className="size-5 shrink-0 text-ink-muted"
-          strokeWidth={1.5}
-          aria-hidden="true"
-        />
-      ) : null}
-      <span className="min-w-0">
-        <span className="block text-[13px] font-semibold text-ink">
-          {title}
-        </span>
-        {description ? (
-          <span className="mt-0.5 block text-xs text-ink-muted">
-            {description}
-          </span>
-        ) : null}
-      </span>
-    </label>
-  );
 }
 
 function Section({
@@ -209,7 +142,12 @@ function ReportIssueForm({
         description: description.trim(),
         blockStart: blocked ? toDateKey(blockStart) : undefined,
         blockEnd: blocked ? toDateKey(blockEnd) : undefined,
-        evidence: files.map(({ name, size }) => ({ name, size })),
+        evidence: files.map(({ name, size, type, url }) => ({
+          name,
+          size,
+          type,
+          url,
+        })),
       });
       toast({
         title: "Issue reported",

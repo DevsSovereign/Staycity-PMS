@@ -19,7 +19,7 @@ export type MaintenanceIssue = {
   description?: string;
   blockStart?: string;
   blockEnd?: string;
-  evidence?: { name: string; size: number }[];
+  evidence?: { name: string; size: number; type?: string; url?: string }[];
 };
 
 export type IssueFilters = {

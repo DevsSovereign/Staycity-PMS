@@ -396,6 +396,7 @@ export function IssuesView({
                           <ViewButton
                             label="View issue"
                             description={`View issue ${issue.reference}`}
+                            href={`${issuesHref}/${issue.reference}`}
                           />
                         </td>
                       </tr>

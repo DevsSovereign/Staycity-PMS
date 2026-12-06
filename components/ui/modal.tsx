@@ -122,10 +122,7 @@ export function Modal({
               {title}
             </h2>
             {description ? (
-              <p
-                id={descriptionId}
-                className="mt-1 text-[13px] text-ink-muted"
-              >
+              <p id={descriptionId} className="mt-1 text-[13px] text-ink-muted">
                 {description}
               </p>
             ) : null}

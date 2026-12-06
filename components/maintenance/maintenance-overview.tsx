@@ -161,6 +161,7 @@ export function MaintenanceOverview({
                     <ViewButton
                       label="View issue"
                       description={`View issue for room ${block.room}`}
+                      href={`${issuesHref}/${block.reference}`}
                     />
                   </td>
                 </tr>
@@ -226,6 +227,7 @@ export function MaintenanceOverview({
                     <ViewButton
                       label="View"
                       description={`View ${item.issue} in ${item.location}`}
+                      href={`${issuesHref}/${item.reference}`}
                     />
                   </td>
                 </tr>

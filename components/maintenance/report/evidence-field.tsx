@@ -3,6 +3,7 @@
 import { useId, useRef, useState } from "react";
 import { Image as ImageIcon, Paperclip, Upload, X } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
+import { formatSize } from "../details/details-parts";
 import { focusRing } from "../maintenance-parts";
 
 export type EvidenceFile = {
@@ -10,19 +11,20 @@ export type EvidenceFile = {
   name: string;
   size: number;
   type: string;
+  url?: string;
 };
-
-function formatSize(bytes: number) {
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-}
 
 type EvidenceFieldProps = {
   files: EvidenceFile[];
   onChange: (files: EvidenceFile[]) => void;
+  compact?: boolean;
 };
 
-export function EvidenceField({ files, onChange }: EvidenceFieldProps) {
+export function EvidenceField({
+  files,
+  onChange,
+  compact,
+}: EvidenceFieldProps) {
   const id = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
@@ -36,6 +38,9 @@ export function EvidenceField({ files, onChange }: EvidenceFieldProps) {
         name: file.name,
         size: file.size,
         type: file.type,
+        url: file.type.startsWith("image/")
+          ? URL.createObjectURL(file)
+          : undefined,
       })),
     ]);
   };
@@ -54,17 +59,45 @@ export function EvidenceField({ files, onChange }: EvidenceFieldProps) {
           addFiles(e.dataTransfer.files);
         }}
         className={cn(
-          "relative flex flex-col items-center rounded-lg border border-dashed px-4 py-5 text-center transition-colors",
-          dragging ? "border-brand-500 bg-brand-50" : "border-line-strong",
+          "relative flex flex-col items-center rounded-lg border border-dashed text-center transition-colors",
+          compact ? "px-4 py-0" : "px-4 py-5",
+          dragging
+            ? "border-brand-500 bg-brand-50"
+            : compact
+              ? "border-brand-500/40 bg-brand-50/40"
+              : "border-line-strong",
         )}
       >
-        <span className="flex size-9 items-center justify-center rounded-lg bg-brand-50 text-brand-500">
+        {compact ? (
+          <button
+            type="button"
+            onClick={() => inputRef.current?.click()}
+            className={cn(
+              "flex h-10 w-full items-center justify-center gap-2 rounded-lg text-[13px] font-semibold text-brand-600",
+              focusRing,
+            )}
+          >
+            <Upload className="size-4" strokeWidth={1.75} aria-hidden="true" />
+            Upload photos or files
+          </button>
+        ) : null}
+        <span
+          className={cn(
+            "flex size-9 items-center justify-center rounded-lg bg-brand-50 text-brand-500",
+            compact && "hidden",
+          )}
+        >
           <Upload className="size-4.5" strokeWidth={1.75} aria-hidden="true" />
         </span>
-        <p className="mt-2.5 text-[13px] font-semibold text-ink">
+        <p
+          className={cn(
+            "mt-2.5 text-[13px] font-semibold text-ink",
+            compact && "hidden",
+          )}
+        >
           Upload photos or files
         </p>
-        <p className="mt-0.5 text-xs text-ink-muted">
+        <p className={cn("mt-0.5 text-xs text-ink-muted", compact && "hidden")}>
           Drag and drop or{" "}
           <button
             type="button"
