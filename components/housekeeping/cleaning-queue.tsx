@@ -26,9 +26,12 @@ type QueueFilter = "all" | "awaiting-cleaning" | "unassigned";
 
 const conditionStyles: Record<HousekeepingCondition, string> = {
   Dirty: "bg-amber-50 text-amber-800",
-  Clean: "bg-brand-50 text-brand-700",
-  Ready: "bg-success-50 text-success",
+  Clean: "bg-success-50 text-success",
+  Ready: "bg-brand-50 text-brand-700",
 };
+
+const actionButtonClassName =
+  "inline-flex h-8 items-center justify-center whitespace-nowrap rounded-md border border-brand-500 bg-surface px-3 text-xs font-semibold text-brand-500 transition-colors hover:bg-brand-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30";
 
 function QueueMetric({
   title,
@@ -149,20 +152,22 @@ export function CleaningQueue({ propertyId }: { propertyId: string }) {
 
   const getRoomAction = (room: RoomInventoryRecord) => {
     if (room.condition === "Dirty") {
-      return {
-        label: room.cleaner ? "Mark clean" : "Assign cleaner",
-        action: room.cleaner ? "mark-clean" : "assign-cleaner",
-        disabled: false,
-      } as const;
+      return room.cleaner
+        ? ({ kind: "workflow", label: "Mark clean", action: "mark-clean" } as const)
+        : ({
+            kind: "workflow",
+            label: "Assign cleaner",
+            action: "assign-cleaner",
+          } as const);
     }
     if (room.condition === "Clean") {
       return {
-        label: room.blocker ? "Resolve blocker" : "Confirm ready",
-        action: room.blocker ? null : "confirm-ready",
-        disabled: room.blocker !== null,
+        kind: "workflow",
+        label: "Confirm ready",
+        action: "confirm-ready",
       } as const;
     }
-    return { label: "Ready", action: null, disabled: true } as const;
+    return { kind: "view", label: "View Room" } as const;
   };
 
   return (
@@ -325,30 +330,31 @@ export function CleaningQueue({ propertyId }: { propertyId: string }) {
                         </span>
                       </td>
                       <td className="px-4 py-3">{room.cleaner ?? "Unassigned"}</td>
-                      <td className="px-4 py-3 text-ink-muted">
+                      <td
+                        className={cn(
+                          "px-4 py-3",
+                          room.blocker ? "font-medium text-danger" : "text-ink-muted",
+                        )}
+                      >
                         {room.blocker ?? "—"}
                       </td>
                       <td className="px-4 py-3">
-                        <div className="flex items-center gap-3">
+                        {action.kind === "view" ? (
+                          <Link
+                            href={`/properties/${propertyId}/housekeeping/rooms/${room.number}`}
+                            className={actionButtonClassName}
+                          >
+                            {action.label}
+                          </Link>
+                        ) : (
                           <button
                             type="button"
-                            disabled={action.disabled}
-                            onClick={() => {
-                              if (action.action) {
-                                openWorkflow(room, action.action);
-                              }
-                            }}
-                            className="h-8 whitespace-nowrap rounded-md border border-brand-500 px-3 text-xs font-semibold text-brand-500 transition-colors hover:bg-brand-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30 disabled:cursor-not-allowed disabled:border-line disabled:text-ink-subtle disabled:hover:bg-transparent"
+                            onClick={() => openWorkflow(room, action.action)}
+                            className={actionButtonClassName}
                           >
                             {action.label}
                           </button>
-                          <Link
-                            href={`/properties/${propertyId}/housekeeping/rooms/${room.number}`}
-                            className="whitespace-nowrap text-xs font-semibold text-brand-500 hover:text-brand-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30"
-                          >
-                            View room
-                          </Link>
-                        </div>
+                        )}
                       </td>
                     </tr>
                   );

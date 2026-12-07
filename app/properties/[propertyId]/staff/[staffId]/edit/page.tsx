@@ -1,5 +1,7 @@
+import { Suspense } from "react";
 import type { Metadata } from "next";
 import { EditStaffAccess } from "@/components/staff/edit-staff-access";
+import { PageSpinner } from "@/components/ui/page-spinner";
 import { properties } from "@/lib/data/properties";
 
 const mockStaffIds = [
@@ -10,6 +12,8 @@ const mockStaffIds = [
   "staff-ibrahim-musa",
   "staff-nkechi-eze",
 ];
+
+type Props = PageProps<"/properties/[propertyId]/staff/[staffId]/edit">;
 
 export function generateStaticParams() {
   return properties.flatMap((property) =>
@@ -24,9 +28,19 @@ export const metadata: Metadata = {
   title: "Edit Staff Access",
 };
 
-export default async function EditStaffAccessPage({
+export default function EditStaffAccessPage({ params }: Props) {
+  return (
+    <Suspense fallback={<PageSpinner />}>
+      <EditStaffAccessContent params={params} />
+    </Suspense>
+  );
+}
+
+async function EditStaffAccessContent({
   params,
-}: PageProps<"/properties/[propertyId]/staff/[staffId]/edit">) {
+}: {
+  params: Props["params"];
+}) {
   const { propertyId, staffId } = await params;
   return <EditStaffAccess propertyId={propertyId} staffId={staffId} />;
 }

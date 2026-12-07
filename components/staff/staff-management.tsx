@@ -416,7 +416,7 @@ export function StaffManagement({ propertyId }: { propertyId: string }) {
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex flex-wrap gap-1.5">
-                          {member.roles.length > 2 ? (
+                          {member.roles.length > 1 ? (
                             <span className="inline-flex rounded-full bg-brand-50 px-2.5 py-1 text-[11px] font-semibold text-brand-700">
                               Multiple roles
                             </span>

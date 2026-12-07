@@ -1,7 +1,11 @@
+import { Suspense } from "react";
 import type { Metadata } from "next";
 import { HousekeepingRoomDetail } from "@/components/housekeeping/housekeeping-room-detail";
+import { PageSpinner } from "@/components/ui/page-spinner";
 import { housekeepingMockRooms } from "@/lib/data/housekeeping";
 import { getInitialRoomInventory } from "@/lib/data/room-inventory";
+
+type Props = PageProps<"/properties/[propertyId]/housekeeping/rooms/[roomId]">;
 
 export function generateStaticParams() {
   const roomNumbers = new Set([
@@ -13,14 +17,24 @@ export function generateStaticParams() {
 
 export async function generateMetadata({
   params,
-}: PageProps<"/properties/[propertyId]/housekeeping/rooms/[roomId]">): Promise<Metadata> {
+}: Props): Promise<Metadata> {
   const { roomId } = await params;
   return { title: `Room ${roomId}` };
 }
 
-export default async function HousekeepingRoomPage({
+export default function HousekeepingRoomPage({ params }: Props) {
+  return (
+    <Suspense fallback={<PageSpinner />}>
+      <HousekeepingRoomContent params={params} />
+    </Suspense>
+  );
+}
+
+async function HousekeepingRoomContent({
   params,
-}: PageProps<"/properties/[propertyId]/housekeeping/rooms/[roomId]">) {
+}: {
+  params: Props["params"];
+}) {
   const { propertyId, roomId } = await params;
   return <HousekeepingRoomDetail propertyId={propertyId} roomId={roomId} />;
 }

@@ -1,9 +1,11 @@
+import { Suspense } from "react";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { CleaningQueue } from "@/components/housekeeping/cleaning-queue";
 import { CleaningTeam } from "@/components/housekeeping/cleaning-team";
 import { HousekeepingHistory } from "@/components/housekeeping/housekeeping-history";
 import { RoomAssessmentList } from "@/components/housekeeping/room-assessment-list";
+import { PageSpinner } from "@/components/ui/page-spinner";
 
 const pageTitles: Record<string, string> = {
   "cleaning-queue": "Cleaning Queue",
@@ -11,6 +13,8 @@ const pageTitles: Record<string, string> = {
   history: "Housekeeping History",
   assessment: "Rooms awaiting assessment",
 };
+
+type Props = PageProps<"/properties/[propertyId]/housekeeping/[view]">;
 
 export function generateStaticParams() {
   return ["cleaning-queue", "cleaners", "history", "assessment"].map((view) => ({
@@ -20,15 +24,25 @@ export function generateStaticParams() {
 
 export async function generateMetadata({
   params,
-}: PageProps<"/properties/[propertyId]/housekeeping/[view]">): Promise<Metadata> {
+}: Props): Promise<Metadata> {
   const { view } = await params;
   if (!pageTitles[view]) notFound();
   return { title: pageTitles[view] };
 }
 
-export default async function HousekeepingViewPage({
+export default function HousekeepingViewPage({ params }: Props) {
+  return (
+    <Suspense fallback={<PageSpinner />}>
+      <HousekeepingViewContent params={params} />
+    </Suspense>
+  );
+}
+
+async function HousekeepingViewContent({
   params,
-}: PageProps<"/properties/[propertyId]/housekeeping/[view]">) {
+}: {
+  params: Props["params"];
+}) {
   const { propertyId, view } = await params;
 
   switch (view) {
