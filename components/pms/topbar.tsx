@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import {
   Bell,
@@ -11,7 +12,10 @@ import {
 import { Avatar } from "@/components/ui/avatar";
 import { Menu, menuItemClasses } from "@/components/ui/menu";
 import { currentUser } from "@/lib/data/current-user";
+import { usePublication } from "@/lib/dashboard/publication-store";
+import { useNotifications } from "@/lib/notifications/notification-store";
 import { cn } from "@/lib/utils/cn";
+import { NotificationsPanel } from "./notifications-panel";
 
 export type PropertySummary = {
   id: string;
@@ -26,6 +30,13 @@ type TopbarProps = {
 };
 
 export function Topbar({ property, properties, onOpenNav }: TopbarProps) {
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const unread = useNotifications(property.id).filter(
+    (item) => !item.read,
+  ).length;
+  const { finalChecks } = usePublication(property.id);
+  const published = property.isPublished || finalChecks === "passed";
+
   return (
     <header className="sticky top-0 z-20 flex h-[56px] shrink-0 items-center justify-between gap-4 bg-surface px-4 shadow-[0_1px_0_#f2f2f2] sm:px-6">
       <div className="flex min-w-0 items-center gap-3">
@@ -85,27 +96,32 @@ export function Topbar({ property, properties, onOpenNav }: TopbarProps) {
           )}
         </Menu>
 
-        {property.isPublished ? (
+        {published ? (
           <span className="hidden shrink-0 rounded-full bg-success-50 px-2.5 py-0.5 text-xs font-semibold text-success sm:inline">
             Published
           </span>
-        ) : null}
+        ) : (
+          <span className="hidden shrink-0 rounded-full bg-[#fef3e6] px-2.5 py-0.5 text-xs font-semibold text-[#b25e09] sm:inline">
+            Marketplace unpublished
+          </span>
+        )}
       </div>
 
       <div className="flex shrink-0 items-center gap-3 sm:gap-4">
         <button
           type="button"
           aria-label={
-            currentUser.unreadNotifications > 0
-              ? `Notifications, ${currentUser.unreadNotifications} unread`
-              : "Notifications"
+            unread > 0 ? `Notifications, ${unread} unread` : "Notifications"
           }
+          aria-haspopup="dialog"
+          aria-expanded={notificationsOpen}
+          onClick={() => setNotificationsOpen(true)}
           className="relative flex size-9 items-center justify-center rounded-full border border-line bg-canvas text-ink-muted transition-colors hover:bg-line/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30"
         >
           <Bell className="size-4" strokeWidth={1.75} />
-          {currentUser.unreadNotifications > 0 ? (
+          {unread > 0 ? (
             <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-notification px-1 text-[10px] font-semibold text-white">
-              {currentUser.unreadNotifications}
+              {unread}
             </span>
           ) : null}
         </button>
@@ -122,6 +138,12 @@ export function Topbar({ property, properties, onOpenNav }: TopbarProps) {
           </div>
         </div>
       </div>
+      {notificationsOpen ? (
+        <NotificationsPanel
+          propertyId={property.id}
+          onClose={() => setNotificationsOpen(false)}
+        />
+      ) : null}
     </header>
   );
 }

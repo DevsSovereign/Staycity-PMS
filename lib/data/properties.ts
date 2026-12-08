@@ -24,7 +24,7 @@ export const properties: Property[] = [
     code: "STC-P-8K4D",
     role: "Property Manager",
     status: "setup-in-progress",
-    isPublished: true,
+    isPublished: false,
     image: authImage,
   },
   {

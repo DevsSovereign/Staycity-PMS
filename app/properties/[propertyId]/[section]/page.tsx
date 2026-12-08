@@ -12,7 +12,13 @@ export function generateStaticParams() {
   return allNavItems
     .filter(
       (item) =>
-        !["reservations", "maintenance", "staff"].includes(item.slug),
+        ![
+          "reservations",
+          "maintenance",
+          "staff",
+          "rooms",
+          "dashboard",
+        ].includes(item.slug),
     )
     .map((item) => ({ section: item.slug }));
 }
