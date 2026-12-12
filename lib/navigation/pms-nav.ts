@@ -35,7 +35,7 @@ export const navSections: NavSection[] = [
     items: [
       { label: "Front Desk", slug: "front-desk", icon: ConciergeBell },
       { label: "Reservations", slug: "reservations", icon: CalendarCheck },
-      { label: "Rooms", slug: "rooms", icon: BedDouble },
+      { label: "Rooms & Inventory", slug: "rooms", icon: BedDouble },
       { label: "Housekeeping", slug: "housekeeping", icon: BrushCleaning },
       { label: "Maintenance", slug: "maintenance", icon: Wrench },
     ],

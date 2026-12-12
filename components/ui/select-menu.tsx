@@ -14,7 +14,11 @@ type SelectMenuProps = {
   onChange: (value: string) => void;
   placeholder?: string;
   renderOption?: (option: SelectOption) => ReactNode;
+  renderValue?: (option: SelectOption) => ReactNode;
   className?: string;
+  panelClassName?: string;
+  align?: "start" | "end";
+  floating?: boolean;
 };
 
 export function SelectMenu({
@@ -24,7 +28,11 @@ export function SelectMenu({
   onChange,
   placeholder,
   renderOption = (option) => option.label,
+  renderValue = renderOption,
   className,
+  panelClassName,
+  align,
+  floating = false,
 }: SelectMenuProps) {
   const selected = options.find((option) => option.value === value);
 
@@ -38,11 +46,18 @@ export function SelectMenu({
           open ? "border-brand-500" : "border-line hover:border-line-strong",
         )
       }
-      panelClassName="z-40 mt-1 max-h-72 w-full min-w-0 overflow-y-auto p-0"
+      align={align}
+      floating={floating}
+      matchTriggerWidth={floating}
+      panelClassName={cn(
+        "z-40 mt-1 max-h-72 min-w-0 overflow-y-auto p-0",
+        !floating && "w-full",
+        panelClassName,
+      )}
       trigger={(open) => (
         <>
           <span className={cn("truncate", !selected && "text-ink-placeholder")}>
-            {selected ? renderOption(selected) : placeholder}
+            {selected ? renderValue(selected) : placeholder}
           </span>
           <ChevronDown
             className={cn(

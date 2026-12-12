@@ -21,6 +21,7 @@ type MenuProps = {
   panelClassName?: string;
   panelRole?: "menu" | "dialog";
   floating?: boolean;
+  matchTriggerWidth?: boolean;
   children: (close: () => void) => ReactNode;
 };
 
@@ -36,6 +37,7 @@ export function Menu({
   panelClassName,
   panelRole = "menu",
   floating = false,
+  matchTriggerWidth = false,
   children,
 }: MenuProps) {
   const [open, setOpen] = useState(false);
@@ -60,6 +62,7 @@ export function Menu({
     setFloatingStyle({
       position: "fixed",
       top: fitsBelow ? trigger.bottom + gap : trigger.top - gap - panel.height,
+      ...(matchTriggerWidth ? { width: trigger.width } : {}),
       ...(align === "end"
         ? { right: window.innerWidth - trigger.right }
         : { left: trigger.left }),
@@ -73,7 +76,7 @@ export function Menu({
       window.removeEventListener("resize", closeOnMove);
       setFloatingStyle(undefined);
     };
-  }, [open, floating, align]);
+  }, [open, floating, align, matchTriggerWidth]);
 
   useEffect(() => {
     if (!open) return;
