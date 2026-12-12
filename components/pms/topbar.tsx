@@ -11,9 +11,9 @@ import {
 } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
 import { Menu, menuItemClasses } from "@/components/ui/menu";
-import { currentUser } from "@/lib/data/current-user";
 import { usePublication } from "@/lib/dashboard/publication-store";
 import { useNotifications } from "@/lib/notifications/notification-store";
+import { useAccount } from "@/lib/settings/settings-store";
 import { cn } from "@/lib/utils/cn";
 import { NotificationsPanel } from "./notifications-panel";
 
@@ -21,6 +21,7 @@ export type PropertySummary = {
   id: string;
   name: string;
   isPublished: boolean;
+  role: string;
 };
 
 type TopbarProps = {
@@ -35,6 +36,7 @@ export function Topbar({ property, properties, onOpenNav }: TopbarProps) {
     (item) => !item.read,
   ).length;
   const { finalChecks } = usePublication(property.id);
+  const { name } = useAccount();
   const published = property.isPublished || finalChecks === "passed";
 
   return (
@@ -127,13 +129,13 @@ export function Topbar({ property, properties, onOpenNav }: TopbarProps) {
         </button>
 
         <div className="flex items-center gap-2.5">
-          <Avatar name={currentUser.name} className="size-8 text-xs" />
+          <Avatar name={name} className="size-8 text-xs" />
           <div className="hidden sm:block">
             <p className="text-sm leading-tight font-semibold text-ink">
-              {currentUser.name}
+              {name}
             </p>
             <p className="text-xs leading-tight text-ink-subtle">
-              {currentUser.role}
+              {property.role}
             </p>
           </div>
         </div>

@@ -10,10 +10,16 @@ export function generateStaticParams() {
   return properties.map((property) => ({ propertyId: property.id }));
 }
 
-const toSummary = ({ id, name, isPublished }: (typeof properties)[number]) => ({
+const toSummary = ({
   id,
   name,
   isPublished,
+  role,
+}: (typeof properties)[number]) => ({
+  id,
+  name,
+  isPublished,
+  role,
 });
 
 export default function PropertyLayout({
