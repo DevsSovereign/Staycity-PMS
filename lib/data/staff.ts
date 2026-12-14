@@ -48,14 +48,12 @@ export const staffRoles: StaffRole[] = [
   {
     id: "housekeeping",
     label: "Housekeeping",
-    description:
-      "Manage room cleanliness and update housekeeping readiness.",
+    description: "Manage room cleanliness and update housekeeping readiness.",
   },
   {
     id: "maintenance",
     label: "Maintenance",
-    description:
-      "Report and manage maintenance issues and room blocks.",
+    description: "Report and manage maintenance issues and room blocks.",
   },
   {
     id: "finance",

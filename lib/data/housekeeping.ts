@@ -1,7 +1,5 @@
 export type HousekeepingCondition = "Dirty" | "Clean" | "Ready";
-export type RoomAssessmentCondition =
-  | "Not assessed"
-  | HousekeepingCondition;
+export type RoomAssessmentCondition = "Not assessed" | HousekeepingCondition;
 
 export type HousekeepingRoom = {
   number: string;
