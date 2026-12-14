@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
-import { PhysicalRooms } from "@/components/rooms/physical-rooms";
+import { PhysicalRoomsRoute } from "@/components/rooms/physical-list";
 import { PageSpinner } from "@/components/ui/page-spinner";
 import { getApprovedRoomTypes } from "@/lib/data/room-registration";
 
@@ -21,7 +21,7 @@ export default function PhysicalRoomsPage({ params }: Props) {
 async function PropertyPhysicalRooms({ params }: { params: Props["params"] }) {
   const { propertyId } = await params;
   return (
-    <PhysicalRooms
+    <PhysicalRoomsRoute
       key={propertyId}
       propertyId={propertyId}
       roomTypes={getApprovedRoomTypes(propertyId)}

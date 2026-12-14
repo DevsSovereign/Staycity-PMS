@@ -15,7 +15,12 @@ import {
   formatRoomRanges,
   type ApprovedRoomType,
 } from "@/lib/data/room-registration";
-import { useRegisteredRooms } from "@/lib/rooms/registration-store";
+import {
+  completeRegistration,
+  resetRegistration,
+  useRegisteredRooms,
+  useSetupComplete,
+} from "@/lib/rooms/registration-store";
 import { cn } from "@/lib/utils/cn";
 import { StatCard, focusRing } from "../maintenance/maintenance-parts";
 import {
@@ -74,15 +79,67 @@ function ManageTile({
 }
 
 export function RoomsOverview({ propertyId, roomTypes }: RoomsOverviewProps) {
-  const rooms = useRegisteredRooms(propertyId);
-  const complete = roomTypes.every(
-    (type) =>
-      rooms.filter((room) => room.roomTypeId === type.id).length >=
-      type.approved,
+  const done = useSetupComplete(propertyId, roomTypes);
+  return (
+    <>
+      {done ? (
+        <RoomsOperations propertyId={propertyId} roomTypes={roomTypes} />
+      ) : (
+        <RoomsSetup propertyId={propertyId} roomTypes={roomTypes} />
+      )}
+      <SetupToggle
+        complete={done}
+        onSetup={() => resetRegistration(propertyId)}
+        onComplete={() => completeRegistration(propertyId, roomTypes)}
+      />
+    </>
   );
-  if (complete && roomTypes.length > 0)
-    return <RoomsOperations propertyId={propertyId} roomTypes={roomTypes} />;
-  return <RoomsSetup propertyId={propertyId} roomTypes={roomTypes} />;
+}
+
+export function SetupToggle({
+  complete,
+  onSetup,
+  onComplete,
+}: {
+  complete: boolean;
+  onSetup: () => void;
+  onComplete: () => void;
+}) {
+  const option = (active: boolean) =>
+    cn(
+      "h-8 rounded-full px-3.5 text-xs font-semibold whitespace-nowrap transition-colors",
+      active
+        ? "bg-brand-500 text-white"
+        : "text-ink-muted hover:bg-canvas hover:text-ink",
+      focusRing,
+    );
+  return (
+    <div
+      role="group"
+      aria-label="Rooms setup preview"
+      className="fixed right-5 bottom-5 z-30 flex items-center gap-1 rounded-full border border-line bg-surface p-1 shadow-lg shadow-ink/10"
+    >
+      <span className="px-2.5 text-[11px] font-semibold tracking-wide text-ink-muted uppercase">
+        Preview
+      </span>
+      <button
+        type="button"
+        aria-pressed={!complete}
+        onClick={() => !complete || onSetup()}
+        className={option(!complete)}
+      >
+        Initial setup
+      </button>
+      <button
+        type="button"
+        aria-pressed={complete}
+        onClick={() => complete || onComplete()}
+        className={option(complete)}
+      >
+        Completed setup
+      </button>
+    </div>
+  );
 }
 
 function RoomsSetup({ propertyId, roomTypes }: RoomsOverviewProps) {

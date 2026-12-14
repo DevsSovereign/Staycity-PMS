@@ -2,9 +2,12 @@ import { useMemo, useSyncExternalStore } from "react";
 import {
   getSeededBlocks,
   getSeededBookings,
+  getExpectedRooms,
   getSeededRooms,
   initialHousekeeping,
+  isOccupied,
   type ExistingBooking,
+  type HousekeepingState,
   type RegisteredRoom,
   type RoomBlock,
   type RoomDetails,
@@ -21,7 +24,21 @@ export type CalendarConfirmation = {
   at: string;
 };
 
+export type RoomEdit = Partial<
+  Pick<
+    RegisteredRoom,
+    | "name"
+    | "floor"
+    | "building"
+    | "notes"
+    | "roomTypeId"
+    | "housekeeping"
+    | "retired"
+  >
+>;
+
 type PropertyState = {
+  edits: Record<string, RoomEdit>;
   added: RegisteredRoom[];
   blocks: Record<string, RoomBlock | null>;
   batches: Record<string, RegistrationBatch>;
@@ -30,6 +47,7 @@ type PropertyState = {
 };
 
 const emptyState: PropertyState = {
+  edits: {},
   added: [],
   blocks: {},
   batches: {},
@@ -103,6 +121,58 @@ export function registerRooms(
   return id;
 }
 
+export function assessRooms(
+  propertyId: string,
+  roomIds: string[],
+  housekeeping: HousekeepingState,
+) {
+  update(propertyId, (current) => ({
+    ...current,
+    edits: {
+      ...current.edits,
+      ...Object.fromEntries(
+        roomIds.map((id) => [id, { ...current.edits[id], housekeeping }]),
+      ),
+    },
+  }));
+}
+
+export function resetRegistration(propertyId: string) {
+  update(propertyId, () => emptyState);
+}
+
+export function completeRegistration(
+  propertyId: string,
+  roomTypes: { id: string; approved: number }[],
+) {
+  const { added } = state[propertyId] ?? emptyState;
+  const rooms = [...added, ...getSeededRooms(propertyId)];
+  const taken = new Set(rooms.map((room) => room.name));
+  roomTypes.forEach((type, index) => {
+    const registered = rooms.filter(
+      (room) => room.roomTypeId === type.id,
+    ).length;
+    const needed = type.approved - registered;
+    if (needed <= 0) return;
+    const floor = String(index + 1);
+    const candidates = [
+      ...getExpectedRooms(propertyId, type.id),
+      ...Array.from(
+        { length: type.approved + needed },
+        (_, offset) => `${floor}${String(offset + 1).padStart(2, "0")}`,
+      ),
+    ];
+    const names: string[] = [];
+    for (const name of candidates) {
+      if (names.length === needed) break;
+      if (taken.has(name)) continue;
+      taken.add(name);
+      names.push(name);
+    }
+    registerRooms(propertyId, type.id, names);
+  });
+}
+
 export function setRoomBlocks(
   propertyId: string,
   roomIds: string[],
@@ -135,8 +205,8 @@ export function confirmCalendar(
   update(propertyId, (current) => ({ ...current, confirmation }));
 }
 
-export function useRegisteredRooms(propertyId: string) {
-  const { added, blocks } = usePropertyState(propertyId);
+export function useAllRooms(propertyId: string) {
+  const { added, blocks, edits } = usePropertyState(propertyId);
   const today = useToday();
   const seeded = useMemo(() => getSeededRooms(propertyId), [propertyId]);
   const seededBlocks = useMemo(
@@ -145,14 +215,60 @@ export function useRegisteredRooms(propertyId: string) {
   );
   return useMemo(
     () =>
-      [...added, ...seeded].map((room) => {
-        if (room.id in blocks) return { ...room, block: blocks[room.id] };
-        if (room.id in seededBlocks)
-          return { ...room, block: seededBlocks[room.id] };
-        return room;
+      [...added, ...seeded].map((room): RegisteredRoom => {
+        const key = `${room.roomTypeId}-${room.name}`;
+        const block =
+          room.id in blocks
+            ? blocks[room.id]
+            : key in seededBlocks
+              ? seededBlocks[key]
+              : room.block;
+        return {
+          ...room,
+          block,
+          originalTypeId: room.roomTypeId,
+          originalHousekeeping: room.housekeeping,
+          occupied: isOccupied(propertyId, room),
+          ...edits[room.id],
+        };
       }),
-    [added, seeded, blocks, seededBlocks],
+    [added, seeded, blocks, seededBlocks, edits, propertyId],
   );
+}
+
+export function useRegisteredRooms(propertyId: string) {
+  const all = useAllRooms(propertyId);
+  return useMemo(() => all.filter((room) => !room.retired), [all]);
+}
+
+export function useSetupComplete(
+  propertyId: string,
+  roomTypes: { id: string; approved: number }[],
+) {
+  const all = useAllRooms(propertyId);
+  return (
+    roomTypes.length > 0 &&
+    roomTypes.every(
+      (type) =>
+        all.filter(
+          (room) => (room.originalTypeId ?? room.roomTypeId) === type.id,
+        ).length >= type.approved,
+    )
+  );
+}
+
+export function updateRoomRecord(
+  propertyId: string,
+  roomId: string,
+  patch: RoomEdit,
+) {
+  update(propertyId, (current) => ({
+    ...current,
+    edits: {
+      ...current.edits,
+      [roomId]: { ...current.edits[roomId], ...patch },
+    },
+  }));
 }
 
 export function useExistingBookings(propertyId: string) {

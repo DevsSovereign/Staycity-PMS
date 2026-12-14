@@ -66,7 +66,7 @@ type ModalProps = {
   description?: string;
   icon?: ReactNode;
   busy?: boolean;
-  size?: "sm" | "md" | "lg";
+  size?: "sm" | "md" | "lg" | "xl";
   children: ReactNode;
 };
 
@@ -108,7 +108,12 @@ export function Modal({
       }}
       className={cn(
         "m-auto w-[calc(100%-2rem)] overflow-visible rounded-2xl bg-transparent p-0 backdrop:bg-ink/45 open:animate-modal-in",
-        { sm: "max-w-[420px]", md: "max-w-[460px]", lg: "max-w-[540px]" }[size],
+        {
+          sm: "max-w-[420px]",
+          md: "max-w-[460px]",
+          lg: "max-w-[540px]",
+          xl: "max-w-[720px]",
+        }[size],
       )}
     >
       <div className="flex max-h-[calc(100dvh-2rem)] flex-col rounded-2xl bg-surface shadow-xl shadow-ink/20">

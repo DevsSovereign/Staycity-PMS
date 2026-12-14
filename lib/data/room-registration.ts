@@ -4,7 +4,7 @@ export type ApprovedRoomType = {
   approved: number;
 };
 
-export type HousekeepingState = "not-assessed" | "dirty" | "ready";
+export type HousekeepingState = "not-assessed" | "dirty" | "clean" | "ready";
 
 export type BlockReason =
   "maintenance" | "owner-use" | "renovation" | "closure";
@@ -56,6 +56,16 @@ export type RegisteredRoom = {
   floor?: string;
   building?: string;
   notes?: string;
+  originalTypeId?: string;
+  occupied?: boolean;
+  retired?: RoomRetirement | null;
+  originalHousekeeping?: HousekeepingState;
+};
+
+export type RoomRetirement = {
+  reason: string;
+  note: string;
+  at: string;
 };
 
 export type RoomDetails = Pick<RegisteredRoom, "floor" | "building" | "notes">;
@@ -63,13 +73,14 @@ export type RoomDetails = Pick<RegisteredRoom, "floor" | "building" | "notes">;
 export const housekeepingLabels: Record<HousekeepingState, string> = {
   "not-assessed": "Not assessed",
   dirty: "Dirty",
+  clean: "Clean",
   ready: "Ready",
 };
 
 const approvedRoomTypes: ApprovedRoomType[] = [
-  { id: "standard-room", name: "Standard Room", approved: 14 },
-  { id: "deluxe-room", name: "Deluxe Room", approved: 10 },
-  { id: "executive-suite", name: "Executive Suite", approved: 6 },
+  { id: "standard-room", name: "Standard Queen", approved: 12 },
+  { id: "deluxe-room", name: "Deluxe King", approved: 10 },
+  { id: "executive-suite", name: "Executive Suite", approved: 8 },
 ];
 
 const seededRanges: Record<string, [string, string, number][]> = {
@@ -105,7 +116,10 @@ const seededBookings: Record<
 };
 
 const seededBlocks: Record<string, [string, number, number, string][]> = {
-  "oceanview-apartments": [["standard-room-108", 0, 2, "Bathroom repair"]],
+  "oceanview-apartments": [
+    ["standard-room-112", 0, 2, "Plumbing leak"],
+    ["deluxe-room-209", 0, 4, "Air conditioning fault"],
+  ],
 };
 
 export function getSeededBookings(
@@ -163,9 +177,9 @@ const roomNames = (floor: string, from: number, to: number) =>
 
 const expectedRooms: Record<string, Record<string, string[]>> = {
   "oceanview-apartments": {
-    "standard-room": roomNames("1", 9, 14),
+    "standard-room": roomNames("1", 9, 12),
     "deluxe-room": roomNames("2", 5, 10),
-    "executive-suite": roomNames("3", 1, 6),
+    "executive-suite": roomNames("3", 1, 8),
   },
 };
 
@@ -174,19 +188,23 @@ const seededConditions: Record<
   Record<string, Record<string, HousekeepingState>>
 > = {
   "oceanview-apartments": {
-    "standard-room": { "109": "dirty" },
-    "deluxe-room": { "205": "dirty", "209": "not-assessed" },
-    "executive-suite": { "306": "dirty" },
+    "standard-room": { "111": "dirty", "112": "dirty" },
+    "deluxe-room": { "209": "clean", "210": "dirty" },
+    "executive-suite": { "307": "dirty", "308": "clean" },
   },
 };
 
 const occupiedByProperty: Record<string, Record<string, string[]>> = {
   "oceanview-apartments": {
-    "standard-room": roomNames("1", 1, 6),
-    "deluxe-room": roomNames("2", 1, 4),
-    "executive-suite": roomNames("3", 1, 2),
+    "standard-room": roomNames("1", 1, 8),
+    "deluxe-room": roomNames("2", 1, 7),
+    "executive-suite": roomNames("3", 1, 5),
   },
 };
+
+export function getExpectedRooms(propertyId: string, roomTypeId: string) {
+  return expectedRooms[propertyId]?.[roomTypeId] ?? [];
+}
 
 export function initialHousekeeping(
   propertyId: string,
