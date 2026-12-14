@@ -356,7 +356,7 @@ export function RoomAssessmentList({ propertyId }: { propertyId: string }) {
 
       {activeRoom ? (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 px-4 py-6"
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) setActiveRoomNumber(null);
           }}
