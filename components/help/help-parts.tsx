@@ -1,0 +1,375 @@
+"use client";
+
+import { useState, type ReactNode } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import {
+  BedDouble,
+  ChartLine,
+  ChevronRight,
+  CircleAlert,
+  CircleCheck,
+  LockKeyholeOpen,
+  ReceiptText,
+  Search,
+  UserRound,
+  Wallet,
+  type LucideIcon,
+} from "lucide-react";
+import type { HelpTopicId } from "@/lib/help/help-content";
+import {
+  requestTimeLabel,
+  type RequestStatus,
+  type SupportRequest,
+} from "@/lib/help/support-store";
+import { cn } from "@/lib/utils/cn";
+import { focusRing } from "../maintenance/maintenance-parts";
+import { Pill } from "../settings/settings-parts";
+
+export const topicIcons: Record<HelpTopicId, LucideIcon> = {
+  "getting-started": CircleCheck,
+  "front-desk": UserRound,
+  reservations: ReceiptText,
+  "rooms-inventory": BedDouble,
+  housekeeping: CircleCheck,
+  maintenance: CircleAlert,
+  guests: UserRound,
+  finance: Wallet,
+  "staff-settings": LockKeyholeOpen,
+  reports: ChartLine,
+};
+
+export type HelpTab = "overview" | "centre" | "requests";
+
+export const helpBase = (propertyId: string) =>
+  `/properties/${propertyId}/help`;
+
+export function HelpPage({
+  propertyId,
+  crumb,
+  title,
+  description,
+  tab,
+  action,
+  children,
+}: {
+  propertyId: string;
+  crumb?: string;
+  title: string;
+  description: string;
+  tab: HelpTab;
+  action?: ReactNode;
+  children: ReactNode;
+}) {
+  const base = helpBase(propertyId);
+  const tabs: { id: HelpTab; label: string; href: string }[] = [
+    { id: "overview", label: "Overview", href: base },
+    { id: "centre", label: "Help Centre", href: `${base}/centre` },
+    { id: "requests", label: "Support requests", href: `${base}/requests` },
+  ];
+  return (
+    <div className="flex flex-1 flex-col px-4 pt-5 pb-10 sm:px-6">
+      <nav
+        aria-label="Breadcrumb"
+        className="flex items-center gap-1.5 text-[13px] font-semibold text-brand-600"
+      >
+        {crumb ? (
+          <>
+            <Link
+              href={base}
+              className={cn("rounded hover:text-brand-700", focusRing)}
+            >
+              Help &amp; Support
+            </Link>
+            <span aria-hidden="true">/</span>
+            <span aria-current="page">{crumb}</span>
+          </>
+        ) : (
+          <span aria-current="page">Help &amp; Support</span>
+        )}
+      </nav>
+      <div className="mt-2 flex flex-wrap items-start justify-between gap-4">
+        <div className="max-w-2xl min-w-0">
+          <h1 className="text-heading font-bold text-ink">{title}</h1>
+          <p className="mt-1 text-sm text-ink-muted">{description}</p>
+        </div>
+        {action}
+      </div>
+      <nav
+        aria-label="Help & Support"
+        className="mt-4 flex gap-2 overflow-x-auto border-b border-line"
+      >
+        {tabs.map((item) => {
+          const active = item.id === tab;
+          return (
+            <Link
+              key={item.id}
+              href={item.href}
+              aria-current={active ? "page" : undefined}
+              className={cn(
+                "-mb-px min-w-[110px] border-b-2 px-4 py-2.5 text-center text-[13px] whitespace-nowrap transition-colors sm:min-w-[130px]",
+                active
+                  ? "border-brand-500 font-semibold text-brand-600"
+                  : "border-transparent text-ink-muted hover:text-ink",
+                focusRing,
+              )}
+            >
+              {item.label}
+            </Link>
+          );
+        })}
+      </nav>
+      {children}
+    </div>
+  );
+}
+
+export function HelpSearch({
+  propertyId,
+  initial = "",
+  hero = false,
+}: {
+  propertyId: string;
+  initial?: string;
+  hero?: boolean;
+}) {
+  const router = useRouter();
+  const [query, setQuery] = useState(initial);
+  const field = (
+    <form
+      role="search"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const value = query.trim();
+        router.push(
+          value
+            ? `${helpBase(propertyId)}/centre?q=${encodeURIComponent(value)}`
+            : `${helpBase(propertyId)}/centre`,
+        );
+      }}
+      className={cn("relative block", hero && "mt-3")}
+    >
+      <Search
+        className="pointer-events-none absolute top-1/2 left-3 size-[18px] -translate-y-1/2 text-ink-muted"
+        aria-hidden="true"
+      />
+      <input
+        type="search"
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        placeholder="Search the Help Centre"
+        aria-label="Search the Help Centre"
+        className="h-10 w-full rounded-lg border border-line bg-surface pr-3 pl-10 text-[13px] text-ink transition-colors outline-none placeholder:text-ink-muted hover:border-line-strong focus:border-brand-500"
+      />
+    </form>
+  );
+  if (!hero) {
+    return (
+      <section className="mt-4 rounded-xl border border-line bg-surface p-3">
+        {field}
+      </section>
+    );
+  }
+  return (
+    <section className="mt-4 rounded-xl border border-brand-500/15 bg-[#e6f1fa] p-4">
+      <h2 className="text-base font-bold text-ink">How can we help you?</h2>
+      {field}
+    </section>
+  );
+}
+
+export function LinkTile({
+  href,
+  icon: Icon,
+  title,
+  description,
+}: {
+  href: string;
+  icon: LucideIcon;
+  title: string;
+  description: string;
+}) {
+  return (
+    <Link
+      href={href}
+      className={cn(
+        "flex items-center gap-3 rounded-lg bg-[#f0f3f7] px-3 py-2.5 transition-colors hover:bg-brand-50",
+        focusRing,
+      )}
+    >
+      <Icon
+        className="size-5 shrink-0 text-brand-500"
+        strokeWidth={1.75}
+        aria-hidden="true"
+      />
+      <span className="min-w-0 flex-1">
+        <span className="block text-[13px] font-semibold text-ink">
+          {title}
+        </span>
+        <span className="block text-xs text-ink-muted">{description}</span>
+      </span>
+      <ChevronRight
+        className="size-4 shrink-0 text-brand-600"
+        strokeWidth={2.25}
+        aria-hidden="true"
+      />
+    </Link>
+  );
+}
+
+export function CardHeader({
+  title,
+  description,
+  action,
+}: {
+  title: string;
+  description?: string;
+  action?: ReactNode;
+}) {
+  return (
+    <div className="flex items-start justify-between gap-4">
+      <div>
+        <h2 className="text-lg font-bold text-ink">{title}</h2>
+        {description ? (
+          <p className="mt-0.5 text-xs text-ink-muted">{description}</p>
+        ) : null}
+      </div>
+      {action}
+    </div>
+  );
+}
+
+const statusTones: Record<RequestStatus, "blue" | "amber" | "green" | "gray"> =
+  {
+    Submitted: "gray",
+    "In progress": "blue",
+    "Action needed": "amber",
+    Resolved: "green",
+    Closed: "gray",
+  };
+
+export function StatusPill({ status }: { status: RequestStatus }) {
+  return <Pill tone={statusTones[status]}>{status}</Pill>;
+}
+
+export function RequestsTable({
+  propertyId,
+  requests,
+  withCategory = false,
+}: {
+  propertyId: string;
+  requests: SupportRequest[];
+  withCategory?: boolean;
+}) {
+  const headings = [
+    "Reference / subject",
+    ...(withCategory ? ["Category"] : []),
+    "Scope",
+    "Last update",
+    "Status",
+    "Action",
+  ];
+  return (
+    <div className="mt-3 overflow-x-auto">
+      <table className="w-full min-w-[680px] text-left text-[13px]">
+        <thead>
+          <tr className="bg-[#f2f4f7] text-xs text-ink-muted">
+            {headings.map((heading, index) => (
+              <th
+                key={heading}
+                scope="col"
+                className={cn(
+                  "px-3 py-3 font-medium",
+                  index === 0 && "rounded-l-lg",
+                  index === headings.length - 1 && "rounded-r-lg",
+                )}
+              >
+                {heading}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {requests.map((request) => (
+            <tr
+              key={request.reference}
+              className="border-b border-line last:border-b-0"
+            >
+              <th scope="row" className="px-3 py-3.5 font-normal">
+                <span className="block font-semibold text-ink">
+                  {request.reference}
+                </span>
+                <span className="mt-0.5 block text-[11px] text-ink-muted">
+                  {request.subject}
+                </span>
+              </th>
+              {withCategory ? (
+                <td className="px-3 py-3 text-ink">{request.categoryShort}</td>
+              ) : null}
+              <td className="px-3 py-3 text-ink">
+                {request.scope === "Property-side relay"
+                  ? "Relay"
+                  : request.scope}
+              </td>
+              <td className="px-3 py-3 whitespace-nowrap text-ink">
+                {requestTimeLabel(request.updatedAt)}
+              </td>
+              <td className="px-3 py-3">
+                <StatusPill status={request.status} />
+              </td>
+              <td className="px-3 py-3">
+                <Link
+                  href={`${helpBase(propertyId)}/requests/${request.reference}`}
+                  aria-label={`View request ${request.reference}`}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded text-xs font-semibold text-brand-600 hover:text-brand-700",
+                    focusRing,
+                  )}
+                >
+                  View request
+                  <ChevronRight
+                    className="size-3.5"
+                    strokeWidth={2.5}
+                    aria-hidden="true"
+                  />
+                </Link>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+export function StillNeedHelp({ propertyId }: { propertyId: string }) {
+  return (
+    <div className="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-xl bg-[#e6f1fa] px-4 py-3">
+      <div className="flex gap-3">
+        <span
+          aria-hidden="true"
+          className="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full bg-surface font-serif text-[10px] leading-none font-bold text-brand-600"
+        >
+          i
+        </span>
+        <div>
+          <p className="text-[13px] font-semibold text-brand-600">
+            Still need help?
+          </p>
+          <p className="mt-0.5 text-xs text-ink">
+            If the guide does not solve your issue, contact StayCity Support.
+          </p>
+        </div>
+      </div>
+      <Link
+        href={`${helpBase(propertyId)}/contact`}
+        className={cn(
+          "inline-flex h-10 min-w-[170px] items-center justify-center rounded-lg bg-brand-500 px-5 text-[13px] font-semibold text-white transition-colors hover:bg-brand-600",
+          focusRing,
+        )}
+      >
+        Contact Support
+      </Link>
+    </div>
+  );
+}

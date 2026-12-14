@@ -1,6 +1,9 @@
 export const currentUser = {
   name: "Adeyemi John",
   role: "Front Desk",
+  email: "adeyemi.john@staycity.com",
+  phone: "+2348034567890",
+  memberSince: "Aug 2026",
   unreadNotifications: 0,
 };
 

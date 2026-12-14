@@ -18,6 +18,9 @@ export function generateStaticParams() {
           "staff",
           "rooms",
           "dashboard",
+          "reports",
+          "settings",
+          "help",
         ].includes(item.slug),
     )
     .map((item) => ({ section: item.slug }));
