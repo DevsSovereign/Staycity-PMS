@@ -118,7 +118,7 @@ export function RoomWorkflowDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 px-4 py-6"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
@@ -127,7 +127,7 @@ export function RoomWorkflowDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby="room-workflow-title"
-        className="max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto rounded-xl border border-line bg-surface p-5 shadow-xl"
+        className="max-h-[calc(100dvh-3rem)] w-full max-w-md overflow-y-auto rounded-xl border border-line bg-surface p-5 shadow-xl"
       >
         <div className="flex items-start justify-between gap-3 border-b border-line pb-3">
           <div>

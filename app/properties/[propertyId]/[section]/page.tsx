@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { GuestsOverview } from "@/components/guests/guests-overview";
 import { HousekeepingOverview } from "@/components/housekeeping/housekeeping-overview";
 import { StaffManagement } from "@/components/staff/staff-management";
 import { PageSpinner } from "@/components/ui/page-spinner";
@@ -18,6 +19,8 @@ export function generateStaticParams() {
           "staff",
           "rooms",
           "dashboard",
+          "guest-services",
+          "finance",
         ].includes(item.slug),
     )
     .map((item) => ({ section: item.slug }));
@@ -51,6 +54,10 @@ async function SectionContent({ params }: { params: Params }) {
 
   if (section === "staff") {
     return <StaffManagement key={propertyId} propertyId={propertyId} />;
+  }
+
+  if (section === "guest-services") {
+    return <GuestsOverview key={propertyId} propertyId={propertyId} />;
   }
 
   return (
