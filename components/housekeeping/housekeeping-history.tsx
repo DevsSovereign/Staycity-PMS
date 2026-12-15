@@ -578,7 +578,7 @@ export function HousekeepingHistory({ propertyId }: { propertyId: string }) {
 
       {selectedActivity && selectedTransition ? (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 px-4 py-6"
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) {
               setSelectedActivity(null);
@@ -589,7 +589,7 @@ export function HousekeepingHistory({ propertyId }: { propertyId: string }) {
             role="dialog"
             aria-modal="true"
             aria-labelledby="history-detail-title"
-            className="max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto rounded-xl border border-line bg-surface p-5 shadow-xl"
+            className="max-h-[calc(100dvh-3rem)] w-full max-w-md overflow-y-auto rounded-xl border border-line bg-surface p-5 shadow-xl"
           >
             <div className="flex items-start justify-between gap-3">
               <div>

@@ -116,7 +116,7 @@ export function Modal({
         }[size],
       )}
     >
-      <div className="flex max-h-[calc(100dvh-2rem)] flex-col rounded-2xl bg-surface shadow-xl shadow-ink/20">
+      <div className="flex max-h-[calc(100dvh-3rem)] flex-col rounded-2xl bg-surface shadow-xl shadow-ink/20">
         <div className="flex items-start justify-between gap-4 px-5 pt-5 sm:px-6 sm:pt-6">
           <div className="min-w-0">
             <h2
@@ -145,7 +145,7 @@ export function Modal({
             <X className="size-4" />
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto rounded-b-2xl px-5 pt-4 sm:px-6">
+        <div className="min-h-0 flex-1 overflow-y-auto rounded-b-2xl px-5 pt-4 pb-5 sm:px-6 sm:pb-6">
           {children}
         </div>
       </div>
@@ -189,7 +189,7 @@ export function ModalFooter({
   return (
     <div
       className={cn(
-        "sticky bottom-0 mt-5 flex flex-wrap justify-end gap-3 border-t border-line bg-surface py-4 sm:pb-5",
+        "sticky bottom-0 mt-5 flex flex-wrap justify-end gap-3 border-t border-line bg-surface pt-4 pb-1",
         className,
       )}
     >

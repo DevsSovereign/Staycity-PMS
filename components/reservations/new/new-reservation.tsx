@@ -376,6 +376,7 @@ function NewReservationForm({
           </div>
         ) : step === 1 ? (
           <GuestStep
+            propertyId={propertyId}
             guest={guest}
             onChange={setGuest}
             knownGuests={knownGuests}
