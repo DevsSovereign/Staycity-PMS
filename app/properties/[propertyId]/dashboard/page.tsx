@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { DashboardRoute } from "@/components/dashboard/dashboard-route";
 import { SetupDashboard } from "@/components/dashboard/setup-dashboard";
 import { PageSpinner } from "@/components/ui/page-spinner";
 import { getProperty } from "@/lib/data/properties";
@@ -25,21 +26,14 @@ async function Dashboard({ params }: { params: Props["params"] }) {
   const property = getProperty(propertyId);
   if (!property) notFound();
 
-  if (property.isPublished) {
-    return (
-      <div className="flex flex-1 flex-col px-4 pt-7 pb-10 sm:px-6">
-        <h1 className="text-heading font-bold text-ink">Dashboard</h1>
-        <p className="mt-1 text-sm text-ink-muted">Coming soon.</p>
-      </div>
-    );
-  }
-
   return (
-    <SetupDashboard
-      key={propertyId}
-      propertyId={propertyId}
-      propertyName={property.name}
-      roomTypes={getApprovedRoomTypes(propertyId)}
-    />
+    <DashboardRoute propertyId={propertyId} published={property.isPublished}>
+      <SetupDashboard
+        key={propertyId}
+        propertyId={propertyId}
+        propertyName={property.name}
+        roomTypes={getApprovedRoomTypes(propertyId)}
+      />
+    </DashboardRoute>
   );
 }

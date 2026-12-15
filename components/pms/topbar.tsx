@@ -11,6 +11,10 @@ import {
 } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
 import { Menu, menuItemClasses } from "@/components/ui/menu";
+import {
+  useDashboardComplete,
+  useDashboardPersona,
+} from "@/lib/dashboard/dashboard-preview-store";
 import { usePublication } from "@/lib/dashboard/publication-store";
 import { modelPropertyNames } from "@/lib/data/unit-records";
 import { useNotifications } from "@/lib/notifications/notification-store";
@@ -38,12 +42,18 @@ export function Topbar({ property, properties, onOpenNav }: TopbarProps) {
     (item) => !item.read,
   ).length;
   const { finalChecks } = usePublication(property.id);
-  const { name } = useAccount();
+  const account = useAccount();
+  const persona = useDashboardPersona();
+  const name = persona?.name ?? account.name;
   const model = useInventoryModel();
   const previewName = model === "hotel" ? null : modelPropertyNames[model];
   const propertyName = previewName ?? property.name;
+  const dashboardComplete = useDashboardComplete(
+    property.id,
+    property.isPublished,
+  );
   const published =
-    Boolean(previewName) || property.isPublished || finalChecks === "passed";
+    Boolean(previewName) || dashboardComplete || finalChecks === "passed";
 
   return (
     <header className="sticky top-0 z-20 flex h-[56px] shrink-0 items-center justify-between gap-4 bg-surface px-4 shadow-[0_1px_0_#f2f2f2] sm:px-6">
@@ -143,7 +153,7 @@ export function Topbar({ property, properties, onOpenNav }: TopbarProps) {
               {name}
             </p>
             <p className="text-xs leading-tight text-ink-subtle">
-              {property.role}
+              {persona?.role ?? property.role}
             </p>
           </div>
         </div>
