@@ -21,6 +21,7 @@ import {
   useRegisteredRooms,
   useSetupComplete,
 } from "@/lib/rooms/registration-store";
+import { useInventoryModel } from "@/lib/rooms/unit-store";
 import { cn } from "@/lib/utils/cn";
 import { StatCard, focusRing } from "../maintenance/maintenance-parts";
 import {
@@ -30,6 +31,8 @@ import {
   primaryButton,
 } from "./room-parts";
 import { RoomsOperations } from "./rooms-operations";
+import { PreviewBar } from "./unit-parts";
+import { UnitsOverview } from "./units-overview";
 
 type RoomsOverviewProps = {
   propertyId: string;
@@ -80,10 +83,15 @@ function ManageTile({
 
 export function RoomsOverview({ propertyId, roomTypes }: RoomsOverviewProps) {
   const done = useSetupComplete(propertyId, roomTypes);
+  const model = useInventoryModel();
   return (
     <>
       {done ? (
-        <RoomsOperations propertyId={propertyId} roomTypes={roomTypes} />
+        model === "hotel" ? (
+          <RoomsOperations propertyId={propertyId} roomTypes={roomTypes} />
+        ) : (
+          <UnitsOverview key={model} propertyId={propertyId} model={model} />
+        )
       ) : (
         <RoomsSetup propertyId={propertyId} roomTypes={roomTypes} />
       )}
@@ -105,41 +113,7 @@ export function SetupToggle({
   onSetup: () => void;
   onComplete: () => void;
 }) {
-  const option = (active: boolean) =>
-    cn(
-      "h-8 rounded-full px-3.5 text-xs font-semibold whitespace-nowrap transition-colors",
-      active
-        ? "bg-brand-500 text-white"
-        : "text-ink-muted hover:bg-canvas hover:text-ink",
-      focusRing,
-    );
-  return (
-    <div
-      role="group"
-      aria-label="Rooms setup preview"
-      className="fixed right-5 bottom-5 z-30 flex items-center gap-1 rounded-full border border-line bg-surface p-1 shadow-lg shadow-ink/10"
-    >
-      <span className="px-2.5 text-[11px] font-semibold tracking-wide text-ink-muted uppercase">
-        Preview
-      </span>
-      <button
-        type="button"
-        aria-pressed={!complete}
-        onClick={() => !complete || onSetup()}
-        className={option(!complete)}
-      >
-        Initial setup
-      </button>
-      <button
-        type="button"
-        aria-pressed={complete}
-        onClick={() => complete || onComplete()}
-        className={option(complete)}
-      >
-        Completed setup
-      </button>
-    </div>
-  );
+  return <PreviewBar setup={{ complete, onSetup, onComplete }} />;
 }
 
 function RoomsSetup({ propertyId, roomTypes }: RoomsOverviewProps) {

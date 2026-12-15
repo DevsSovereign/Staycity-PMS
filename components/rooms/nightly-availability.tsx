@@ -34,6 +34,7 @@ import {
 } from "@/lib/rooms/registration-store";
 import { useRoomTypeList } from "@/lib/rooms/room-type-store";
 import { useRestrictions } from "@/lib/rooms/restriction-store";
+import { useInventoryModel } from "@/lib/rooms/unit-store";
 import {
   channelNames,
   channelScopeLabels,
@@ -57,6 +58,7 @@ import { AvailabilityCalendar } from "./availability-calendar";
 import { RestrictionBlockModal } from "./restriction-modals";
 import { primaryButton } from "./room-parts";
 import { SetupToggle } from "./rooms-overview";
+import { UnitCalendar } from "./unit-calendar";
 import {
   Breadcrumb,
   Note,
@@ -74,10 +76,15 @@ type CalendarProps = {
 export function CalendarRoute(props: CalendarProps) {
   const { propertyId, roomTypes } = props;
   const done = useSetupComplete(propertyId, roomTypes);
+  const model = useInventoryModel();
   return (
     <>
       {done ? (
-        <NightlyAvailability {...props} />
+        model === "hotel" ? (
+          <NightlyAvailability {...props} />
+        ) : (
+          <UnitCalendar key={model} propertyId={propertyId} model={model} />
+        )
       ) : (
         <AvailabilityCalendar {...props} />
       )}

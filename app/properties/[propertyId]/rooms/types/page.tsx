@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
-import { RoomTypes } from "@/components/rooms/room-types";
+import { TypesRoute } from "@/components/rooms/unit-routes";
 import { PageSpinner } from "@/components/ui/page-spinner";
 import { getApprovedRoomTypes } from "@/lib/data/room-registration";
 
@@ -21,7 +21,7 @@ export default function RoomTypesPage({ params }: Props) {
 async function PropertyRoomTypes({ params }: { params: Props["params"] }) {
   const { propertyId } = await params;
   return (
-    <RoomTypes
+    <TypesRoute
       key={propertyId}
       propertyId={propertyId}
       roomTypes={getApprovedRoomTypes(propertyId)}

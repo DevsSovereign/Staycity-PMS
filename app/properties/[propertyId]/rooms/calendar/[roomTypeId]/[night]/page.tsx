@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
-import { AvailabilityBreakdown } from "@/components/rooms/nightly-availability";
+import { BreakdownRoute } from "@/components/rooms/unit-routes";
 import { PageSpinner } from "@/components/ui/page-spinner";
 import { getApprovedRoomTypes } from "@/lib/data/room-registration";
 
@@ -32,7 +32,7 @@ async function Content({
   const { propertyId, roomTypeId, night } = await params;
   const { channel } = await searchParams;
   return (
-    <AvailabilityBreakdown
+    <BreakdownRoute
       key={`${propertyId}-${roomTypeId}-${night}`}
       propertyId={propertyId}
       roomTypes={getApprovedRoomTypes(propertyId)}

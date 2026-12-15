@@ -210,7 +210,21 @@ export function ManagePhotosModal({
   );
 }
 
+export type UnitFields = {
+  unitType: string;
+  bedrooms: string;
+  bathrooms: string;
+  typeOptions: string[];
+  errors: { bedrooms?: string; bathrooms?: string };
+  onChange: (
+    patch: Partial<Pick<UnitFields, "unitType" | "bedrooms" | "bathrooms">>,
+  ) => void;
+};
+
 type FormProps = {
+  unit?: UnitFields;
+  options?: { amenities: string[]; services: string[]; rules: string[] };
+  extraSection?: ReactNode;
   propertyId: string;
   mode: "add" | "edit";
   value: RoomTypeDetails;
@@ -223,7 +237,20 @@ type FormProps = {
   onClearError: (key: keyof DetailErrors | "photos") => void;
 };
 
+export function FormSection({
+  title,
+  children,
+}: {
+  title: string;
+  children: ReactNode;
+}) {
+  return <Section title={title}>{children}</Section>;
+}
+
 export function RoomTypeFormFields({
+  unit,
+  options,
+  extraSection,
   propertyId,
   mode,
   value,
@@ -330,6 +357,73 @@ export function RoomTypeFormFields({
               className={fieldInput}
             />
           </div>
+          {unit ? (
+            <>
+              <div>
+                <p className={fieldLabel}>
+                  Unit type <Required />
+                </p>
+                <SelectMenu
+                  label="Unit type"
+                  value={unit.unitType}
+                  options={unit.typeOptions.map((item) => ({
+                    value: item,
+                    label: item,
+                  }))}
+                  onChange={(unitType) => unit.onChange({ unitType })}
+                  className="[&>button]:h-10"
+                />
+              </div>
+              <div>
+                <label htmlFor="unit-bedrooms" className={fieldLabel}>
+                  Bedrooms <Required />
+                </label>
+                <input
+                  id="unit-bedrooms"
+                  type="number"
+                  min={0}
+                  inputMode="numeric"
+                  value={unit.bedrooms}
+                  aria-invalid={Boolean(unit.errors.bedrooms)}
+                  aria-describedby={
+                    unit.errors.bedrooms ? "unit-bedrooms-error" : undefined
+                  }
+                  onChange={(event) =>
+                    unit.onChange({ bedrooms: event.target.value })
+                  }
+                  className={fieldInput}
+                />
+                <FieldError
+                  id="unit-bedrooms-error"
+                  message={unit.errors.bedrooms}
+                />
+              </div>
+              <div>
+                <label htmlFor="unit-bathrooms" className={fieldLabel}>
+                  Bathrooms
+                </label>
+                <input
+                  id="unit-bathrooms"
+                  type="number"
+                  min={0}
+                  inputMode="numeric"
+                  value={unit.bathrooms}
+                  aria-invalid={Boolean(unit.errors.bathrooms)}
+                  aria-describedby={
+                    unit.errors.bathrooms ? "unit-bathrooms-error" : undefined
+                  }
+                  onChange={(event) =>
+                    unit.onChange({ bathrooms: event.target.value })
+                  }
+                  className={fieldInput}
+                />
+                <FieldError
+                  id="unit-bathrooms-error"
+                  message={unit.errors.bathrooms}
+                />
+              </div>
+            </>
+          ) : null}
           <div className="sm:col-span-2">
             <label htmlFor="public-description" className={fieldLabel}>
               Public description <Required />
@@ -394,7 +488,7 @@ export function RoomTypeFormFields({
             true,
             1,
           )}
-          {mode === "add" ? (
+          {mode === "add" && !unit ? (
             <>
               <div>
                 <p className={fieldLabel}>Additional bed type</p>
@@ -437,7 +531,9 @@ export function RoomTypeFormFields({
         </div>
       </Section>
 
-      <Section title="Room amenities & services">
+      <Section
+        title={unit ? "Unit amenities & services" : "Room amenities & services"}
+      >
         <h3 className="text-sm font-bold text-ink">Included amenities</h3>
         <div className="mt-2.5">
           <EditableChips
@@ -451,7 +547,7 @@ export function RoomTypeFormFields({
         </div>
         <AddMenu
           label="Add amenity"
-          options={amenityOptions.filter(
+          options={(options?.amenities ?? amenityOptions).filter(
             (item) => !value.amenities.includes(item),
           )}
           onAdd={(item) => onChange({ amenities: [...value.amenities, item] })}
@@ -469,7 +565,7 @@ export function RoomTypeFormFields({
         </div>
         <AddMenu
           label="Add service"
-          options={serviceOptions.filter(
+          options={(options?.services ?? serviceOptions).filter(
             (item) => !value.services.includes(item),
           )}
           onAdd={(item) => onChange({ services: [...value.services, item] })}
@@ -485,7 +581,9 @@ export function RoomTypeFormFields({
         />
         <AddMenu
           label="Add rule"
-          options={ruleOptions.filter((item) => !value.rules.includes(item))}
+          options={(options?.rules ?? ruleOptions).filter(
+            (item) => !value.rules.includes(item),
+          )}
           onAdd={(item) => onChange({ rules: [...value.rules, item] })}
         />
         <Note tone="info" title="Property rules" className="mt-4">
@@ -525,6 +623,8 @@ export function RoomTypeFormFields({
         {photoError ? <PhotoRequirementError count={photos.length} /> : null}
         <div className="mt-3">{managePhotos}</div>
       </Section>
+
+      {extraSection}
 
       <Section title="Rates & stay terms">
         <dl className="divide-y divide-line">
@@ -604,10 +704,12 @@ export function AccommodationSummary({
   details,
   registered,
   fallbackName,
+  registeredLabel = "Registered rooms",
 }: {
   details: RoomTypeDetails;
   registered: number;
   fallbackName: string;
+  registeredLabel?: string;
 }) {
   const statusLabel =
     details.status === "active"
@@ -654,7 +756,7 @@ export function AccommodationSummary({
                 })
               : "—",
           },
-          { label: "Registered rooms", value: registered },
+          { label: registeredLabel, value: registered },
           {
             label: "Listing status",
             value: (

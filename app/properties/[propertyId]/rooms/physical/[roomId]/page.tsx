@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
-import { PhysicalRoomRoute } from "@/components/rooms/physical-route";
+import { PhysicalUnitRoute } from "@/components/rooms/unit-routes";
 import { PageSpinner } from "@/components/ui/page-spinner";
 import { getApprovedRoomTypes } from "@/lib/data/room-registration";
 
@@ -22,12 +22,11 @@ async function Content({ params }: { params: Props["params"] }) {
   const { propertyId, roomId } = await params;
   const id = decodeURIComponent(roomId);
   return (
-    <PhysicalRoomRoute
+    <PhysicalUnitRoute
       key={`${propertyId}-${id}`}
       propertyId={propertyId}
       roomId={id}
       roomTypes={getApprovedRoomTypes(propertyId)}
-      view="detail"
     />
   );
 }

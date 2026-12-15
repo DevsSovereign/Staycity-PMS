@@ -27,6 +27,7 @@ import {
   useToday,
 } from "@/lib/rooms/registration-store";
 import { useRoomTypeList } from "@/lib/rooms/room-type-store";
+import { useInventoryModel } from "@/lib/rooms/unit-store";
 import { cn } from "@/lib/utils/cn";
 import { Pagination } from "../reservations/pagination";
 import { SelectMenu } from "../ui/select-menu";
@@ -45,16 +46,22 @@ import {
 } from "./physical-parts";
 import { primaryButton } from "./room-parts";
 import { SetupToggle } from "./rooms-overview";
+import { PhysicalUnits } from "./unit-record";
 import { Breadcrumb, cardClasses, linkClasses } from "./type-parts";
 
 type Props = { propertyId: string; roomTypes: ApprovedRoomType[] };
 
 export function PhysicalRoomsRoute({ propertyId, roomTypes }: Props) {
   const done = useSetupComplete(propertyId, roomTypes);
+  const model = useInventoryModel();
   return (
     <>
       {done ? (
-        <PhysicalRoomList propertyId={propertyId} roomTypes={roomTypes} />
+        model === "hotel" ? (
+          <PhysicalRoomList propertyId={propertyId} roomTypes={roomTypes} />
+        ) : (
+          <PhysicalUnits key={model} propertyId={propertyId} model={model} />
+        )
       ) : (
         <PhysicalRooms propertyId={propertyId} roomTypes={roomTypes} />
       )}
