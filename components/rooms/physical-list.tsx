@@ -31,7 +31,7 @@ import { cn } from "@/lib/utils/cn";
 import { Pagination } from "../reservations/pagination";
 import { SelectMenu } from "../ui/select-menu";
 import { StatCard } from "../maintenance/maintenance-parts";
-import { BlockDatesModal } from "./block-dates-modal";
+import { RestrictionBlockModal } from "./restriction-modals";
 import { PhysicalRooms } from "./physical-rooms";
 import {
   BlockValue,
@@ -419,9 +419,9 @@ function PhysicalRoomList({ propertyId, roomTypes }: Props) {
         />
       ) : null}
       {blocking ? (
-        <BlockDatesModal
+        <RestrictionBlockModal
           propertyId={propertyId}
-          roomTypes={roomTypes}
+          types={typeList}
           rooms={active}
           initialRoom={blocking}
           onClose={() => setBlocking(null)}

@@ -20,17 +20,6 @@ const holdSeeds: Record<string, Record<number, number>> = {
   "deluxe-room": { 2: 1, 5: 1 },
 };
 
-export type SalesPause = {
-  roomTypeId: string;
-  channel: SalesChannel;
-  from: number;
-  until: number;
-};
-
-const salesPauses: SalesPause[] = [
-  { roomTypeId: "standard-room", channel: "marketplace", from: 1, until: 3 },
-];
-
 export function confirmedOn(
   roomTypeId: string,
   offset: number,
@@ -49,23 +38,6 @@ export function confirmedOn(
 
 export function holdsOn(roomTypeId: string, offset: number) {
   return holdSeeds[roomTypeId]?.[offset] ?? 0;
-}
-
-export function pausesFor(channel: SalesChannel) {
-  return salesPauses.filter((pause) => pause.channel === channel);
-}
-
-export function pausedOn(
-  roomTypeId: string,
-  offset: number,
-  channel: SalesChannel,
-) {
-  return pausesFor(channel).some(
-    (pause) =>
-      pause.roomTypeId === roomTypeId &&
-      pause.from <= offset &&
-      offset < pause.until,
-  );
 }
 
 export type ReservationInView = {

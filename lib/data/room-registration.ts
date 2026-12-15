@@ -7,7 +7,12 @@ export type ApprovedRoomType = {
 export type HousekeepingState = "not-assessed" | "dirty" | "clean" | "ready";
 
 export type BlockReason =
-  "maintenance" | "owner-use" | "renovation" | "closure";
+  | "maintenance"
+  | "owner-use"
+  | "renovation"
+  | "closure"
+  | "temporary"
+  | "operational";
 
 export type RoomBlock = {
   from: string;
@@ -37,6 +42,8 @@ export const blockReasonShort: Record<BlockReason, string> = {
   "owner-use": "Owner use",
   renovation: "Renovation",
   closure: "Closure",
+  temporary: "Temporary closure",
+  operational: "Operational closure",
 };
 
 export const blockReasonNoun: Record<BlockReason, string> = {
@@ -44,6 +51,8 @@ export const blockReasonNoun: Record<BlockReason, string> = {
   "owner-use": "owner use",
   renovation: "renovation",
   closure: "closure",
+  temporary: "temporary closure",
+  operational: "operational closure",
 };
 
 export type RegisteredRoom = {
@@ -115,10 +124,14 @@ const seededBookings: Record<
   ],
 };
 
-const seededBlocks: Record<string, [string, number, number, string][]> = {
+const seededBlocks: Record<
+  string,
+  [string, number, number, string, BlockReason][]
+> = {
   "oceanview-apartments": [
-    ["standard-room-112", 0, 2, "Plumbing leak"],
-    ["deluxe-room-209", 0, 4, "Air conditioning fault"],
+    ["standard-room-112", 0, 2, "Plumbing leak", "maintenance"],
+    ["deluxe-room-209", 0, 4, "Air conditioning fault", "maintenance"],
+    ["standard-room-109", 7, 9, "", "temporary"],
   ],
 };
 
@@ -145,15 +158,17 @@ export function getSeededBlocks(
 ): Record<string, RoomBlock> {
   if (!today) return {};
   return Object.fromEntries(
-    (seededBlocks[propertyId] ?? []).map(([roomId, start, end, note]) => [
-      roomId,
-      {
-        from: shiftKey(today, start),
-        until: shiftKey(today, end),
-        reason: "maintenance" as const,
-        note,
-      },
-    ]),
+    (seededBlocks[propertyId] ?? []).map(
+      ([roomId, start, end, note, reason]) => [
+        roomId,
+        {
+          from: shiftKey(today, start),
+          until: shiftKey(today, end),
+          reason,
+          note: note || undefined,
+        },
+      ],
+    ),
   );
 }
 

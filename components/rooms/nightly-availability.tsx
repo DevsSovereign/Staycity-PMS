@@ -15,8 +15,6 @@ import {
   channelOptions,
   confirmedOn,
   holdsOn,
-  pausedOn,
-  pausesFor,
   reservationsInView,
   type SalesChannel,
 } from "@/lib/data/availability-records";
@@ -35,6 +33,13 @@ import {
   useToday,
 } from "@/lib/rooms/registration-store";
 import { useRoomTypeList } from "@/lib/rooms/room-type-store";
+import { useRestrictions } from "@/lib/rooms/restriction-store";
+import {
+  channelNames,
+  channelScopeLabels,
+  dayLabel,
+  nightSpan,
+} from "@/lib/data/restriction-records";
 import { cn } from "@/lib/utils/cn";
 import {
   addDays,
@@ -49,7 +54,7 @@ import { PageSpinner } from "../ui/page-spinner";
 import { SelectMenu } from "../ui/select-menu";
 import { focusRing } from "../maintenance/maintenance-parts";
 import { AvailabilityCalendar } from "./availability-calendar";
-import { BlockDatesModal } from "./block-dates-modal";
+import { RestrictionBlockModal } from "./restriction-modals";
 import { primaryButton } from "./room-parts";
 import { SetupToggle } from "./rooms-overview";
 import {
@@ -124,6 +129,9 @@ function coversNight(room: RegisteredRoom, night: string) {
 
 export function useNightCells(propertyId: string, today: string | null) {
   const rooms = useRegisteredRooms(propertyId);
+  const sales = useRestrictions(propertyId).filter(
+    (item) => item.kind !== "block" && !item.closed,
+  );
   return (typeId: string, night: string, channel: SalesChannel): NightCell => {
     const typeRooms = rooms.filter((room) => room.roomTypeId === typeId);
     const registered = typeRooms.length;
@@ -133,7 +141,13 @@ export function useNightCells(propertyId: string, today: string | null) {
     const blocked = typeRooms
       .filter((room) => coversNight(room, night))
       .sort((a, b) => compareRoomNames(a.name, b.name));
-    const paused = pausedOn(typeId, offset, channel);
+    const paused = sales.some(
+      (item) =>
+        item.roomTypeId === typeId &&
+        (item.channel === "all" || item.channel === channel) &&
+        item.from <= night &&
+        (!item.until || night < item.until),
+    );
     const base = {
       registered,
       blocked,
@@ -275,6 +289,9 @@ function NightlyView({
   today,
 }: CalendarProps & { today: string }) {
   const rooms = useRegisteredRooms(propertyId);
+  const saleRestrictions = useRestrictions(propertyId).filter(
+    (item) => item.kind !== "block",
+  );
   const typeList = useRoomTypeList(propertyId, roomTypes);
   const cellOf = useNightCells(propertyId, today);
   const [weekStart, setWeekStart] = useState(today);
@@ -310,17 +327,19 @@ function NightlyView({
       item.from < endOffset &&
       item.until > startOffset,
   );
-  const pauses = pausesFor(channel)
+  const pauses = saleRestrictions
     .filter(
-      (pause) =>
-        visibleIds.has(pause.roomTypeId) &&
-        pause.from < endOffset &&
-        pause.until > startOffset,
+      (item) =>
+        !item.closed &&
+        visibleIds.has(item.roomTypeId) &&
+        (item.channel === "all" || item.channel === channel) &&
+        item.from < toDateKey(end) &&
+        (!item.until || item.until > weekStart),
     )
-    .map((pause) => ({
-      key: `pause-${pause.roomTypeId}`,
-      title: `${typeName(pause.roomTypeId)} · ${channelLabels[pause.channel]} pause`,
-      meta: `${shortRange(addDays(todayDate, pause.from), addDays(todayDate, pause.until))} · ${channelLabels[pause.channel]} only`,
+    .map((item) => ({
+      key: item.reference,
+      title: `${typeName(item.roomTypeId)} · ${item.kind === "admin" ? "StayCity restriction" : `${channelNames[item.channel] === "all-channel" ? "Sales" : channelNames[item.channel]} pause`}`,
+      meta: `${item.until ? nightSpan(item.from, item.until) : `From ${dayLabel(item.from)}`} · ${channelScopeLabels[item.channel]}`,
     }));
   const blocks = rooms
     .filter(
@@ -605,7 +624,7 @@ function NightlyView({
                 Physical blocks and selling restrictions.
               </p>
             </div>
-            <Link href={`${roomsHref}/restrictions`} className={linkClasses}>
+            <Link href={`${roomsHref}/blocks`} className={linkClasses}>
               View all
               <ArrowRight className="size-3.5" aria-hidden="true" />
             </Link>
@@ -641,9 +660,9 @@ function NightlyView({
       </div>
 
       {blocking ? (
-        <BlockDatesModal
+        <RestrictionBlockModal
           propertyId={propertyId}
-          roomTypes={roomTypes}
+          types={typeList}
           rooms={rooms}
           onClose={() => setBlocking(false)}
         />

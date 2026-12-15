@@ -535,7 +535,7 @@ export function RoomsOperations({
                 description="Availability across stay dates"
               />
               <ManageTile
-                href={`${roomsHref}/physical`}
+                href={`${roomsHref}/blocks`}
                 icon={Lock}
                 tone="bg-[#fef3e6] text-[#b25e09]"
                 title="Room status & blocks"

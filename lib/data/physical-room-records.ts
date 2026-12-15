@@ -160,8 +160,8 @@ function matches(room: RegisteredRoom, key: string) {
 }
 
 const issueReferences: Record<string, string> = {
-  "deluxe-room-209": "MNT-104",
-  "standard-room-112": "MNT-102",
+  "deluxe-room-209": "MNT-023",
+  "standard-room-112": "MNT-022",
 };
 
 export type RoomMaintenance = {
