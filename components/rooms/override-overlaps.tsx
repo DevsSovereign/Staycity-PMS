@@ -65,7 +65,7 @@ export function OverrideOverlaps({ propertyId, roomTypes, roomTypeId }: Props) {
   const [leaving, setLeaving] = useState(false);
   const hrefs = pricingHrefs(propertyId, roomTypeId);
 
-  if (leaving) return <PageSpinner />;
+  if (leaving && !draft) return <PageSpinner />;
   if (!today || !type)
     return (
       <TypeLoader
