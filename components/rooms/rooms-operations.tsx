@@ -1,215 +1,271 @@
 "use client";
 
+import { useSyncExternalStore, type ReactNode } from "react";
 import {
   ArrowRight,
+  BadgePercent,
   BedDouble,
+  BrushCleaning,
   CalendarDays,
   ChevronRight,
   CircleCheck,
-  LayoutList,
+  Clock,
+  Layers,
+  Lock,
   Tag,
-  TriangleAlert,
   UserRound,
+  Wrench,
   type LucideIcon,
 } from "lucide-react";
 import Link from "next/link";
 import {
   blockState,
-  compareRoomNames,
   isOccupied,
   type ApprovedRoomType,
   type RegisteredRoom,
 } from "@/lib/data/room-registration";
-import {
-  useCalendarConfirmation,
-  useRegisteredRooms,
-  useToday,
-} from "@/lib/rooms/registration-store";
+import { useRegisteredRooms, useToday } from "@/lib/rooms/registration-store";
+import { useRoomTypeList } from "@/lib/rooms/room-type-store";
 import { cn } from "@/lib/utils/cn";
-import { parseDateKey } from "@/lib/utils/dates";
 import { StatCard, focusRing } from "../maintenance/maintenance-parts";
-import { comingSoon } from "./rates-restrictions";
-import { primaryButton } from "./room-parts";
 
-type Condition = "occupied" | "ready" | "dirty" | "awaiting" | "blocked";
+export type Disposition = "occupied" | "ready" | "dirty" | "clean" | "blocked";
 
-const conditionLabels: Record<Exclude<Condition, "occupied">, string> = {
-  ready: "Ready to assign",
-  dirty: "Needs cleaning",
-  awaiting: "Awaiting room check",
-  blocked: "Maintenance block",
+export const dispositionOrder: Disposition[] = [
+  "occupied",
+  "ready",
+  "dirty",
+  "clean",
+  "blocked",
+];
+
+const dispositionLabels: Record<Disposition, string> = {
+  occupied: "Occupied",
+  ready: "Vacant · Ready",
+  dirty: "Vacant · Dirty",
+  clean: "Vacant · Clean",
+  blocked: "Vacant · Blocked",
 };
 
-const attentionLabels: Record<"dirty" | "awaiting" | "blocked", string> = {
-  dirty: "Dirty",
-  awaiting: "Awaiting room check",
-  blocked: "Maintenance block",
-};
-
-const attentionTones: Record<"dirty" | "awaiting" | "blocked", string> = {
-  dirty: "bg-[#fef3e6] text-[#b25e09]",
-  awaiting: "bg-brand-50 text-brand-600",
-  blocked: "bg-[#fdecec] text-danger",
-};
-
-const readinessColors: Record<Exclude<Condition, "occupied">, string> = {
+const dispositionColors: Record<Disposition, string> = {
+  occupied: "#2a78d6",
   ready: "#1fa855",
   dirty: "#e8a317",
-  awaiting: "#8ea4d2",
-  blocked: "#c2504f",
+  clean: "#8d9bb0",
+  blocked: "#d64545",
 };
 
-const longDate = new Intl.DateTimeFormat("en-GB", {
+export function useDispositions(propertyId: string) {
+  const rooms = useRegisteredRooms(propertyId);
+  const today = useToday();
+  const dispositionOf = (room: RegisteredRoom): Disposition => {
+    if (room.block && blockState(room.block, today) === "active")
+      return "blocked";
+    if (room.occupied ?? isOccupied(propertyId, room)) return "occupied";
+    if (room.housekeeping === "ready") return "ready";
+    if (room.housekeeping === "dirty") return "dirty";
+    return "clean";
+  };
+  return rooms.map((room) => ({ room, disposition: dispositionOf(room) }));
+}
+
+const stampFormat = new Intl.DateTimeFormat("en-GB", {
   day: "numeric",
-  month: "long",
+  month: "short",
   year: "numeric",
 });
+const timeFormat = new Intl.DateTimeFormat("en-GB", {
+  hour: "numeric",
+  minute: "2-digit",
+  hour12: true,
+});
+
+let stamp: string | null = null;
+
+function snapshotStamp() {
+  if (!stamp) {
+    const now = new Date();
+    stamp = `${stampFormat.format(now)} · ${timeFormat.format(now).toLowerCase()}`;
+  }
+  return stamp;
+}
+
+const noop = () => () => {};
 
 const linkClasses = cn(
-  "flex items-center gap-1.5 rounded text-xs font-semibold whitespace-nowrap text-brand-600 hover:text-brand-700",
+  "flex items-center gap-1.5 rounded text-[13px] font-semibold whitespace-nowrap text-brand-600 hover:text-brand-700",
   focusRing,
 );
 
-const tileClasses = cn(
-  "flex w-full items-center gap-3 rounded-lg border border-line bg-canvas/60 px-3.5 py-2.5 text-left transition-colors hover:border-brand-500/40 hover:bg-brand-50/50",
-  focusRing,
-);
+const cardClasses = "rounded-xl border border-line bg-surface p-4 sm:p-5";
 
-type Segment = { label: string; value: number; color: string };
-
-function Donut({
-  segments,
-  total,
-  caption,
+function CardHeader({
+  title,
+  description,
+  action,
 }: {
-  segments: Segment[];
-  total: number;
-  caption: string;
+  title: string;
+  description: string;
+  action?: ReactNode;
 }) {
-  const radius = 52;
-  const circumference = 2 * Math.PI * radius;
-  const visible = segments.filter((segment) => segment.value > 0);
-  const gap = visible.length > 1 ? 3 : 0;
-  let offset = 0;
-
   return (
-    <div
-      role="img"
-      aria-label={`${total} ${caption}: ${segments.map((segment) => `${segment.label} ${segment.value}`).join(", ")}`}
-      className="relative flex size-[156px] shrink-0 items-center justify-center"
-    >
-      <svg viewBox="0 0 128 128" className="absolute inset-0 -rotate-90">
-        <circle
-          cx="64"
-          cy="64"
-          r={radius}
-          fill="none"
-          strokeWidth="18"
-          className="stroke-[#f2f4f7]"
-        />
-        {total > 0
-          ? visible.map((segment) => {
-              const length = (segment.value / total) * circumference;
-              const dash = Math.max(length - gap, 0);
-              const circle = (
-                <circle
-                  key={segment.label}
-                  cx="64"
-                  cy="64"
-                  r={radius}
-                  fill="none"
-                  strokeWidth="18"
-                  stroke={segment.color}
-                  strokeDasharray={`${dash} ${circumference - dash}`}
-                  strokeDashoffset={-offset}
-                />
-              );
-              offset += length;
-              return circle;
-            })
-          : null}
-      </svg>
-      <div className="flex size-[104px] flex-col items-center justify-center rounded-full bg-surface text-center">
-        <p className="text-2xl leading-none font-bold text-ink">{total}</p>
-        <p className="mt-1 text-[11px] text-ink-muted">{caption}</p>
+    <div className="flex flex-wrap items-start justify-between gap-3">
+      <div>
+        <h2 className="text-lg font-bold text-ink">{title}</h2>
+        <p className="mt-0.5 text-[13px] text-ink-muted">{description}</p>
       </div>
+      {action}
     </div>
   );
 }
 
-function Legend({
-  segments,
+function DispositionBar({
+  counts,
   total,
-  showPercent = false,
 }: {
-  segments: Segment[];
+  counts: Record<Disposition, number>;
   total: number;
-  showPercent?: boolean;
+}) {
+  const visible = dispositionOrder.filter((key) => counts[key] > 0);
+  return (
+    <div className="mt-4">
+      <div
+        role="img"
+        aria-label={dispositionOrder
+          .map((key) => `${dispositionLabels[key]} ${counts[key]}`)
+          .join(", ")}
+        className="flex h-3 w-full gap-[2px]"
+      >
+        {total === 0 ? (
+          <span className="h-full w-full rounded bg-[#f2f4f7]" />
+        ) : (
+          visible.map((key) => (
+            <span
+              key={key}
+              className="group relative h-full first:rounded-l last:rounded-r"
+              style={{
+                width: `${(counts[key] / total) * 100}%`,
+                backgroundColor: dispositionColors[key],
+              }}
+            >
+              <span className="pointer-events-none absolute bottom-full left-1/2 z-10 mb-2 hidden -translate-x-1/2 rounded-md bg-ink px-2 py-1 text-[11px] font-semibold whitespace-nowrap text-white group-hover:block">
+                {dispositionLabels[key]} · {counts[key]}
+              </span>
+            </span>
+          ))
+        )}
+      </div>
+      <ul className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3 lg:grid-cols-5">
+        {dispositionOrder.map((key) => (
+          <li key={key} className="flex items-start gap-2">
+            <span
+              aria-hidden="true"
+              className="mt-1 size-2.5 shrink-0 rounded-full"
+              style={{ backgroundColor: dispositionColors[key] }}
+            />
+            <span>
+              <span className="block text-xs text-ink-muted">
+                {dispositionLabels[key]}
+              </span>
+              <span className="mt-0.5 block text-base font-bold text-ink">
+                {counts[key]}
+              </span>
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function AttentionRow({
+  icon: Icon,
+  tone,
+  title,
+  description,
+  href,
+  linkLabel,
+}: {
+  icon: LucideIcon;
+  tone: string;
+  title: string;
+  description: string;
+  href: string;
+  linkLabel: string;
 }) {
   return (
-    <ul className="flex w-full max-w-[260px] flex-col">
-      {segments.map((segment) => (
-        <li
-          key={segment.label}
-          className={cn(
-            "flex items-center gap-2.5 py-2 text-xs",
-            showPercent && "border-b border-line last:border-b-0",
-          )}
-        >
-          <span
-            aria-hidden="true"
-            className="size-2 shrink-0 rounded-full"
-            style={{ backgroundColor: segment.color }}
-          />
-          <span className="min-w-0 flex-1 text-ink">{segment.label}</span>
-          <span className="w-8 text-right font-semibold text-ink">
-            {segment.value}
-          </span>
-          {showPercent ? (
-            <span className="w-10 text-right text-ink-muted">
-              {total ? Math.round((segment.value / total) * 100) : 0}%
-            </span>
-          ) : null}
-        </li>
-      ))}
-    </ul>
+    <li className="flex items-center gap-3 py-3.5 first:pt-0 last:pb-0">
+      <span
+        className={cn(
+          "flex size-9 shrink-0 items-center justify-center rounded-full",
+          tone,
+        )}
+      >
+        <Icon className="size-[18px]" strokeWidth={1.75} aria-hidden="true" />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-[13px] font-semibold text-ink">
+          {title}
+        </span>
+        <span className="mt-0.5 block text-xs text-ink-muted">
+          {description}
+        </span>
+      </span>
+      <Link href={href} className={linkClasses}>
+        {linkLabel}
+        <ArrowRight className="size-3.5" aria-hidden="true" />
+      </Link>
+    </li>
   );
 }
 
 function ManageTile({
+  href,
   icon: Icon,
   tone,
   title,
   description,
 }: {
+  href: string;
   icon: LucideIcon;
   tone: string;
   title: string;
   description: string;
 }) {
   return (
-    <>
+    <Link
+      href={href}
+      className={cn(
+        "flex w-full items-center gap-3 rounded-lg border border-line px-3.5 py-3 text-left transition-colors hover:border-brand-500/40 hover:bg-brand-50/50",
+        focusRing,
+      )}
+    >
       <span
         className={cn(
-          "flex size-7 shrink-0 items-center justify-center rounded-md",
+          "flex size-9 shrink-0 items-center justify-center rounded-full",
           tone,
         )}
       >
-        <Icon className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+        <Icon className="size-[18px]" strokeWidth={1.75} aria-hidden="true" />
       </span>
       <span className="min-w-0 flex-1">
         <span className="block text-[13px] font-semibold text-ink">
           {title}
         </span>
-        <span className="block text-[11px] text-ink-muted">{description}</span>
+        <span className="mt-0.5 block text-xs text-ink-muted">
+          {description}
+        </span>
       </span>
       <ChevronRight
         className="size-4 shrink-0 text-ink-muted"
         aria-hidden="true"
       />
-    </>
+    </Link>
   );
 }
+
+const plural = (count: number, word: string) =>
+  `${count} ${word}${count === 1 ? "" : "s"}`;
 
 type RoomsOperationsProps = {
   propertyId: string;
@@ -220,75 +276,52 @@ export function RoomsOperations({
   propertyId,
   roomTypes,
 }: RoomsOperationsProps) {
-  const rooms = useRegisteredRooms(propertyId);
-  const today = useToday();
-  const confirmation = useCalendarConfirmation(propertyId);
-  const roomsHref = `/properties/${propertyId}/rooms`;
-  const approved = roomTypes.reduce((total, type) => total + type.approved, 0);
-  const typeNames = new Map(roomTypes.map((type) => [type.id, type.name]));
+  const items = useDispositions(propertyId);
+  const typeList = useRoomTypeList(propertyId, roomTypes);
+  const asOf = useSyncExternalStore(noop, snapshotStamp, () => null);
+  const propertyHref = `/properties/${propertyId}`;
+  const roomsHref = `${propertyHref}/rooms`;
 
-  const conditionOf = (room: RegisteredRoom): Condition => {
-    if (room.block && blockState(room.block, today) === "active")
-      return "blocked";
-    if (isOccupied(propertyId, room)) return "occupied";
-    if (room.housekeeping === "dirty") return "dirty";
-    if (room.housekeeping === "not-assessed") return "awaiting";
-    return "ready";
-  };
+  const tally = (list: typeof items) =>
+    Object.fromEntries(
+      dispositionOrder.map((key) => [
+        key,
+        list.filter((item) => item.disposition === key).length,
+      ]),
+    ) as Record<Disposition, number>;
 
-  const withConditions = rooms.map((room) => ({
-    room,
-    condition: conditionOf(room),
-  }));
-  const count = (condition: Condition, list = withConditions) =>
-    list.filter((item) => item.condition === condition).length;
-
-  const occupied = count("occupied");
-  const vacant = rooms.length - occupied;
-  const ready = count("ready");
-  const attention = withConditions
-    .filter(
-      (
-        item,
-      ): item is {
-        room: RegisteredRoom;
-        condition: "dirty" | "awaiting" | "blocked";
-      } =>
-        item.condition === "dirty" ||
-        item.condition === "awaiting" ||
-        item.condition === "blocked",
-    )
-    .sort((a, b) => compareRoomNames(a.room.name, b.room.name));
-
-  const occupancySegments: Segment[] = [
-    { label: "Occupied now", value: occupied, color: "#0b6cbf" },
-    { label: "Vacant now", value: vacant, color: "#b9dcf3" },
-  ];
-  const readinessSegments: Segment[] = (
-    ["ready", "dirty", "awaiting", "blocked"] as const
-  ).map((condition) => ({
-    label: conditionLabels[condition],
-    value: count(condition),
-    color: readinessColors[condition],
-  }));
+  const counts = tally(items);
+  const total = items.length;
+  const occupiedPercent = total
+    ? Math.round((counts.occupied / total) * 100)
+    : 0;
 
   return (
-    <div className="flex flex-1 flex-col px-4 pt-6 pb-10 sm:px-6">
-      <header className="flex flex-wrap items-start justify-between gap-4">
+    <div className="flex flex-1 flex-col px-4 pt-5 pb-10 sm:px-6">
+      <nav
+        aria-label="Breadcrumb"
+        className="flex items-center gap-1.5 text-[13px] font-semibold"
+      >
+        <span className="text-brand-600">Rooms &amp; Inventory</span>
+        <span aria-hidden="true" className="text-ink-muted">
+          /
+        </span>
+        <span aria-current="page" className="text-ink-muted">
+          Overview
+        </span>
+      </nav>
+      <header className="mt-2 flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-heading font-bold text-ink">Rooms Overview</h1>
+          <h1 className="text-heading font-bold text-ink">Rooms overview</h1>
           <p className="mt-1 text-sm text-ink-muted">
-            Monitor room occupancy, readiness and availability at a glance.
+            Monitor registered inventory, room readiness and operational
+            availability.
           </p>
         </div>
-        {today ? (
-          <p className="flex h-10 items-center gap-2 rounded-lg border border-line bg-surface px-3.5 text-xs font-semibold text-ink">
-            <CalendarDays
-              className="size-4 text-ink-muted"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-            Today, {longDate.format(parseDateKey(today))}
+        {asOf ? (
+          <p className="flex items-center gap-2 text-[13px] text-ink-muted">
+            <Clock className="size-4" strokeWidth={1.75} aria-hidden="true" />
+            As of {asOf}
           </p>
         ) : null}
       </header>
@@ -296,327 +329,236 @@ export function RoomsOperations({
       <dl className="mt-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           label="Registered rooms"
-          value={rooms.length}
-          hint={`${rooms.length} of ${approved} approved rooms`}
+          value={total}
+          hint="Current registered physical rooms"
           icon={BedDouble}
           tone="bg-brand-50 text-brand-500"
         />
         <StatCard
           label="Occupied rooms"
-          value={occupied}
-          hint="Rooms with checked-in stays"
+          value={counts.occupied}
+          hint="Current checked-in room stays"
           icon={UserRound}
           tone="bg-[#f1ebfd] text-[#7c3aed]"
         />
         <StatCard
-          label="Ready to assign"
-          value={ready}
+          label="Ready for assignment"
+          value={counts.ready}
           hint="Vacant, Ready and unblocked"
           icon={CircleCheck}
           tone="bg-success-50 text-success"
         />
         <StatCard
-          label="Rooms needing attention"
-          value={attention.length}
-          hint="Vacant rooms that need action"
-          icon={TriangleAlert}
-          tone="bg-[#fef3e6] text-[#b25e09]"
+          label="Blocked rooms"
+          value={counts.blocked}
+          hint="Current physical blockers"
+          icon={Wrench}
+          tone="bg-[#fdecec] text-danger"
         />
       </dl>
 
-      {confirmation ? null : (
-        <section className="mt-5 flex flex-wrap items-center gap-4 rounded-xl border border-brand-500/15 bg-brand-50 p-4 sm:px-5">
-          <span className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-line bg-surface text-brand-600">
-            <CalendarDays
-              className="size-[18px]"
-              strokeWidth={1.75}
-              aria-hidden="true"
+      <div className="mt-5 grid items-start gap-5 lg:grid-cols-3">
+        <div className="flex flex-col gap-5 lg:col-span-2">
+          <section className={cardClasses}>
+            <CardHeader
+              title="Current room disposition"
+              description="Each registered room is counted once in this snapshot."
+              action={
+                <Link href={`${roomsHref}/physical`} className={linkClasses}>
+                  View physical rooms
+                  <ArrowRight className="size-3.5" aria-hidden="true" />
+                </Link>
+              }
             />
-          </span>
-          <div className="min-w-0 flex-1">
-            <h2 className="text-sm font-bold text-ink">
-              Opening calendar pending
-            </h2>
-            <p className="mt-0.5 text-xs text-ink-muted">
-              Confirm existing bookings and blocked dates before Marketplace
-              publication.
+            <div className="mt-5 flex flex-wrap items-center gap-3">
+              <p className="text-base font-bold text-ink">
+                {total} registered rooms
+              </p>
+              <span className="inline-flex h-6 items-center rounded-full bg-brand-50 px-2.5 text-[11px] font-semibold text-brand-700">
+                {occupiedPercent}% currently occupied
+              </span>
+            </div>
+            <DispositionBar counts={counts} total={total} />
+          </section>
+          <section className={cardClasses}>
+            <CardHeader
+              title="Room types"
+              description="Current physical inventory by accommodation offer."
+              action={
+                <Link href={`${roomsHref}/types`} className={linkClasses}>
+                  View room types
+                  <ArrowRight className="size-3.5" aria-hidden="true" />
+                </Link>
+              }
+            />
+            <div className="mt-4 overflow-x-auto">
+              <table className="w-full min-w-[560px] text-left text-[13px]">
+                <thead>
+                  <tr className="bg-canvas text-xs text-ink-muted">
+                    <th
+                      scope="col"
+                      className="rounded-l-lg px-3 py-2.5 font-semibold"
+                    >
+                      Room type
+                    </th>
+                    {[
+                      "Registered",
+                      "Occupied",
+                      "Ready",
+                      "Not ready",
+                      "Blocked",
+                    ].map((column) => (
+                      <th
+                        key={column}
+                        scope="col"
+                        className="px-3 py-2.5 text-center font-semibold"
+                      >
+                        {column}
+                      </th>
+                    ))}
+                    <th scope="col" className="rounded-r-lg px-3 py-2.5">
+                      <span className="sr-only">Open</span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {typeList.map((type) => {
+                    const ofType = items.filter(
+                      (item) => item.room.roomTypeId === type.id,
+                    );
+                    const typeCounts = tally(ofType);
+                    return (
+                      <tr
+                        key={type.id}
+                        className="border-b border-line last:border-b-0"
+                      >
+                        <td className="px-3 py-3.5 font-semibold text-ink">
+                          {type.name}
+                        </td>
+                        <td className="px-3 py-3.5 text-center text-ink">
+                          {ofType.length}
+                        </td>
+                        <td className="px-3 py-3.5 text-center text-ink">
+                          {typeCounts.occupied}
+                        </td>
+                        <td className="px-3 py-3.5 text-center text-ink">
+                          {typeCounts.ready}
+                        </td>
+                        <td className="px-3 py-3.5 text-center text-ink">
+                          {typeCounts.dirty + typeCounts.clean}
+                        </td>
+                        <td className="px-3 py-3.5 text-center text-ink">
+                          {typeCounts.blocked}
+                        </td>
+                        <td className="px-3 py-3.5 text-right">
+                          <Link
+                            href={`${roomsHref}/types/${type.id}`}
+                            aria-label={`View ${type.name} details`}
+                            className={cn(
+                              "inline-flex rounded text-ink-muted hover:text-brand-600",
+                              focusRing,
+                            )}
+                          >
+                            <ChevronRight className="size-4" />
+                          </Link>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <p className="mt-4 text-xs text-ink-muted">
+              Ready, Not ready and Blocked refer to vacant rooms in this
+              snapshot. Availability for a stay must be checked by date.
             </p>
-          </div>
-          <Link
-            href={`${roomsHref}/calendar`}
-            className={cn(primaryButton, "h-10 px-5 text-[13px]")}
-          >
-            Review opening calendar
-          </Link>
-        </section>
-      )}
-
-      <section className="mt-5 rounded-xl border border-line bg-surface p-4 sm:p-5">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 className="text-xl font-bold text-ink">Room Status Overview</h2>
-            <p className="mt-0.5 text-xs text-ink-muted">
-              See which rooms are occupied and which vacant rooms are ready to
-              assign.
-            </p>
-          </div>
-          <Link href={`${roomsHref}/physical`} className={linkClasses}>
-            View all rooms
-            <ArrowRight className="size-3.5" aria-hidden="true" />
-          </Link>
+          </section>
         </div>
-        <div className="mt-5 grid gap-6 lg:grid-cols-2 lg:divide-x lg:divide-line">
-          <div>
-            <h3 className="text-sm font-bold text-ink">Occupancy Status</h3>
-            <div className="mt-4 flex flex-col items-center gap-6 sm:flex-row sm:pl-4">
-              <Donut
-                segments={occupancySegments}
-                total={rooms.length}
-                caption="Registered rooms"
+        <div className="flex flex-col gap-5">
+          <section className={cardClasses}>
+            <CardHeader
+              title="Needs attention"
+              description="Open the relevant operational workflow."
+            />
+            <ul className="mt-4 divide-y divide-line">
+              <AttentionRow
+                icon={BrushCleaning}
+                tone="bg-[#fef3e6] text-[#b25e09]"
+                title={`${plural(counts.dirty, "room")} awaiting cleaning`}
+                description="Vacant and unblocked"
+                href={`${propertyHref}/housekeeping`}
+                linkLabel="Housekeeping"
               />
-              <Legend
-                segments={occupancySegments}
-                total={rooms.length}
-                showPercent
+              <AttentionRow
+                icon={CircleCheck}
+                tone="bg-brand-50 text-brand-600"
+                title={`${plural(counts.clean, "room")} awaiting inspection`}
+                description="Clean, not yet Ready"
+                href={`${propertyHref}/housekeeping`}
+                linkLabel="Housekeeping"
+              />
+              <AttentionRow
+                icon={Wrench}
+                tone="bg-[#fdecec] text-danger"
+                title={`${plural(counts.blocked, "room")} blocked`}
+                description="Active maintenance restrictions"
+                href={`${propertyHref}/maintenance`}
+                linkLabel="Maintenance"
+              />
+            </ul>
+          </section>
+          <section className={cardClasses}>
+            <CardHeader
+              title="Manage Rooms & Inventory"
+              description="Open the area you want to manage."
+            />
+            <div className="mt-4 flex flex-col gap-2.5">
+              <ManageTile
+                href={`${roomsHref}/types`}
+                icon={Layers}
+                tone="bg-brand-50 text-brand-500"
+                title="Room types"
+                description="Accommodation offers"
+              />
+              <ManageTile
+                href={`${roomsHref}/physical`}
+                icon={BedDouble}
+                tone="bg-brand-50 text-brand-500"
+                title="Physical rooms"
+                description="Individual room records"
+              />
+              <ManageTile
+                href={`${roomsHref}/calendar`}
+                icon={CalendarDays}
+                tone="bg-success-50 text-success"
+                title="Availability calendar"
+                description="Availability across stay dates"
+              />
+              <ManageTile
+                href={`${roomsHref}/blocks`}
+                icon={Lock}
+                tone="bg-[#fef3e6] text-[#b25e09]"
+                title="Room status & blocks"
+                description="Manage scheduled and active restrictions"
+              />
+              <ManageTile
+                href={`${roomsHref}/rates`}
+                icon={Tag}
+                tone="bg-[#f1ebfd] text-[#7c3aed]"
+                title="Rates & restrictions"
+                description="Nightly prices and booking rules"
+              />
+              <ManageTile
+                href={`${roomsHref}/promotions`}
+                icon={BadgePercent}
+                tone="bg-brand-50 text-brand-500"
+                title="Promotions & discounts"
+                description="Manage property-funded campaigns"
               />
             </div>
-          </div>
-          <div className="lg:pl-6">
-            <h3 className="text-sm font-bold text-ink">
-              Vacant Room Readiness
-            </h3>
-            <div className="mt-4 flex flex-col items-center gap-6 sm:flex-row sm:pl-4">
-              <Donut
-                segments={readinessSegments}
-                total={vacant}
-                caption="Vacant rooms"
-              />
-              <Legend segments={readinessSegments} total={vacant} />
-            </div>
-          </div>
+          </section>
         </div>
-      </section>
-
-      <div className="mt-5 grid items-start gap-5 lg:grid-cols-2">
-        <section className="rounded-xl border border-line bg-surface p-4 sm:p-5">
-          <div className="flex items-center justify-between gap-3">
-            <h2 className="text-lg font-bold text-ink">Room Types</h2>
-            <button
-              type="button"
-              onClick={() => comingSoon("Room Types")}
-              className={linkClasses}
-            >
-              View all room types
-              <ArrowRight className="size-3.5" aria-hidden="true" />
-            </button>
-          </div>
-          <div className="mt-4 overflow-x-auto">
-            <table className="w-full min-w-[400px] text-left text-xs">
-              <thead>
-                <tr className="bg-canvas text-ink-muted">
-                  <th
-                    scope="col"
-                    className="rounded-l-lg px-3 py-2.5 font-semibold"
-                  >
-                    Room type
-                  </th>
-                  <th
-                    scope="col"
-                    className="px-3 py-2.5 text-center font-semibold"
-                  >
-                    Total rooms
-                  </th>
-                  <th
-                    scope="col"
-                    className="px-3 py-2.5 text-center font-semibold"
-                  >
-                    Occupied
-                  </th>
-                  <th
-                    scope="col"
-                    className="px-3 py-2.5 text-center font-semibold"
-                  >
-                    Ready
-                  </th>
-                  <th scope="col" className="rounded-r-lg px-3 py-2.5">
-                    <span className="sr-only">Open</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {roomTypes.map((type) => {
-                  const ofType = withConditions.filter(
-                    (item) => item.room.roomTypeId === type.id,
-                  );
-                  return (
-                    <tr
-                      key={type.id}
-                      className="border-b border-line last:border-b-0"
-                    >
-                      <td className="px-3 py-3.5 text-[13px] text-ink">
-                        {type.name}
-                      </td>
-                      <td className="px-3 py-3.5 text-center text-ink">
-                        {ofType.length}
-                      </td>
-                      <td className="px-3 py-3.5 text-center text-ink">
-                        {count("occupied", ofType)}
-                      </td>
-                      <td className="px-3 py-3.5 text-center text-ink">
-                        {count("ready", ofType)}
-                      </td>
-                      <td className="px-3 py-3.5 text-right">
-                        <Link
-                          href={`${roomsHref}/physical?type=${type.id}`}
-                          aria-label={`View ${type.name} rooms`}
-                          className={cn(
-                            "inline-flex rounded text-brand-600 hover:text-brand-700",
-                            focusRing,
-                          )}
-                        >
-                          <ChevronRight className="size-4" />
-                        </Link>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </section>
-
-        <section className="rounded-xl border border-line bg-surface p-4 sm:p-5">
-          <div className="flex items-center justify-between gap-3">
-            <h2 className="text-lg font-bold text-ink">
-              Rooms Needing Attention
-            </h2>
-            <button
-              type="button"
-              onClick={() => comingSoon("Attention list")}
-              className={linkClasses}
-            >
-              View attention list
-              <ArrowRight className="size-3.5" aria-hidden="true" />
-            </button>
-          </div>
-          <div className="mt-4 overflow-x-auto">
-            <table className="w-full min-w-[420px] text-left text-xs">
-              <thead>
-                <tr className="bg-canvas text-ink-muted">
-                  <th
-                    scope="col"
-                    className="rounded-l-lg px-3 py-2.5 font-semibold"
-                  >
-                    Room
-                  </th>
-                  <th scope="col" className="px-3 py-2.5 font-semibold">
-                    Room type
-                  </th>
-                  <th scope="col" className="px-3 py-2.5 font-semibold">
-                    Current condition
-                  </th>
-                  <th
-                    scope="col"
-                    className="rounded-r-lg px-3 py-2.5 font-semibold"
-                  >
-                    Action
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {attention.slice(0, 5).map(({ room, condition }) => (
-                  <tr
-                    key={room.id}
-                    className="border-b border-line last:border-b-0"
-                  >
-                    <td className="px-3 py-2 font-semibold text-ink">
-                      {room.name}
-                    </td>
-                    <td className="px-3 py-2 text-ink-muted">
-                      {typeNames.get(room.roomTypeId)}
-                    </td>
-                    <td className="px-3 py-2">
-                      <span
-                        className={cn(
-                          "inline-flex h-5 items-center rounded-full px-2 text-[11px] font-semibold whitespace-nowrap",
-                          attentionTones[condition],
-                        )}
-                      >
-                        {attentionLabels[condition]}
-                      </span>
-                    </td>
-                    <td className="px-3 py-2">
-                      <Link
-                        href={`${roomsHref}/physical?type=${room.roomTypeId}&room=${encodeURIComponent(room.id)}`}
-                        className={cn(
-                          "inline-flex h-7 items-center rounded-md border border-brand-500/50 px-2.5 text-[11px] font-semibold whitespace-nowrap text-brand-600 transition-colors hover:bg-brand-50",
-                          focusRing,
-                        )}
-                      >
-                        View room
-                      </Link>
-                    </td>
-                  </tr>
-                ))}
-                {attention.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={4}
-                      className="px-3 py-8 text-center text-[13px] text-ink-muted"
-                    >
-                      All vacant rooms are ready to assign.
-                    </td>
-                  </tr>
-                ) : null}
-              </tbody>
-            </table>
-          </div>
-        </section>
       </div>
-
-      <section className="mt-5 rounded-xl border border-line bg-surface p-4 sm:p-5 lg:w-[calc(50%-10px)]">
-        <h2 className="text-lg font-bold text-ink">
-          Manage Rooms &amp; Inventory
-        </h2>
-        <div className="mt-4 flex flex-col gap-2.5">
-          <button
-            type="button"
-            onClick={() => comingSoon("Room Types")}
-            className={tileClasses}
-          >
-            <ManageTile
-              icon={LayoutList}
-              tone="bg-brand-50 text-brand-500"
-              title="Room Types"
-              description="View approved room types"
-            />
-          </button>
-          <Link href={`${roomsHref}/physical`} className={tileClasses}>
-            <ManageTile
-              icon={BedDouble}
-              tone="bg-brand-50 text-brand-500"
-              title="Physical Rooms"
-              description="View and manage individual rooms"
-            />
-          </Link>
-          <Link href={`${roomsHref}/rates`} className={tileClasses}>
-            <ManageTile
-              icon={Tag}
-              tone="bg-[#f1ebfd] text-[#7c3aed]"
-              title="Rates & Restrictions"
-              description="Manage prices and booking rules"
-            />
-          </Link>
-          <Link href={`${roomsHref}/calendar`} className={tileClasses}>
-            <ManageTile
-              icon={CalendarDays}
-              tone="bg-success-50 text-success"
-              title="Availability Calendar"
-              description="Review availability and blocked dates"
-            />
-          </Link>
-        </div>
-      </section>
     </div>
   );
 }

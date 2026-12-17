@@ -80,8 +80,10 @@ export function getRoomInventorySnapshot(propertyId: string) {
   const initial = JSON.stringify(getInitialRoomInventory(propertyId));
   if (typeof window === "undefined") return initial;
 
-  return window.localStorage.getItem(getRoomInventoryStorageKey(propertyId)) ??
-    initial;
+  return (
+    window.localStorage.getItem(getRoomInventoryStorageKey(propertyId)) ??
+    initial
+  );
 }
 
 export function parseRoomInventorySnapshot(snapshot: string) {
@@ -146,8 +148,7 @@ function isRoomInventoryRecord(value: unknown): value is RoomInventoryRecord {
       (Array.isArray(room.maintenanceIssues) &&
         room.maintenanceIssues.every(isMaintenanceIssue))) &&
     (!("activities" in room) ||
-      (Array.isArray(room.activities) &&
-        room.activities.every(isRoomActivity)))
+      (Array.isArray(room.activities) && room.activities.every(isRoomActivity)))
   );
 }
 

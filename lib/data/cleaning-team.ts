@@ -14,7 +14,9 @@ export function getCleaningTeamStorageKey(propertyId: string) {
 
 export function getCleaningTeamSnapshot(propertyId: string) {
   if (typeof window === "undefined") return "[]";
-  return window.localStorage.getItem(getCleaningTeamStorageKey(propertyId)) ?? "[]";
+  return (
+    window.localStorage.getItem(getCleaningTeamStorageKey(propertyId)) ?? "[]"
+  );
 }
 
 export function parseCleaningTeamSnapshot(snapshot: string) {

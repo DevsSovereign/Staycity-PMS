@@ -3,7 +3,7 @@ export const reviewerName = "StayCity Administration";
 const verifiedRates: Record<string, number> = {
   "standard-room": 65000,
   "deluxe-room": 85000,
-  "executive-suite": 120000,
+  "executive-suite": 130000,
 };
 
 export function getVerifiedRate(roomTypeId: string) {

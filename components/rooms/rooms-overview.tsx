@@ -15,7 +15,13 @@ import {
   formatRoomRanges,
   type ApprovedRoomType,
 } from "@/lib/data/room-registration";
-import { useRegisteredRooms } from "@/lib/rooms/registration-store";
+import {
+  completeRegistration,
+  resetRegistration,
+  useRegisteredRooms,
+  useSetupComplete,
+} from "@/lib/rooms/registration-store";
+import { useInventoryModel } from "@/lib/rooms/unit-store";
 import { cn } from "@/lib/utils/cn";
 import { StatCard, focusRing } from "../maintenance/maintenance-parts";
 import {
@@ -25,6 +31,8 @@ import {
   primaryButton,
 } from "./room-parts";
 import { RoomsOperations } from "./rooms-operations";
+import { PreviewBar } from "./unit-parts";
+import { UnitsOverview } from "./units-overview";
 
 type RoomsOverviewProps = {
   propertyId: string;
@@ -74,15 +82,38 @@ function ManageTile({
 }
 
 export function RoomsOverview({ propertyId, roomTypes }: RoomsOverviewProps) {
-  const rooms = useRegisteredRooms(propertyId);
-  const complete = roomTypes.every(
-    (type) =>
-      rooms.filter((room) => room.roomTypeId === type.id).length >=
-      type.approved,
+  const done = useSetupComplete(propertyId, roomTypes);
+  const model = useInventoryModel();
+  return (
+    <>
+      {done ? (
+        model === "hotel" ? (
+          <RoomsOperations propertyId={propertyId} roomTypes={roomTypes} />
+        ) : (
+          <UnitsOverview key={model} propertyId={propertyId} model={model} />
+        )
+      ) : (
+        <RoomsSetup propertyId={propertyId} roomTypes={roomTypes} />
+      )}
+      <SetupToggle
+        complete={done}
+        onSetup={() => resetRegistration(propertyId)}
+        onComplete={() => completeRegistration(propertyId, roomTypes)}
+      />
+    </>
   );
-  if (complete && roomTypes.length > 0)
-    return <RoomsOperations propertyId={propertyId} roomTypes={roomTypes} />;
-  return <RoomsSetup propertyId={propertyId} roomTypes={roomTypes} />;
+}
+
+export function SetupToggle({
+  complete,
+  onSetup,
+  onComplete,
+}: {
+  complete: boolean;
+  onSetup: () => void;
+  onComplete: () => void;
+}) {
+  return <PreviewBar setup={{ complete, onSetup, onComplete }} />;
 }
 
 function RoomsSetup({ propertyId, roomTypes }: RoomsOverviewProps) {

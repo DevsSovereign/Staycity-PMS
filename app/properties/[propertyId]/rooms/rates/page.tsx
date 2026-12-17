@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
-import { RatesRestrictions } from "@/components/rooms/rates-restrictions";
+import { RatesRoute } from "@/components/rooms/pricing-overview";
 import { PageSpinner } from "@/components/ui/page-spinner";
 import { getApprovedRoomTypes } from "@/lib/data/room-registration";
 
@@ -21,7 +21,7 @@ export default function RatesPage({ params }: Props) {
 async function PropertyRates({ params }: { params: Props["params"] }) {
   const { propertyId } = await params;
   return (
-    <RatesRestrictions
+    <RatesRoute
       key={propertyId}
       propertyId={propertyId}
       roomTypes={getApprovedRoomTypes(propertyId)}

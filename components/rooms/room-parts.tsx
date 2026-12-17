@@ -152,9 +152,11 @@ export function HousekeepingPill({ state }: { state: HousekeepingState }) {
         "inline-flex h-6 items-center rounded-full px-2.5 text-[11px] font-semibold",
         state === "ready"
           ? "bg-success-50 text-success"
-          : state === "dirty"
-            ? "bg-[#fef3e6] text-[#b25e09]"
-            : "bg-[#f2f4f7] text-ink-muted",
+          : state === "clean"
+            ? "bg-brand-50 text-brand-700"
+            : state === "dirty"
+              ? "bg-[#fef3e6] text-[#b25e09]"
+              : "bg-[#f2f4f7] text-ink-muted",
       )}
     >
       {housekeepingLabels[state]}

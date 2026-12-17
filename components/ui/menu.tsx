@@ -68,7 +68,10 @@ export function Menu({
         : { left: trigger.left }),
     });
 
-    const closeOnMove = () => setOpen(false);
+    const closeOnMove = (event: Event) => {
+      if (panelRef.current?.contains(event.target as Node)) return;
+      setOpen(false);
+    };
     window.addEventListener("scroll", closeOnMove, true);
     window.addEventListener("resize", closeOnMove);
     return () => {

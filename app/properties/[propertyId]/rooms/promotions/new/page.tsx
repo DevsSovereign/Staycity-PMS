@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
-import { CreatePromotion } from "@/components/rooms/create-promotion";
+import { NewPromotionRoute } from "@/components/rooms/promotion-list";
 import { PageSpinner } from "@/components/ui/page-spinner";
 import { getApprovedRoomTypes } from "@/lib/data/room-registration";
 
@@ -10,21 +10,30 @@ export const metadata: Metadata = {
   title: "Create promotion",
 };
 
-export default function Page({ params }: Props) {
+export default function Page({ params, searchParams }: Props) {
   return (
     <Suspense fallback={<PageSpinner />}>
-      <PropertyPage params={params} />
+      <Content params={params} searchParams={searchParams} />
     </Suspense>
   );
 }
 
-async function PropertyPage({ params }: { params: Props["params"] }) {
+async function Content({
+  params,
+  searchParams,
+}: {
+  params: Props["params"];
+  searchParams: Props["searchParams"];
+}) {
   const { propertyId } = await params;
+  const { edit } = await searchParams;
+  const value = typeof edit === "string" ? edit : undefined;
   return (
-    <CreatePromotion
-      key={propertyId}
+    <NewPromotionRoute
+      key={`${propertyId}-${value ?? ""}`}
       propertyId={propertyId}
       roomTypes={getApprovedRoomTypes(propertyId)}
+      editing={value}
     />
   );
 }

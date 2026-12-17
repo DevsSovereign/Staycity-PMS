@@ -107,12 +107,12 @@ export function Modal({
         if (e.target === e.currentTarget) requestClose();
       }}
       className={cn(
-        "mx-auto my-6 w-[calc(100%-2rem)] overflow-visible rounded-2xl bg-transparent p-0 backdrop:bg-ink/45 open:animate-modal-in",
+        "m-auto w-[calc(100%-2rem)] overflow-visible rounded-2xl bg-transparent p-0 backdrop:bg-ink/45 open:animate-modal-in",
         {
           sm: "max-w-[420px]",
           md: "max-w-[460px]",
           lg: "max-w-[540px]",
-          xl: "max-w-[640px]",
+          xl: "max-w-[720px]",
         }[size],
       )}
     >

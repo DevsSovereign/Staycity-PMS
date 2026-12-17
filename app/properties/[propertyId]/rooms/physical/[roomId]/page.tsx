@@ -1,0 +1,32 @@
+import { Suspense } from "react";
+import type { Metadata } from "next";
+import { PhysicalUnitRoute } from "@/components/rooms/unit-routes";
+import { PageSpinner } from "@/components/ui/page-spinner";
+import { getApprovedRoomTypes } from "@/lib/data/room-registration";
+
+type Props = PageProps<"/properties/[propertyId]/rooms/physical/[roomId]">;
+
+export const metadata: Metadata = {
+  title: "Physical room",
+};
+
+export default function PhysicalRoomPage({ params }: Props) {
+  return (
+    <Suspense fallback={<PageSpinner />}>
+      <Content params={params} />
+    </Suspense>
+  );
+}
+
+async function Content({ params }: { params: Props["params"] }) {
+  const { propertyId, roomId } = await params;
+  const id = decodeURIComponent(roomId);
+  return (
+    <PhysicalUnitRoute
+      key={`${propertyId}-${id}`}
+      propertyId={propertyId}
+      roomId={id}
+      roomTypes={getApprovedRoomTypes(propertyId)}
+    />
+  );
+}

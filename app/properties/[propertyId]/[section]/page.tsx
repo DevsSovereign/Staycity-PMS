@@ -15,6 +15,7 @@ export function generateStaticParams() {
       (item) =>
         ![
           "reservations",
+          "front-desk",
           "maintenance",
           "staff",
           "rooms",
