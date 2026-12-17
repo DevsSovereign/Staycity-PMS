@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import {
   Bell,
   Building2,
@@ -17,6 +18,7 @@ import {
 } from "@/lib/dashboard/dashboard-preview-store";
 import { usePublication } from "@/lib/dashboard/publication-store";
 import { modelPropertyNames } from "@/lib/data/unit-records";
+import { useDeskPreview } from "@/lib/front-desk/front-desk-store";
 import { useNotifications } from "@/lib/notifications/notification-store";
 import { useInventoryModel } from "@/lib/rooms/unit-store";
 import { useAccount } from "@/lib/settings/settings-store";
@@ -44,16 +46,32 @@ export function Topbar({ property, properties, onOpenNav }: TopbarProps) {
   const { finalChecks } = usePublication(property.id);
   const account = useAccount();
   const persona = useDashboardPersona();
-  const name = persona?.name ?? account.name;
+  const desk = useDeskPreview();
+  const onDesk = usePathname().includes("/front-desk");
+  const name = (onDesk ? null : persona?.name) ?? account.name;
+  const roleLabel = onDesk
+    ? desk.role === "manager"
+      ? "Property Manager"
+      : "Front Desk"
+    : (persona?.role ?? property.role);
   const model = useInventoryModel();
-  const previewName = model === "hotel" ? null : modelPropertyNames[model];
+  const previewName = onDesk
+    ? desk.type === "shortlet"
+      ? "Lekki Seaview Apartments"
+      : null
+    : model === "hotel"
+      ? null
+      : modelPropertyNames[model];
   const propertyName = previewName ?? property.name;
   const dashboardComplete = useDashboardComplete(
     property.id,
     property.isPublished,
   );
   const published =
-    Boolean(previewName) || dashboardComplete || finalChecks === "passed";
+    onDesk ||
+    Boolean(previewName) ||
+    dashboardComplete ||
+    finalChecks === "passed";
 
   return (
     <header className="sticky top-0 z-20 flex h-[56px] shrink-0 items-center justify-between gap-4 bg-surface px-4 shadow-[0_1px_0_#f2f2f2] sm:px-6">
@@ -152,9 +170,7 @@ export function Topbar({ property, properties, onOpenNav }: TopbarProps) {
             <p className="text-sm leading-tight font-semibold text-ink">
               {name}
             </p>
-            <p className="text-xs leading-tight text-ink-subtle">
-              {persona?.role ?? property.role}
-            </p>
+            <p className="text-xs leading-tight text-ink-subtle">{roleLabel}</p>
           </div>
         </div>
       </div>
