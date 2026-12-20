@@ -2,67 +2,66 @@
 
 import { useId } from "react";
 import { ChevronDown, Info } from "lucide-react";
-import { filterGroups } from "@/lib/data/reservations";
-import { nairaFormat } from "@/lib/data/room-types";
+import { humanize } from "@/lib/api/labels";
+import {
+  entryMethodFor,
+  staffBookingSources,
+  type PaymentTerm,
+  type ReservationSource,
+} from "@/lib/api/reservations";
 import { cn } from "@/lib/utils/cn";
+import { formatMoney } from "../format";
 import { radioClasses } from "./room-type-list";
 
-export type PaymentMode = "arrival" | "deposit" | "full";
-
 export type BookingDetails = {
-  source: string;
+  source: ReservationSource;
   requests: string;
-  paymentMode: PaymentMode;
+  paymentTerm: PaymentTerm;
   amount: number;
   method: string;
   reference: string;
 };
 
 export const emptyBooking: BookingDetails = {
-  source: "phone",
+  source: "DIRECT",
   requests: "",
-  paymentMode: "arrival",
+  paymentTerm: "PAY_ON_ARRIVAL",
   amount: 0,
-  method: "bank-transfer",
+  method: "",
   reference: "",
 };
 
-export const bookingSources =
-  filterGroups.find((group) => group.key === "bookingSource")?.options ?? [];
+export const bookingSources = staffBookingSources.map((value) => ({
+  value,
+  label: humanize(value),
+}));
 
 export const paymentModes: {
-  id: PaymentMode;
+  id: PaymentTerm;
   label: string;
   description: string;
 }[] = [
   {
-    id: "arrival",
+    id: "PAY_ON_ARRIVAL",
     label: "Pay on arrival",
     description: "Collect the balance at check-in.",
   },
   {
-    id: "deposit",
+    id: "DEPOSIT",
     label: "Deposit received",
     description: "Record a part payment.",
   },
   {
-    id: "full",
+    id: "FULL_PAYMENT",
     label: "Paid in full",
     description: "Record the full payment.",
   },
 ];
 
-export const paymentMethods = [
-  { value: "bank-transfer", label: "Bank transfer" },
-  { value: "card", label: "Card" },
-  { value: "cash", label: "Cash" },
-  { value: "pos", label: "POS" },
-];
-
 export function isBookingReady(booking: BookingDetails) {
-  if (booking.paymentMode === "arrival") return true;
-  if (!booking.method) return false;
-  return booking.paymentMode === "full" || booking.amount > 0;
+  if (booking.paymentTerm === "PAY_ON_ARRIVAL") return true;
+  if (!booking.method.trim()) return false;
+  return booking.paymentTerm === "FULL_PAYMENT" || booking.amount > 0;
 }
 
 const cardClasses = "rounded-xl border border-line bg-surface p-5";
@@ -105,16 +104,22 @@ function SelectField({ id, value, onChange, options }: SelectFieldProps) {
 type BookingStepProps = {
   booking: BookingDetails;
   onChange: (booking: BookingDetails) => void;
-  total: number;
+  total: number | null;
+  currency: string;
 };
 
-export function BookingStep({ booking, onChange, total }: BookingStepProps) {
+export function BookingStep({
+  booking,
+  onChange,
+  total,
+  currency,
+}: BookingStepProps) {
   const id = useId();
   const update = (patch: Partial<BookingDetails>) =>
     onChange({ ...booking, ...patch });
 
-  const isFull = booking.paymentMode === "full";
-  const amountValue = isFull ? total : booking.amount;
+  const isFull = booking.paymentTerm === "FULL_PAYMENT";
+  const amountValue = isFull ? (total ?? 0) : booking.amount;
 
   return (
     <div className="flex flex-col gap-4">
@@ -128,14 +133,16 @@ export function BookingStep({ booking, onChange, total }: BookingStepProps) {
             <SelectField
               id={`${id}-source`}
               value={booking.source}
-              onChange={(source) => update({ source })}
+              onChange={(source) =>
+                update({ source: source as ReservationSource })
+              }
               options={bookingSources}
             />
           </div>
           <div>
             <p className={labelClasses}>Entry method</p>
             <p className="flex h-10 items-center text-[13px] font-semibold text-ink">
-              Manual entry
+              {humanize(entryMethodFor(booking.source))}
             </p>
           </div>
         </div>
@@ -166,7 +173,7 @@ export function BookingStep({ booking, onChange, total }: BookingStepProps) {
           className="mt-4 grid gap-2 sm:grid-cols-3"
         >
           {paymentModes.map((mode) => {
-            const selected = mode.id === booking.paymentMode;
+            const selected = mode.id === booking.paymentTerm;
             return (
               <label
                 key={mode.id}
@@ -182,7 +189,7 @@ export function BookingStep({ booking, onChange, total }: BookingStepProps) {
                   name={`${id}-payment`}
                   value={mode.id}
                   checked={selected}
-                  onChange={() => update({ paymentMode: mode.id })}
+                  onChange={() => update({ paymentTerm: mode.id })}
                   className={cn(radioClasses, "mt-0.5")}
                 />
                 <span>
@@ -198,12 +205,7 @@ export function BookingStep({ booking, onChange, total }: BookingStepProps) {
           })}
         </div>
 
-        {booking.paymentMode === "arrival" ? (
-          <p className="mt-4 flex items-center gap-1.5 text-xs text-ink-muted">
-            <Info className="size-3.5 shrink-0" aria-hidden="true" />
-            This rate allows confirmation without an upfront payment.
-          </p>
-        ) : (
+        {booking.paymentTerm === "PAY_ON_ARRIVAL" ? null : (
           <>
             <div className="mt-4 grid gap-4 sm:grid-cols-3">
               <div>
@@ -215,16 +217,13 @@ export function BookingStep({ booking, onChange, total }: BookingStepProps) {
                   type="text"
                   inputMode="numeric"
                   disabled={isFull}
-                  value={amountValue ? nairaFormat.format(amountValue) : ""}
+                  value={amountValue ? formatMoney(amountValue, currency) : ""}
                   onChange={(e) =>
                     update({
-                      amount: Math.min(
-                        Number(e.target.value.replace(/\D/g, "")),
-                        total,
-                      ),
+                      amount: Number(e.target.value.replace(/\D/g, "")),
                     })
                   }
-                  placeholder={nairaFormat.format(0)}
+                  placeholder={formatMoney(0, currency)}
                   className={fieldClasses}
                 />
               </div>
@@ -232,11 +231,14 @@ export function BookingStep({ booking, onChange, total }: BookingStepProps) {
                 <label htmlFor={`${id}-method`} className={labelClasses}>
                   Payment method <span aria-hidden="true">*</span>
                 </label>
-                <SelectField
+                <input
                   id={`${id}-method`}
+                  type="text"
+                  required
                   value={booking.method}
-                  onChange={(method) => update({ method })}
-                  options={paymentMethods}
+                  onChange={(e) => update({ method: e.target.value })}
+                  placeholder="e.g. Transfer"
+                  className={fieldClasses}
                 />
               </div>
               <div>

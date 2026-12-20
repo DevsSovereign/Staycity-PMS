@@ -16,36 +16,69 @@ import {
   Wallet,
   type LucideIcon,
 } from "lucide-react";
-import type { HelpTopicId } from "@/lib/help/help-content";
-import {
-  requestTimeLabel,
-  type RequestStatus,
-  type SupportRequest,
-} from "@/lib/help/support-store";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { humanize } from "@/lib/api/labels";
+import type { SupportCase } from "@/lib/api/settings";
 import { cn } from "@/lib/utils/cn";
 import { focusRing } from "../maintenance/maintenance-parts";
 import { Pill } from "../settings/settings-parts";
 
-export const topicIcons: Record<HelpTopicId, LucideIcon> = {
-  "getting-started": CircleCheck,
-  "front-desk": UserRound,
-  reservations: ReceiptText,
-  "rooms-inventory": BedDouble,
-  housekeeping: CircleCheck,
-  maintenance: CircleAlert,
-  guests: UserRound,
-  finance: Wallet,
-  "staff-settings": LockKeyholeOpen,
-  reports: ChartLine,
-};
+const topicIcons: [RegExp, LucideIcon][] = [
+  [/front|desk|arriv|depart/, UserRound],
+  [/reserv|booking/, ReceiptText],
+  [/room|inventor|rate/, BedDouble],
+  [/housekeep|clean/, CircleCheck],
+  [/mainten|issue/, CircleAlert],
+  [/guest/, UserRound],
+  [/financ|pay/, Wallet],
+  [/staff|setting|account|security/, LockKeyholeOpen],
+  [/report/, ChartLine],
+];
+
+export function topicIcon(key: string | null | undefined) {
+  const value = (key ?? "").toLowerCase();
+  return (
+    topicIcons.find(([pattern]) => pattern.test(value))?.[1] ?? CircleCheck
+  );
+}
 
 export type HelpTab = "overview" | "centre" | "requests";
 
-export const helpBase = (propertyId: string) =>
-  `/properties/${propertyId}/help`;
+export function keyLabel(value: string | null | undefined) {
+  if (!value) return "—";
+  return /\s/.test(value) ? value : humanize(value);
+}
+
+export function useHelpBase() {
+  return `/properties/${useWorkspace().routeKey}/help`;
+}
+
+const timeFormat = new Intl.DateTimeFormat("en-US", {
+  hour: "numeric",
+  minute: "2-digit",
+});
+
+const dayFormat = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "short",
+});
+
+export function requestTimeLabel(value: string | null) {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  const today = new Date().toDateString() === date.toDateString();
+  return `${today ? "Today" : dayFormat.format(date)} · ${timeFormat.format(date)}`;
+}
+
+export function activityTimeLabel(value: string | null) {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return `${dayFormat.format(date)} · ${timeFormat.format(date)}`;
+}
 
 export function HelpPage({
-  propertyId,
   crumb,
   title,
   description,
@@ -53,7 +86,6 @@ export function HelpPage({
   action,
   children,
 }: {
-  propertyId: string;
   crumb?: string;
   title: string;
   description: string;
@@ -61,7 +93,7 @@ export function HelpPage({
   action?: ReactNode;
   children: ReactNode;
 }) {
-  const base = helpBase(propertyId);
+  const base = useHelpBase();
   const tabs: { id: HelpTab; label: string; href: string }[] = [
     { id: "overview", label: "Overview", href: base },
     { id: "centre", label: "Help Centre", href: `${base}/centre` },
@@ -125,15 +157,14 @@ export function HelpPage({
 }
 
 export function HelpSearch({
-  propertyId,
   initial = "",
   hero = false,
 }: {
-  propertyId: string;
   initial?: string;
   hero?: boolean;
 }) {
   const router = useRouter();
+  const base = useHelpBase();
   const [query, setQuery] = useState(initial);
   const field = (
     <form
@@ -143,8 +174,8 @@ export function HelpSearch({
         const value = query.trim();
         router.push(
           value
-            ? `${helpBase(propertyId)}/centre?q=${encodeURIComponent(value)}`
-            : `${helpBase(propertyId)}/centre`,
+            ? `${base}/centre?q=${encodeURIComponent(value)}`
+            : `${base}/centre`,
         );
       }}
       className={cn("relative block", hero && "mt-3")}
@@ -187,7 +218,7 @@ export function LinkTile({
   href: string;
   icon: LucideIcon;
   title: string;
-  description: string;
+  description: string | null;
 }) {
   return (
     <Link
@@ -206,7 +237,9 @@ export function LinkTile({
         <span className="block text-[13px] font-semibold text-ink">
           {title}
         </span>
-        <span className="block text-xs text-ink-muted">{description}</span>
+        {description ? (
+          <span className="block text-xs text-ink-muted">{description}</span>
+        ) : null}
       </span>
       <ChevronRight
         className="size-4 shrink-0 text-brand-600"
@@ -239,28 +272,26 @@ export function CardHeader({
   );
 }
 
-const statusTones: Record<RequestStatus, "blue" | "amber" | "green" | "gray"> =
-  {
-    Submitted: "gray",
-    "In progress": "blue",
-    "Action needed": "amber",
-    Resolved: "green",
-    Closed: "gray",
-  };
+const statusTones: Record<string, "blue" | "amber" | "green" | "gray"> = {
+  Submitted: "gray",
+  "In progress": "blue",
+  "Action needed": "amber",
+  Resolved: "green",
+  Closed: "gray",
+};
 
-export function StatusPill({ status }: { status: RequestStatus }) {
-  return <Pill tone={statusTones[status]}>{status}</Pill>;
+export function StatusPill({ status }: { status: string }) {
+  return <Pill tone={statusTones[status] ?? "gray"}>{status}</Pill>;
 }
 
 export function RequestsTable({
-  propertyId,
   requests,
   withCategory = false,
 }: {
-  propertyId: string;
-  requests: SupportRequest[];
+  requests: SupportCase[];
   withCategory?: boolean;
 }) {
+  const base = useHelpBase();
   const headings = [
     "Reference / subject",
     ...(withCategory ? ["Category"] : []),
@@ -292,7 +323,7 @@ export function RequestsTable({
         <tbody>
           {requests.map((request) => (
             <tr
-              key={request.reference}
+              key={request.id}
               className="border-b border-line last:border-b-0"
             >
               <th scope="row" className="px-3 py-3.5 font-normal">
@@ -304,13 +335,11 @@ export function RequestsTable({
                 </span>
               </th>
               {withCategory ? (
-                <td className="px-3 py-3 text-ink">{request.categoryShort}</td>
+                <td className="px-3 py-3 text-ink">
+                  {keyLabel(request.category)}
+                </td>
               ) : null}
-              <td className="px-3 py-3 text-ink">
-                {request.scope === "Property-side relay"
-                  ? "Relay"
-                  : request.scope}
-              </td>
+              <td className="px-3 py-3 text-ink">{keyLabel(request.scope)}</td>
               <td className="px-3 py-3 whitespace-nowrap text-ink">
                 {requestTimeLabel(request.updatedAt)}
               </td>
@@ -319,7 +348,7 @@ export function RequestsTable({
               </td>
               <td className="px-3 py-3">
                 <Link
-                  href={`${helpBase(propertyId)}/requests/${request.reference}`}
+                  href={`${base}/requests/${request.id}`}
                   aria-label={`View request ${request.reference}`}
                   className={cn(
                     "inline-flex items-center gap-1 rounded text-xs font-semibold text-brand-600 hover:text-brand-700",
@@ -342,7 +371,8 @@ export function RequestsTable({
   );
 }
 
-export function StillNeedHelp({ propertyId }: { propertyId: string }) {
+export function StillNeedHelp() {
+  const base = useHelpBase();
   return (
     <div className="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-xl bg-[#e6f1fa] px-4 py-3">
       <div className="flex gap-3">
@@ -362,7 +392,7 @@ export function StillNeedHelp({ propertyId }: { propertyId: string }) {
         </div>
       </div>
       <Link
-        href={`${helpBase(propertyId)}/contact`}
+        href={`${base}/contact`}
         className={cn(
           "inline-flex h-10 min-w-[170px] items-center justify-center rounded-lg bg-brand-500 px-5 text-[13px] font-semibold text-white transition-colors hover:bg-brand-600",
           focusRing,

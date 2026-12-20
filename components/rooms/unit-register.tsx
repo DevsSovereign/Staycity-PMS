@@ -4,18 +4,27 @@ import { useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useMutation } from "@tanstack/react-query";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
 import {
-  modelPropertyNames,
-  nextIdentifiers,
-  parseIdentifiers,
-  type UnitModel,
-  type UnitOffer,
-} from "@/lib/data/unit-records";
-import { registerUnits } from "@/lib/rooms/unit-store";
-import { useAccount } from "@/lib/settings/settings-store";
+  inventoryApi,
+  type Offer,
+  type RegistrationPreview,
+  type SpaceRegistration,
+} from "@/lib/api/inventory";
+import { fieldError } from "@/lib/api/errors";
+import { useOperationReference } from "@/lib/api/use-operation";
+import {
+  offerImages,
+  offerName,
+  useInventoryRefresh,
+  useOffer,
+} from "@/lib/rooms/inventory";
+import { joinAnd, parseRoomList } from "@/lib/rooms/format";
 import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
-import { wait } from "@/lib/utils/wait";
+import { FormAlert } from "../ui/form-alert";
+import { LoadError } from "../ui/load-error";
 import { PageSpinner } from "../ui/page-spinner";
 import { SelectMenu } from "../ui/select-menu";
 import { outlineButton, primaryButton } from "./room-parts";
@@ -32,12 +41,9 @@ import {
 import {
   PageHeader,
   PageShell,
-  UnitNotFound,
   offerWords,
   plural,
   unitHrefs,
-  useUnitContext,
-  type UnitContext,
 } from "./unit-parts";
 
 type Method = "single" | "range" | "list";
@@ -48,20 +54,16 @@ const methodOptions: { value: Method; label: string }[] = [
   { value: "list", label: "Paste a list" },
 ];
 
-const maxBatch = 50;
-
-function expandIdentifiers(first: string, last: string) {
-  const start = /^([A-Z-]*?)(\d+)$/.exec(first.trim().toUpperCase());
-  const end = /^([A-Z-]*?)(\d+)$/.exec(last.trim().toUpperCase());
-  if (!start || !end || start[1] !== end[1]) return [];
-  const from = Number(start[2]);
-  const to = Number(end[2]);
-  if (to < from || to - from >= maxBatch) return [];
-  const width = start[2].length;
-  return Array.from(
-    { length: to - from + 1 },
-    (_, index) => `${start[1]}${String(from + index).padStart(width, "0")}`,
-  );
+function parseRange(first: string, last: string) {
+  const start = /^(.*?)(\d+)$/.exec(first.trim());
+  const end = /^(.*?)(\d+)$/.exec(last.trim());
+  if (!start || !end || start[1] !== end[1]) return null;
+  return {
+    prefix: start[1],
+    from: Number(start[2]),
+    to: Number(end[2]),
+    padding: start[2].length,
+  };
 }
 
 function Required() {
@@ -76,130 +78,129 @@ function ErrorText({ id, message }: { id: string; message?: string }) {
   ) : null;
 }
 
-function joinIds(ids: string[]) {
-  if (ids.length <= 1) return ids.join("");
-  return `${ids.slice(0, -1).join(", ")} and ${ids.at(-1)}`;
+function previewList(preview: RegistrationPreview) {
+  return {
+    create: preview.wouldCreate ?? preview.identifiers ?? [],
+    taken: preview.alreadyTaken ?? preview.taken ?? preview.conflicts ?? [],
+    exceeds: Boolean(preview.exceedsApproved ?? preview.overLimit),
+  };
 }
 
 export function UnitRegister({
   propertyId,
-  model,
   offerId,
 }: {
   propertyId: string;
-  model: UnitModel;
   offerId: string;
 }) {
-  const context = useUnitContext(model);
-  if (!context) return <PageSpinner />;
-  const offer = context.data.offers.find((item) => item.id === offerId);
-  if (!offer || model === "distinct")
+  const offer = useOffer(offerId);
+  if (offer.error)
     return (
-      <UnitNotFound
-        propertyId={propertyId}
-        title={offer ? "Registration not available" : "Unit type not found"}
-        description={
-          offer
-            ? "A distinct unit offer is linked to exactly one physical unit."
-            : "This unit type isn't set up for this property."
-        }
+      <LoadError
+        error={offer.error}
+        onRetry={() => offer.refetch()}
+        retrying={offer.isFetching}
       />
     );
-  return (
-    <RegisterView
-      propertyId={propertyId}
-      model={model}
-      offer={offer}
-      {...context}
-    />
-  );
+  if (!offer.data) return <PageSpinner />;
+  return <RegisterView propertyId={propertyId} offer={offer.data} />;
 }
 
 function RegisterView({
   propertyId,
-  model,
   offer,
-  data,
-  today,
 }: {
   propertyId: string;
-  model: UnitModel;
-  offer: UnitOffer;
-} & UnitContext) {
+  offer: Offer;
+}) {
   const router = useRouter();
-  const account = useAccount();
+  const workspace = useWorkspace();
+  const refresh = useInventoryRefresh();
+  const op = useOperationReference("OP-SPACE");
   const hrefs = unitHrefs(propertyId);
-  const existing = data.units.map((unit) => unit.id);
-  const registered = data.units.filter(
-    (unit) => unit.offerId === offer.id,
-  ).length;
-  const suggested = nextIdentifiers(existing, 2);
+  const name = offerName(offer);
+  const registered = Number(offer.registered ?? 0);
   const [method, setMethod] = useState<Method>("list");
-  const [single, setSingle] = useState(suggested[0]);
-  const [first, setFirst] = useState(suggested[0]);
-  const [last, setLast] = useState(suggested[1]);
-  const [list, setList] = useState(suggested.join("\n"));
-  const [floor, setFloor] = useState("Ground floor");
-  const [location, setLocation] = useState("Block A");
+  const [single, setSingle] = useState("");
+  const [first, setFirst] = useState("");
+  const [last, setLast] = useState("");
+  const [list, setList] = useState("");
+  const [floor, setFloor] = useState("");
+  const [location, setLocation] = useState("");
   const [note, setNote] = useState("");
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const [pending, setPending] = useState(false);
 
-  const ids =
+  const range = method === "range" ? parseRange(first, last) : null;
+  const identifiers =
     method === "single"
-      ? parseIdentifiers(single).slice(0, 1)
-      : method === "range"
-        ? expandIdentifiers(first, last)
-        : parseIdentifiers(list);
-  const unique = [...new Set(ids)];
-  const propertyName = modelPropertyNames[model];
-  const scope =
-    unique.length === 2
-      ? "both units"
-      : unique.length === 1
-        ? "this unit"
-        : unique.length
-          ? `all ${unique.length} units`
-          : "every unit";
+      ? parseRoomList(single).slice(0, 1)
+      : method === "list"
+        ? parseRoomList(list)
+        : [];
+  const body: SpaceRegistration = {
+    ...(method === "range"
+      ? range
+        ? { range }
+        : { identifiers: [first.trim(), last.trim()].filter(Boolean) }
+      : { identifiers }),
+    floor: floor.trim() || undefined,
+    building: location.trim() || undefined,
+    internalNotes: note.trim() || undefined,
+  };
+  const bodyKey = JSON.stringify(body);
+  const count = range
+    ? Math.max(range.to - range.from + 1, 0)
+    : (body.identifiers?.length ?? 0);
+  const ready =
+    method === "range" ? Boolean(first.trim() && last.trim()) : count > 0;
 
-  const submit = async () => {
-    const found: Record<string, string> = {};
-    const field =
-      method === "single" ? "single" : method === "range" ? "last" : "list";
-    if (!unique.length)
-      found[field] =
-        method === "range"
-          ? "Enter a valid range with the same prefix, up to 50 units."
-          : "Enter at least one unit identifier.";
-    else if (unique.length !== ids.length)
-      found[field] = "Each identifier must be unique.";
-    else {
-      const clash = unique.filter((id) => existing.includes(id));
-      if (clash.length)
-        found[field] =
-          `${joinIds(clash)} ${clash.length === 1 ? "is" : "are"} already registered.`;
-    }
-    setErrors(found);
-    if (Object.keys(found).length) return;
-    setPending(true);
-    await wait(900);
-    registerUnits(
-      model,
-      today,
-      offer.id,
-      unique,
-      { floor: floor.trim(), location: location.trim(), note: note.trim() },
-      account.name,
-    );
-    toast({
-      title: `${plural(unique.length, "unit")} registered`,
-      description: `${joinIds(unique)} added to ${offer.name}. Assess ${unique.length === 1 ? "it" : "them"} before assignment.`,
-    });
-    router.push(`${hrefs.offer(offer.id)}?tab=units`);
+  const preview = useMutation({
+    mutationFn: () =>
+      inventoryApi.previewSpaces(workspace.propertyId, offer.id, body),
+  });
+  const [previewKey, setPreviewKey] = useState<string | null>(null);
+  const current = preview.data && previewKey === bodyKey ? preview.data : null;
+  const summary = current ? previewList(current) : null;
+
+  const register = useMutation({
+    mutationFn: () =>
+      inventoryApi.registerSpaces(workspace.propertyId, offer.id, {
+        ...body,
+        operationReference: op.current(),
+      }),
+    onSuccess: async () => {
+      op.settle();
+      await refresh();
+      const created = summary?.create ?? [];
+      toast({
+        title: `${plural(created.length || count, "unit")} registered`,
+        description: `${created.length ? joinAnd(created) : plural(count, "unit")} added to ${name}. Assess ${count === 1 ? "it" : "them"} before assignment.`,
+      });
+      router.push(`${hrefs.offer(offer.id)}?tab=units`);
+    },
+    onError: (error) => op.settle(error),
+  });
+
+  const runPreview = () => {
+    setPreviewKey(bodyKey);
+    preview.mutate();
   };
 
-  const describedBy = (key: string) =>
-    errors[key] ? `${key}-error` : undefined;
+  const canRegister =
+    workspace.can("inventory.write") &&
+    Boolean(summary) &&
+    (summary?.taken.length ?? 0) === 0 &&
+    !summary?.exceeds;
+  const pending = preview.isPending || register.isPending;
+  const scope =
+    count === 2
+      ? "both units"
+      : count === 1
+        ? "this unit"
+        : count
+          ? `all ${count} units`
+          : "every unit";
+  const error = register.error ?? preview.error;
+  const pathError = (path: string) => fieldError(error, path);
 
   return (
     <PageShell>
@@ -207,15 +208,17 @@ function RegisterView({
         separator="slash"
         items={[
           { label: "Rooms & Inventory", href: hrefs.rooms },
-          { label: offerWords[model].many, href: hrefs.offers },
-          { label: offer.name, href: hrefs.offer(offer.id) },
+          { label: offerWords[offer.kind].many, href: hrefs.offers },
+          { label: name, href: hrefs.offer(offer.id) },
           { label: "Register units" },
         ]}
       />
       <PageHeader
         title="Register additional units"
-        description={`Add physical units to the ${offer.name} pool at ${propertyName}.`}
+        description={`Add physical units to ${name} at ${workspace.property.name}.`}
       />
+
+      <FormAlert error={error} className="mt-5" />
 
       <div className="mt-5 grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_320px]">
         <div className="flex flex-col gap-4">
@@ -228,7 +231,7 @@ function RegisterView({
                 </label>
                 <input
                   id="register-type"
-                  value={offer.name}
+                  value={name}
                   disabled
                   className={fieldInput}
                 />
@@ -241,10 +244,7 @@ function RegisterView({
                   label="Registration method"
                   value={method}
                   options={methodOptions}
-                  onChange={(value) => {
-                    setMethod(value as Method);
-                    setErrors({});
-                  }}
+                  onChange={(value) => setMethod(value as Method)}
                   className="[&>button]:h-10"
                 />
               </div>
@@ -258,12 +258,13 @@ function RegisterView({
                     id="single"
                     value={single}
                     onChange={(event) => setSingle(event.target.value)}
-                    placeholder={`e.g. ${suggested[0]}`}
-                    aria-invalid={Boolean(errors.single)}
-                    aria-describedby={describedBy("single")}
+                    aria-invalid={Boolean(pathError("identifiers"))}
                     className={fieldInput}
                   />
-                  <ErrorText id="single-error" message={errors.single} />
+                  <ErrorText
+                    id="single-error"
+                    message={pathError("identifiers")}
+                  />
                 </div>
               ) : method === "range" ? (
                 <>
@@ -275,7 +276,6 @@ function RegisterView({
                       id="first"
                       value={first}
                       onChange={(event) => setFirst(event.target.value)}
-                      placeholder={`e.g. ${suggested[0]}`}
                       className={fieldInput}
                     />
                   </div>
@@ -287,12 +287,10 @@ function RegisterView({
                       id="last"
                       value={last}
                       onChange={(event) => setLast(event.target.value)}
-                      placeholder={`e.g. ${suggested[1]}`}
-                      aria-invalid={Boolean(errors.last)}
-                      aria-describedby={describedBy("last")}
+                      aria-invalid={Boolean(pathError("range"))}
                       className={fieldInput}
                     />
-                    <ErrorText id="last-error" message={errors.last} />
+                    <ErrorText id="last-error" message={pathError("range")} />
                   </div>
                 </>
               ) : (
@@ -305,12 +303,15 @@ function RegisterView({
                     rows={3}
                     value={list}
                     onChange={(event) => setList(event.target.value)}
-                    aria-invalid={Boolean(errors.list)}
-                    aria-describedby={describedBy("list") ?? "list-hint"}
+                    aria-invalid={Boolean(pathError("identifiers"))}
+                    aria-describedby="list-hint"
                     className={cn(fieldInput, "h-auto resize-none py-2.5")}
                   />
-                  {errors.list ? (
-                    <ErrorText id="list-error" message={errors.list} />
+                  {pathError("identifiers") ? (
+                    <ErrorText
+                      id="list-error"
+                      message={pathError("identifiers")}
+                    />
                   ) : (
                     <p id="list-hint" className="mt-1 text-xs text-ink-muted">
                       Enter one unique identifier per line.
@@ -358,17 +359,61 @@ function RegisterView({
               </div>
             </div>
           </section>
+          {summary ? (
+            <section className={cardClasses}>
+              <h2 className="text-lg font-bold text-ink">
+                Registration preview
+              </h2>
+              <SummaryRows
+                className="mt-2"
+                rows={[
+                  {
+                    label: "Units to create",
+                    value: summary.create.length
+                      ? joinAnd(summary.create)
+                      : "—",
+                  },
+                  {
+                    label: "Already taken",
+                    value: summary.taken.length
+                      ? joinAnd(summary.taken)
+                      : "None",
+                  },
+                ]}
+              />
+              {summary.taken.length ? (
+                <Note
+                  tone="danger"
+                  title="Identifiers already in use"
+                  className="mt-3"
+                >
+                  {joinAnd(summary.taken)}
+                </Note>
+              ) : null}
+              {summary.exceeds ? (
+                <Note
+                  tone="danger"
+                  title="Over the approved quantity"
+                  className="mt-3"
+                >
+                  {offer.approvedQuantity !== null
+                    ? `${plural(Number(offer.approvedQuantity), "unit")} approved`
+                    : null}
+                </Note>
+              ) : null}
+            </section>
+          ) : null}
           <Note tone="info" title="Housekeeping assessment">
-            {unique.length
-              ? `${joinIds(unique)} can be assigned once assessed and marked Ready, subject to bookings and blocks.`
-              : "New units can be assigned once assessed and marked Ready, subject to bookings and blocks."}
+            New units can be assigned once assessed and marked Ready, subject to
+            bookings and blocks.
           </Note>
         </div>
 
         <aside className="rounded-xl border border-brand-500/15 bg-brand-50/70 p-4 sm:p-5">
           <h2 className="text-lg font-bold text-ink">Unit type summary</h2>
           <TypePhoto
-            photo={offer.photos[0]}
+            url={offerImages(offer)[0]?.url}
+            alt={name}
             sizes="300px"
             className="mt-3 aspect-[16/10] w-full rounded-lg"
           />
@@ -376,10 +421,10 @@ function RegisterView({
             className="mt-2"
             rows={[
               { label: "Registered now", value: registered },
-              { label: "New identifiers", value: unique.length },
+              { label: "New identifiers", value: count },
               {
                 label: "After registration",
-                value: registered + unique.length,
+                value: registered + count,
               },
               {
                 label: "Initial condition",
@@ -401,25 +446,49 @@ function RegisterView({
         >
           Cancel
         </Link>
-        <button
-          type="button"
-          onClick={submit}
-          disabled={pending}
-          aria-busy={pending || undefined}
-          className={cn(
-            primaryButton,
-            "h-10 min-w-[150px] px-4 text-[13px] disabled:bg-brand-500",
-          )}
-        >
-          {pending ? (
-            <LoaderCircle
-              className="size-4 animate-spin"
-              aria-label="Registering units"
-            />
-          ) : (
-            `Register ${unique.length > 1 ? `${unique.length} units` : "unit"}`
-          )}
-        </button>
+        {summary ? (
+          <button
+            type="button"
+            onClick={() => register.mutate()}
+            disabled={!canRegister || pending}
+            aria-busy={register.isPending || undefined}
+            className={cn(
+              primaryButton,
+              "h-10 min-w-[150px] px-4 text-[13px]",
+              register.isPending && "disabled:bg-brand-500",
+            )}
+          >
+            {register.isPending ? (
+              <LoaderCircle
+                className="size-4 animate-spin"
+                aria-label="Loading"
+              />
+            ) : (
+              `Register ${count > 1 ? `${count} units` : "unit"}`
+            )}
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={runPreview}
+            disabled={!ready || pending || !workspace.can("inventory.write")}
+            aria-busy={preview.isPending || undefined}
+            className={cn(
+              primaryButton,
+              "h-10 min-w-[150px] px-4 text-[13px]",
+              preview.isPending && "disabled:bg-brand-500",
+            )}
+          >
+            {preview.isPending ? (
+              <LoaderCircle
+                className="size-4 animate-spin"
+                aria-label="Loading"
+              />
+            ) : (
+              "Preview registration"
+            )}
+          </button>
+        )}
       </div>
     </PageShell>
   );

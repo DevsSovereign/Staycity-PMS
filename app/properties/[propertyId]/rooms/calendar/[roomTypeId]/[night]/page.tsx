@@ -2,7 +2,6 @@ import { Suspense } from "react";
 import type { Metadata } from "next";
 import { BreakdownRoute } from "@/components/rooms/unit-routes";
 import { PageSpinner } from "@/components/ui/page-spinner";
-import { getApprovedRoomTypes } from "@/lib/data/room-registration";
 
 type Props =
   PageProps<"/properties/[propertyId]/rooms/calendar/[roomTypeId]/[night]">;
@@ -35,7 +34,6 @@ async function Content({
     <BreakdownRoute
       key={`${propertyId}-${roomTypeId}-${night}`}
       propertyId={propertyId}
-      roomTypes={getApprovedRoomTypes(propertyId)}
       roomTypeId={roomTypeId}
       night={night}
       channel={channel === "marketplace" ? "marketplace" : "direct"}

@@ -3,32 +3,27 @@
 import { useState, type ReactNode } from "react";
 import { LoaderCircle } from "lucide-react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { getCapacityNights } from "@/lib/data/physical-room-records";
-import type { RegisteredRoom } from "@/lib/data/room-registration";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { inventoryApi, type PreviewItem } from "@/lib/api/inventory";
+import { fieldError } from "@/lib/api/errors";
+import { useOperationReference } from "@/lib/api/use-operation";
 import {
-  checkCapacity,
-  recordRoomEvent,
-  setRetireDraft,
-  setTypeChangeDraft,
-  setTypeChangeResult,
-  useCapacityConflict,
-  useRetireDraft,
-  useTypeChangeDraft,
-  useTypeChangeResult,
-} from "@/lib/rooms/physical-room-store";
-import {
-  updateRoomRecord,
-  useRegisteredRooms,
-  useToday,
-} from "@/lib/rooms/registration-store";
-import { useAccount } from "@/lib/settings/settings-store";
+  conditionLabel,
+  isOccupiedSpace,
+  isRetiredSpace,
+  itemText,
+  useInventoryRefresh,
+} from "@/lib/rooms/inventory";
 import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
-import { wait } from "@/lib/utils/wait";
 import { Checkbox } from "../ui/checkbox";
+import { FormAlert } from "../ui/form-alert";
+import { LoadError } from "../ui/load-error";
 import { SelectMenu } from "../ui/select-menu";
-import { currentBlock, roomHref } from "./physical-parts";
+import { roomHref } from "./physical-parts";
+import type { PhysicalRoomProps } from "./physical-room-detail";
 import { outlineButton, primaryButton } from "./room-parts";
 import {
   Breadcrumb,
@@ -40,23 +35,38 @@ import {
   fieldLabel,
 } from "./type-parts";
 
-export type ChangeProps = {
-  propertyId: string;
-  room: RegisteredRoom;
-  typeName: string;
-  types: { id: string; name: string }[];
-};
-
 const buttonSize = "h-10 px-4 text-[13px]";
 const secondaryButton = cn(outlineButton, buttonSize, "border-line-strong");
 
-function useTypeCounts(propertyId: string) {
-  const rooms = useRegisteredRooms(propertyId);
-  return {
-    count: (typeId: string) =>
-      rooms.filter((room) => room.roomTypeId === typeId).length,
-    total: rooms.length,
-  };
+type PreviewKind = "reclassification" | "retirement";
+
+function useChangePreview(
+  kind: PreviewKind,
+  spaceId: string,
+  offerId?: string | null,
+) {
+  const { propertyId } = useWorkspace();
+  return useQuery({
+    queryKey: [
+      "inventory",
+      propertyId,
+      "space-preview",
+      spaceId,
+      kind,
+      offerId ?? "",
+    ],
+    queryFn: () =>
+      kind === "retirement"
+        ? inventoryApi.previewRetirement(propertyId, spaceId)
+        : inventoryApi.previewReclassification(
+            propertyId,
+            spaceId,
+            offerId as string,
+          ),
+    enabled: kind === "retirement" || Boolean(offerId),
+    retry: false,
+    staleTime: 0,
+  });
 }
 
 function PageHeader({
@@ -150,76 +160,129 @@ function SubmitButton({
   );
 }
 
-const retireReasons = [
-  "Permanent conversion to office",
-  "Permanent conversion to storage",
-  "Merged with another room",
-  "Structural change",
-  "Long-term unusable",
-];
+function Spinner() {
+  return (
+    <div className="flex justify-center py-8">
+      <LoaderCircle
+        className="size-5 animate-spin text-brand-500"
+        aria-label="Loading"
+      />
+    </div>
+  );
+}
+
+function ItemList({ items }: { items: PreviewItem[] }) {
+  const lines = items.map(itemText).filter(Boolean);
+  if (!lines.length) return null;
+  return (
+    <ul className="mt-1 space-y-1">
+      {lines.map((line, index) => (
+        <li key={`${line}-${index}`} className="flex gap-2">
+          <span aria-hidden="true">•</span>
+          {line}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function PreviewSummary({
+  preview,
+}: {
+  preview: ReturnType<typeof useChangePreview>;
+}) {
+  if (preview.error)
+    return (
+      <LoadError
+        error={preview.error}
+        onRetry={() => preview.refetch()}
+        retrying={preview.isFetching}
+        className="py-8"
+      />
+    );
+  if (preview.isPending) return <Spinner />;
+  const { commitments, blockers, canProceed } = preview.data;
+  return (
+    <SummaryRows
+      className="mt-2"
+      rows={[
+        {
+          label: "Validation",
+          value: canProceed ? (
+            <Pill tone="green">Passed</Pill>
+          ) : (
+            <Pill tone="red">Blocked</Pill>
+          ),
+        },
+        { label: "Commitments", value: commitments.length },
+        { label: "Blockers", value: blockers.length },
+        { label: "History", value: <Pill tone="green">Retained</Pill> },
+      ]}
+    />
+  );
+}
+
+function PreviewNotes({
+  preview,
+}: {
+  preview: ReturnType<typeof useChangePreview>;
+}) {
+  if (!preview.data) return null;
+  const { commitments, blockers } = preview.data;
+  return (
+    <>
+      {blockers.length ? (
+        <Note tone="danger" title="This change cannot be applied now">
+          <ItemList items={blockers} />
+        </Note>
+      ) : null}
+      {commitments.length ? (
+        <Note tone="warning" title="Existing commitments">
+          <ItemList items={commitments} />
+        </Note>
+      ) : null}
+    </>
+  );
+}
 
 export function RetirePhysicalRoom({
   propertyId,
   room,
   typeName,
-}: ChangeProps) {
+}: PhysicalRoomProps) {
   const router = useRouter();
-  const account = useAccount();
-  const today = useToday();
-  const draft = useRetireDraft(propertyId, room.id);
-  const { count, total } = useTypeCounts(propertyId);
-  const [reason, setReason] = useState(draft?.reason ?? "");
-  const [note, setNote] = useState(draft?.note ?? "");
-  const [error, setError] = useState(false);
-  const [pending, setPending] = useState(false);
+  const { propertyId: apiPropertyId, can } = useWorkspace();
+  const refresh = useInventoryRefresh();
+  const operation = useOperationReference("OP-SPACE");
+  const preview = useChangePreview("retirement", room.id);
+  const [reason, setReason] = useState("");
   const href = roomHref(propertyId, room.id);
-  const current = count(room.roomTypeId);
-  const block = currentBlock(room, today);
-  const locked = Boolean(
-    room.retired || room.occupied || block?.state === "active",
-  );
+  const retired = isRetiredSpace(room);
 
-  const review = async () => {
-    if (!reason) {
-      setError(true);
-      return;
-    }
-    setRetireDraft(propertyId, room.id, { reason, note });
-    setPending(true);
-    await wait(900);
-    const feasible = checkCapacity(propertyId, {
-      roomId: room.id,
-      typeId: room.roomTypeId,
-      current,
-      source: "retire",
-    });
-    if (!feasible) {
-      router.push(`${href}/conflict`);
-      return;
-    }
-    updateRoomRecord(propertyId, room.id, {
-      retired: { reason, note: note.trim(), at: new Date().toISOString() },
-    });
-    recordRoomEvent(propertyId, room.id, {
-      kind: "inventory",
-      icon: "retired",
-      title: "Room retired",
-      summary: reason,
-      by: account.name,
-      role: "Property Manager",
-      changes: [
-        { label: "Inventory record", value: "Registered → Retired" },
-        { label: typeName, value: `${current} → ${current - 1}` },
-      ],
-      reason: note.trim() || undefined,
-    });
-    toast({
-      title: "Room retired",
-      description: `Room ${room.name} was removed from future sale.`,
-      tone: "success",
-    });
-    router.push(href);
-  };
+  const retire = useMutation({
+    mutationFn: () =>
+      inventoryApi.retireSpace(apiPropertyId, room.id, {
+        reason: reason.trim(),
+        operationReference: operation.current(),
+      }),
+    onSuccess: async () => {
+      operation.settle();
+      await refresh();
+      toast({
+        title: "Room retired",
+        description: `Room ${room.identifier} was removed from future sale.`,
+        tone: "success",
+      });
+      router.push(href);
+    },
+    onError: (error) => operation.settle(error),
+  });
+
+  const blocked =
+    retired ||
+    !can("inventory.write") ||
+    !preview.data ||
+    !preview.data.canProceed;
 
   return (
     <div className="flex flex-1 flex-col px-4 pt-5 pb-10 sm:px-6">
@@ -233,51 +296,37 @@ export function RetirePhysicalRoom({
       <div className="mt-5 grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_380px]">
         <section className={cardClasses}>
           <h2 className="text-lg font-bold text-ink">Details</h2>
+          <FormAlert error={retire.error} className="mt-4" />
           <div className="mt-4 grid gap-4 sm:grid-cols-2">
             <ReadOnlyField
               id="retire-room"
               label="Physical room"
-              value={`${room.name} · ${typeName}`}
+              value={`${room.identifier} · ${typeName}`}
               required
             />
-            <div>
-              <p className={fieldLabel}>
-                Reason <span className="text-danger">*</span>
-              </p>
-              <SelectMenu
-                label="Reason"
-                value={reason}
-                placeholder="Select a reason"
-                options={retireReasons.map((item) => ({
-                  value: item,
-                  label: item,
-                }))}
-                onChange={(value) => {
-                  setReason(value);
-                  setError(false);
-                }}
-                className="[&>button]:h-10"
-              />
-              {error ? (
-                <p className="mt-1 text-xs text-danger">Select a reason.</p>
-              ) : null}
-            </div>
             <ReadOnlyField
               id="retire-action"
               label="Action"
               value="Retire now after validation"
             />
             <div className="sm:col-span-2">
-              <label htmlFor="retire-note" className={fieldLabel}>
-                Additional note
+              <label htmlFor="retire-reason" className={fieldLabel}>
+                Reason <span className="text-danger">*</span>
               </label>
               <textarea
-                id="retire-note"
+                id="retire-reason"
                 rows={3}
-                value={note}
-                onChange={(event) => setNote(event.target.value)}
+                required
+                value={reason}
+                aria-invalid={Boolean(fieldError(retire.error, "reason"))}
+                onChange={(event) => setReason(event.target.value)}
                 className={cn(fieldInput, "h-auto resize-none py-2.5")}
               />
+              {fieldError(retire.error, "reason") ? (
+                <p className="mt-1 text-xs text-danger">
+                  {fieldError(retire.error, "reason")}
+                </p>
+              ) : null}
             </div>
           </div>
         </section>
@@ -285,32 +334,9 @@ export function RetirePhysicalRoom({
         <div className="flex flex-col gap-4">
           <section className={cardClasses}>
             <h2 className="text-lg font-bold text-ink">Impact</h2>
-            <SummaryRows
-              className="mt-2"
-              rows={[
-                { label: typeName, value: `${current} → ${current - 1}` },
-                {
-                  label: "Total physical inventory",
-                  value: `${total} → ${total - 1} active`,
-                },
-                {
-                  label: "Existing stays",
-                  value: <Pill tone="amber">Check required</Pill>,
-                },
-                {
-                  label: "History",
-                  value: <Pill tone="green">Retained</Pill>,
-                },
-              ]}
-            />
+            <PreviewSummary preview={preview} />
           </section>
-          {locked ? (
-            <Note tone="danger" title="This room cannot be retired now">
-              {room.retired
-                ? "This room is already retired."
-                : "Occupied or blocked rooms must be released before they can be retired."}
-            </Note>
-          ) : null}
+          <PreviewNotes preview={preview} />
           <Note tone="warning" title="Retirement is not a temporary block">
             If existing bookings or valid holds would be compromised, the change
             is prevented. Use date blocks for temporary closures.
@@ -319,8 +345,12 @@ export function RetirePhysicalRoom({
             <Link href={href} className={secondaryButton}>
               Cancel
             </Link>
-            <SubmitButton pending={pending} disabled={locked} onClick={review}>
-              Review retirement
+            <SubmitButton
+              pending={retire.isPending}
+              disabled={blocked || !reason.trim()}
+              onClick={() => retire.mutate()}
+            >
+              Retire room
             </SubmitButton>
           </div>
         </div>
@@ -333,23 +363,17 @@ export function CapacityConflictPage({
   propertyId,
   room,
   typeName,
-}: ChangeProps) {
-  const today = useToday();
-  const conflict = useCapacityConflict(propertyId);
-  const { count } = useTypeCounts(propertyId);
-  const current =
-    conflict?.roomId === room.id ? conflict.current : count(room.roomTypeId);
-  const source = conflict?.roomId === room.id ? conflict.source : "retire";
-  const nights = today ? getCapacityNights(today, current) : [];
+  types,
+}: PhysicalRoomProps) {
+  const searchParams = useSearchParams();
+  const to = searchParams.get("to");
+  const preview = useChangePreview(
+    to ? "reclassification" : "retirement",
+    room.id,
+    to,
+  );
   const href = roomHref(propertyId, room.id);
-  const columns = [
-    "Stay night",
-    "Eligible after change",
-    "Confirmed",
-    "Valid holds",
-    "Required",
-    "Outcome",
-  ];
+  const target = types.find((type) => type.id === to);
 
   return (
     <div className="flex flex-1 flex-col px-4 pt-5 pb-10 sm:px-6">
@@ -360,74 +384,25 @@ export function CapacityConflictPage({
         description="A planned inventory change would leave too little compatible inventory for existing commitments."
       />
 
-      <Note tone="danger" title="Capacity conflict" className="mt-5">
-        No changes have been applied. Review the affected commitments or adjust
-        the proposed change.
-      </Note>
-
       <section className={cn(cardClasses, "mt-5")}>
-        <h2 className="text-lg font-bold text-ink">Affected nights</h2>
-        <p className="mt-0.5 text-[13px] text-ink-muted">
-          {typeName} · proposed reduction from {current} to {current - 1}{" "}
-          physical rooms
-        </p>
-        <div className="mt-4 overflow-x-auto">
-          <table className="w-full min-w-[720px] text-left text-[13px]">
-            <thead>
-              <tr className="bg-canvas text-xs text-ink-muted">
-                {columns.map((column, index) => (
-                  <th
-                    key={column}
-                    scope="col"
-                    className={cn(
-                      "px-3 py-2.5 font-semibold",
-                      index === 0 && "rounded-l-lg",
-                      index === columns.length - 1 && "rounded-r-lg",
-                    )}
-                  >
-                    {column}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {nights.map((night) => {
-                const short = night.required - night.eligible;
-                return (
-                  <tr
-                    key={night.date}
-                    className="border-b border-line last:border-b-0"
-                  >
-                    <td className="px-3 py-3 font-semibold text-ink">
-                      {night.date}
-                    </td>
-                    <td className="px-3 py-3 text-ink">{night.eligible}</td>
-                    <td className="px-3 py-3 text-ink">{night.confirmed}</td>
-                    <td className="px-3 py-3 text-ink">{night.holds}</td>
-                    <td className="px-3 py-3 text-ink">{night.required}</td>
-                    <td className="px-3 py-3">
-                      {short > 0 ? (
-                        <Pill tone="red">Short by {short}</Pill>
-                      ) : (
-                        <Pill tone="green">Fits</Pill>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+        <h2 className="text-lg font-bold text-ink">
+          Room {room.identifier} · {typeName}
+          {target ? ` → ${target.name}` : ""}
+        </h2>
+        <PreviewSummary preview={preview} />
       </section>
 
-      <Note tone="warning" title="Review existing stays" className="mt-5">
-        No reservation, payment or hold has been changed. Full-stay feasibility
-        is checked, not simply the three nights shown.
-      </Note>
+      <div className="mt-5 flex flex-col gap-4">
+        <PreviewNotes preview={preview} />
+      </div>
 
       <div className="mt-5 flex justify-end gap-3">
         <Link
-          href={`${href}/${source === "retire" ? "retire" : "change-type"}`}
+          href={
+            to
+              ? `${href}/change-type?to=${encodeURIComponent(to)}`
+              : `${href}/retire`
+          }
           className={secondaryButton}
         >
           Back to edit
@@ -448,27 +423,24 @@ export function ChangeRoomType({
   room,
   typeName,
   types,
-}: ChangeProps) {
+}: PhysicalRoomProps) {
   const router = useRouter();
-  const draft = useTypeChangeDraft(propertyId, room.id);
-  const { count, total } = useTypeCounts(propertyId);
-  const [to, setTo] = useState(draft?.to ?? "");
-  const [reason, setReason] = useState(draft?.reason ?? "");
-  const [errors, setErrors] = useState<{ to?: string; reason?: string }>({});
+  const { can } = useWorkspace();
+  const searchParams = useSearchParams();
+  const [to, setTo] = useState(searchParams.get("to") ?? "");
+  const [reason, setReason] = useState(searchParams.get("reason") ?? "");
   const href = roomHref(propertyId, room.id);
-  const current = count(room.roomTypeId);
   const target = types.find((type) => type.id === to);
-  const locked = Boolean(room.retired || room.occupied);
+  const retired = isRetiredSpace(room);
+  const occupied = isOccupiedSpace(room);
+  const locked = retired || !can("inventory.write");
+  const options = types
+    .filter((type) => type.id !== room.offerId && type.status !== "RETIRED")
+    .map((type) => ({ value: type.id, label: type.name }));
 
   const review = () => {
-    const next = {
-      to: to ? undefined : "Select the new room type.",
-      reason: reason.trim() ? undefined : "Enter a reason for the change.",
-    };
-    setErrors(next);
-    if (next.to || next.reason) return;
-    setTypeChangeDraft(propertyId, room.id, { to, reason: reason.trim() });
-    router.push(`${href}/change-type/review`);
+    const params = new URLSearchParams({ to, reason: reason.trim() });
+    router.push(`${href}/change-type/review?${params.toString()}`);
   };
 
   return (
@@ -487,7 +459,7 @@ export function ChangeRoomType({
             <ReadOnlyField
               id="change-room"
               label="Physical room"
-              value={room.name}
+              value={room.identifier}
             />
             <ReadOnlyField
               id="change-current"
@@ -502,18 +474,10 @@ export function ChangeRoomType({
                 label="New room type"
                 value={to}
                 placeholder="Select room type"
-                options={types
-                  .filter((type) => type.id !== room.roomTypeId)
-                  .map((type) => ({ value: type.id, label: type.name }))}
-                onChange={(value) => {
-                  setTo(value);
-                  setErrors((current) => ({ ...current, to: undefined }));
-                }}
+                options={options}
+                onChange={setTo}
                 className="[&>button]:h-10"
               />
-              {errors.to ? (
-                <p className="mt-1 text-xs text-danger">{errors.to}</p>
-              ) : null}
             </div>
             <ReadOnlyField
               id="change-action"
@@ -527,17 +491,11 @@ export function ChangeRoomType({
               <textarea
                 id="change-reason"
                 rows={3}
+                required
                 value={reason}
-                aria-invalid={Boolean(errors.reason)}
-                onChange={(event) => {
-                  setReason(event.target.value);
-                  setErrors((current) => ({ ...current, reason: undefined }));
-                }}
+                onChange={(event) => setReason(event.target.value)}
                 className={cn(fieldInput, "h-auto resize-none py-2.5")}
               />
-              {errors.reason ? (
-                <p className="mt-1 text-xs text-danger">{errors.reason}</p>
-              ) : null}
             </div>
           </div>
         </section>
@@ -548,37 +506,27 @@ export function ChangeRoomType({
             <SummaryRows
               className="mt-2"
               rows={[
-                { label: typeName, value: `${current} → ${current - 1}` },
-                ...(target
-                  ? [
-                      {
-                        label: target.name,
-                        value: `${count(target.id)} → ${count(target.id) + 1}`,
-                      },
-                    ]
-                  : []),
-                { label: "Total rooms", value: `${total} (unchanged)` },
+                { label: "Current type", value: typeName },
+                { label: "New type", value: target?.name ?? "—" },
+                {
+                  label: "Room identity",
+                  value: `${room.identifier} (unchanged)`,
+                },
                 {
                   label: "Current room",
                   value: (
-                    <Pill tone={room.occupied ? "blue" : "gray"}>
-                      {room.occupied ? "Occupied" : "Vacant"}
+                    <Pill tone={occupied ? "blue" : "gray"}>
+                      {occupied ? "Occupied" : "Vacant"}
                     </Pill>
                   ),
                 },
               ]}
             />
           </section>
-          {locked ? (
-            <Note tone="danger" title="This room cannot be reclassified now">
-              {room.retired
-                ? "Retired rooms cannot change room type."
-                : "Only vacant rooms can be reclassified. Wait for the current stay to check out."}
-            </Note>
-          ) : null}
           <Note tone="info" title="Existing bookings stay intact">
             Check all future stays and live holds before applying. Preserve Room{" "}
-            {room.name} identity and history; assess suitability before sale.
+            {room.identifier} identity and history; assess suitability before
+            sale.
           </Note>
           <div className="flex justify-end gap-3">
             <Link href={href} className={secondaryButton}>
@@ -587,7 +535,7 @@ export function ChangeRoomType({
             <button
               type="button"
               onClick={review}
-              disabled={locked}
+              disabled={locked || !to || !reason.trim()}
               className={cn(
                 primaryButton,
                 buttonSize,
@@ -608,29 +556,46 @@ export function ReviewRoomTypeChange({
   room,
   typeName,
   types,
-}: ChangeProps) {
+}: PhysicalRoomProps) {
   const router = useRouter();
-  const account = useAccount();
-  const draft = useTypeChangeDraft(propertyId, room.id);
-  const { count, total } = useTypeCounts(propertyId);
+  const searchParams = useSearchParams();
+  const { propertyId: apiPropertyId, can } = useWorkspace();
+  const refresh = useInventoryRefresh();
+  const operation = useOperationReference("OP-SPACE");
+  const to = searchParams.get("to") ?? "";
+  const reason = searchParams.get("reason") ?? "";
+  const preview = useChangePreview("reclassification", room.id, to);
   const [confirmed, setConfirmed] = useState(false);
-  const [error, setError] = useState(false);
-  const [pending, setPending] = useState(false);
-  const [snapshot] = useState(() => ({
-    fromId: room.roomTypeId,
-    fromName: typeName,
-    fromCount: count(room.roomTypeId),
-    toCount: draft ? count(draft.to) : 0,
-  }));
   const href = roomHref(propertyId, room.id);
-  const target = types.find((type) => type.id === draft?.to);
+  const target = types.find((type) => type.id === to);
+  const targetName =
+    target?.name ??
+    (typeof preview.data?.target?.name === "string"
+      ? preview.data.target.name
+      : "");
 
-  if (!draft || !target)
+  const apply = useMutation({
+    mutationFn: () =>
+      inventoryApi.reclassify(apiPropertyId, room.id, {
+        offerId: to,
+        reason,
+        operationReference: operation.current(),
+      }),
+    onSuccess: async () => {
+      operation.settle();
+      await refresh();
+      const params = new URLSearchParams({ from: room.offerId, to });
+      router.push(`${href}/change-type/done?${params.toString()}`);
+    },
+    onError: (error) => operation.settle(error),
+  });
+
+  if (!to || !reason)
     return (
       <div className="flex flex-1 flex-col items-center justify-center px-4 py-16 text-center">
         <p className="text-xl font-bold text-ink">No change to review</p>
         <p className="mt-1 text-sm text-ink-muted">
-          Choose a new room type for Room {room.name} first.
+          Choose a new room type for Room {room.identifier} first.
         </p>
         <Link
           href={`${href}/change-type`}
@@ -641,61 +606,17 @@ export function ReviewRoomTypeChange({
       </div>
     );
 
-  const apply = async () => {
-    if (!confirmed) {
-      setError(true);
-      return;
-    }
-    setPending(true);
-    await wait(1000);
-    setTypeChangeResult(propertyId, room.id, {
-      from: snapshot.fromName,
-      to: target.name,
-      name: room.name,
-      fromCount: snapshot.fromCount,
-      toCount: snapshot.toCount,
-      total,
-    });
-    updateRoomRecord(propertyId, room.id, {
-      roomTypeId: target.id,
-      housekeeping: "not-assessed",
-    });
-    recordRoomEvent(propertyId, room.id, {
-      kind: "inventory",
-      icon: "type",
-      title: "Room type changed",
-      summary: `${snapshot.fromName} → ${target.name}`,
-      by: account.name,
-      role: "Property Manager",
-      changes: [
-        { label: "Previous type", value: snapshot.fromName },
-        { label: "Current type", value: target.name },
-        { label: "Condition", value: "Reassessment required" },
-      ],
-      reason: draft.reason,
-    });
-    router.push(`${href}/change-type/done`);
-  };
-
   const rows = [
-    { field: "Room type", current: snapshot.fromName, after: target.name },
+    { field: "Room type", current: typeName, after: targetName || "—" },
     {
       field: "Room identity",
-      current: room.name,
-      after: `${room.name} (unchanged)`,
+      current: room.identifier,
+      after: `${room.identifier} (unchanged)`,
     },
-    {
-      field: snapshot.fromName,
-      current: `${snapshot.fromCount} rooms`,
-      after: `${snapshot.fromCount - 1} rooms`,
-    },
-    {
-      field: target.name,
-      current: `${snapshot.toCount} rooms`,
-      after: `${snapshot.toCount + 1} rooms`,
-    },
-    { field: "Current occupancy", current: "Vacant", after: "Vacant" },
+    { field: "Reason", current: "—", after: reason },
   ];
+  const canApply =
+    can("inventory.write") && Boolean(preview.data?.canProceed) && confirmed;
 
   return (
     <div className="flex flex-1 flex-col px-4 pt-5 pb-10 sm:px-6">
@@ -709,8 +630,9 @@ export function ReviewRoomTypeChange({
       <div className="mt-5 grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_380px]">
         <section className={cardClasses}>
           <h2 className="text-lg font-bold text-ink">
-            Room {room.name} · proposed update
+            Room {room.identifier} · proposed update
           </h2>
+          <FormAlert error={apply.error} className="mt-4" />
           <div className="mt-4 overflow-x-auto">
             <table className="w-full min-w-[480px] text-left text-[13px]">
               <thead>
@@ -751,48 +673,34 @@ export function ReviewRoomTypeChange({
           <label className="mt-4 flex items-center gap-2.5 text-[13px] text-ink">
             <Checkbox
               checked={confirmed}
-              onChange={(event) => {
-                setConfirmed(event.target.checked);
-                setError(false);
-              }}
+              onChange={(event) => setConfirmed(event.target.checked)}
             />
             I confirm the room is suitable for the destination type.
           </label>
-          {error ? (
-            <p className="mt-1.5 text-xs text-danger">
-              Confirm suitability before applying the change.
-            </p>
-          ) : null}
         </section>
 
         <div className="flex flex-col gap-4">
           <section className={cardClasses}>
             <h2 className="text-lg font-bold text-ink">Validation summary</h2>
-            <SummaryRows
-              className="mt-2"
-              rows={[
-                { label: "Occupancy", value: <Pill tone="gray">Vacant</Pill> },
-                {
-                  label: "Full-stay feasibility",
-                  value: <Pill tone="green">Passed</Pill>,
-                },
-                {
-                  label: "Live holds",
-                  value: <Pill tone="green">Protected</Pill>,
-                },
-                { label: "History", value: <Pill tone="green">Retained</Pill> },
-              ]}
-            />
+            <PreviewSummary preview={preview} />
           </section>
+          <PreviewNotes preview={preview} />
           <Note tone="info" title="Final validation on save">
             The current capacity and record version will be checked again. No
             changes are made if a conflict occurs.
           </Note>
           <div className="flex justify-end gap-3">
-            <Link href={`${href}/change-type`} className={secondaryButton}>
+            <Link
+              href={`${href}/change-type?${new URLSearchParams({ to, reason }).toString()}`}
+              className={secondaryButton}
+            >
               Back
             </Link>
-            <SubmitButton pending={pending} onClick={apply}>
+            <SubmitButton
+              pending={apply.isPending}
+              disabled={!canApply}
+              onClick={() => apply.mutate()}
+            >
               Apply change
             </SubmitButton>
           </div>
@@ -802,16 +710,23 @@ export function ReviewRoomTypeChange({
   );
 }
 
-export function RoomTypeChanged({ propertyId, room }: ChangeProps) {
-  const result = useTypeChangeResult(propertyId, room.id);
+export function RoomTypeChanged({
+  propertyId,
+  room,
+  typeName,
+  types,
+}: PhysicalRoomProps) {
+  const searchParams = useSearchParams();
+  const from = searchParams.get("from");
   const href = roomHref(propertyId, room.id);
+  const previous = types.find((type) => type.id === from);
 
-  if (!result)
+  if (!from || from === room.offerId)
     return (
       <div className="flex flex-1 flex-col items-center justify-center px-4 py-16 text-center">
         <p className="text-xl font-bold text-ink">No recent change</p>
         <p className="mt-1 text-sm text-ink-muted">
-          Room {room.name} has no completed room type change to show.
+          Room {room.identifier} has no completed room type change to show.
         </p>
         <Link href={href} className={cn(primaryButton, buttonSize, "mt-4")}>
           View room
@@ -819,13 +734,15 @@ export function RoomTypeChanged({ propertyId, room }: ChangeProps) {
       </div>
     );
 
+  const previousName = previous?.name ?? "—";
+
   return (
     <div className="flex flex-1 flex-col px-4 pt-5 pb-10 sm:px-6">
       <PageHeader
         propertyId={propertyId}
         crumb="Room type changed"
         title="Room type changed"
-        description={`Room ${result.name} was safely reclassified from ${result.from} to ${result.to}.`}
+        description={`Room ${room.identifier} was reclassified from ${previousName} to ${typeName}.`}
         action={
           <Link href={href} className={cn(primaryButton, buttonSize)}>
             View room
@@ -839,18 +756,9 @@ export function RoomTypeChanged({ propertyId, room }: ChangeProps) {
           <SummaryRows
             className="mt-2"
             rows={[
-              { label: "Physical ID", value: result.name },
-              { label: "Previous type", value: result.from },
-              { label: "Current type", value: result.to },
-              {
-                label: result.from,
-                value: `${result.fromCount} → ${result.fromCount - 1}`,
-              },
-              {
-                label: result.to,
-                value: `${result.toCount} → ${result.toCount + 1}`,
-              },
-              { label: "Total rooms", value: `${result.total} (unchanged)` },
+              { label: "Physical ID", value: room.identifier },
+              { label: "Previous type", value: previousName },
+              { label: "Current type", value: typeName },
             ]}
           />
         </section>
@@ -865,12 +773,12 @@ export function RoomTypeChanged({ propertyId, room }: ChangeProps) {
                   value: <Pill tone="green">Completed</Pill>,
                 },
                 {
-                  label: "Existing stays",
-                  value: <Pill tone="green">Preserved</Pill>,
-                },
-                {
                   label: "Condition",
-                  value: <Pill tone="amber">Reassessment required</Pill>,
+                  value: (
+                    <Pill tone={room.condition === "READY" ? "green" : "amber"}>
+                      {conditionLabel(room.condition)}
+                    </Pill>
+                  ),
                 },
               ]}
             />

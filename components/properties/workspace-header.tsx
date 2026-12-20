@@ -1,9 +1,15 @@
+"use client";
+
 import Link from "next/link";
 import { Logo } from "@/components/brand/logo";
 import { Avatar } from "@/components/ui/avatar";
-import { currentUser } from "@/lib/data/current-user";
+import { useMe, useSignOut } from "@/lib/api/use-session";
 
 export function WorkspaceHeader() {
+  const me = useMe();
+  const signOut = useSignOut();
+  const email = me.data?.email;
+
   return (
     <header className="sticky top-0 z-10 border-b border-line bg-surface">
       <div className="flex h-17 items-center justify-between gap-4 px-6 lg:px-12">
@@ -17,18 +23,22 @@ export function WorkspaceHeader() {
         </Link>
 
         <div className="flex items-center gap-6 sm:gap-8">
-          <div className="flex items-center gap-2.5">
-            <Avatar name={currentUser.name} className="size-9 text-[13px]" />
-            <span className="hidden text-body font-medium text-ink sm:inline">
-              {currentUser.name}
-            </span>
-          </div>
-          <Link
-            href="/login"
+          {email ? (
+            <div className="flex items-center gap-2.5">
+              <Avatar name={email} className="size-9 text-[13px]" />
+              <span className="hidden text-body font-medium text-ink sm:inline">
+                {email}
+              </span>
+            </div>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => signOut.mutate()}
+            disabled={signOut.isPending}
             className="rounded text-body text-brand-500 transition-colors hover:text-brand-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30"
           >
             Sign out
-          </Link>
+          </button>
         </div>
       </div>
     </header>

@@ -7,13 +7,8 @@ import {
   Wrench,
   type LucideIcon,
 } from "lucide-react";
-import {
-  severityLabels,
-  statusLabels,
-  type ActivityKind,
-  type IssueStatus,
-  type Severity,
-} from "@/lib/data/maintenance";
+import type { IssueSeverity, IssueStatus } from "@/lib/api/operations";
+import { severityLabels, statusLabels } from "@/lib/maintenance/model";
 import Link from "next/link";
 import { cn } from "@/lib/utils/cn";
 
@@ -25,39 +20,45 @@ export const linkButton = cn(
   focusRing,
 );
 
-const severityTones: Record<Severity, string> = {
-  critical: "bg-danger text-white",
-  high: "bg-[#fdecec] text-danger",
-  medium: "bg-[#fef6e7] text-[#b45309]",
-  low: "bg-[#f2f4f7] text-ink-muted",
+const severityTones: Record<IssueSeverity, string> = {
+  CRITICAL: "bg-danger text-white",
+  HIGH: "bg-[#fdecec] text-danger",
+  MEDIUM: "bg-[#fef6e7] text-[#b45309]",
+  LOW: "bg-[#f2f4f7] text-ink-muted",
 };
 
 const statusTones: Record<IssueStatus, string> = {
-  reported: "bg-[#fef6e7] text-[#b45309]",
-  "in-progress": "bg-brand-50 text-brand-600",
-  resolved: "bg-success-50 text-success",
+  REPORTED: "bg-[#fef6e7] text-[#b45309]",
+  IN_PROGRESS: "bg-brand-50 text-brand-600",
+  RESOLVED: "bg-success-50 text-success",
 };
 
 export const statusColors: Record<IssueStatus, string> = {
-  reported: "#f59e0b",
-  "in-progress": "#006bb9",
-  resolved: "#22b55e",
+  REPORTED: "#f59e0b",
+  IN_PROGRESS: "#006bb9",
+  RESOLVED: "#22b55e",
 };
 
-export const activityIcons: Record<
-  ActivityKind,
-  { icon: LucideIcon; className: string }
-> = {
-  "housekeeping-handoff": { icon: BrushCleaning, className: "text-success" },
-  "block-released": { icon: LockOpen, className: "text-success" },
-  "work-started": { icon: Wrench, className: "text-brand-500" },
-  "issue-reported": { icon: TriangleAlert, className: "text-danger" },
-};
+export function activityIcon(type: string): {
+  icon: LucideIcon;
+  className: string;
+} {
+  const kind = type.toUpperCase();
+  if (kind.includes("HANDOFF") || kind.includes("HOUSEKEEPING"))
+    return { icon: BrushCleaning, className: "text-success" };
+  if (kind.includes("RELEASE") || kind.includes("CANCEL"))
+    return { icon: LockOpen, className: "text-success" };
+  if (kind.includes("REPORT"))
+    return { icon: TriangleAlert, className: "text-danger" };
+  return { icon: Wrench, className: "text-brand-500" };
+}
 
 const pillClasses =
   "inline-flex h-6 items-center rounded-full px-2.5 text-[11px] font-semibold whitespace-nowrap";
 
-export function SeverityPill({ value }: { value: Severity }) {
+export function SeverityPill({ value }: { value: IssueSeverity | null }) {
+  if (!value)
+    return <span className={cn(pillClasses, "text-ink-muted")}>—</span>;
   return (
     <span className={cn(pillClasses, severityTones[value])}>
       {severityLabels[value]}
@@ -193,8 +194,8 @@ export function IssueStatusChart({
   const radius = 40;
   const circumference = 2 * Math.PI * radius;
   const gap = 1.5;
-  const segments: IssueStatus[] = ["in-progress", "resolved", "reported"];
-  const legend: IssueStatus[] = ["reported", "in-progress", "resolved"];
+  const segments: IssueStatus[] = ["IN_PROGRESS", "RESOLVED", "REPORTED"];
+  const legend: IssueStatus[] = ["REPORTED", "IN_PROGRESS", "RESOLVED"];
   const percent = (value: number) => Math.round((value / total) * 100);
 
   let offset = 0;

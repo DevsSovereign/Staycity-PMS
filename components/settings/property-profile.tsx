@@ -1,28 +1,29 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import { BedDouble } from "lucide-react";
 import { Modal, ModalButton, ModalFooter } from "@/components/ui/modal";
-import { usePublication } from "@/lib/dashboard/publication-store";
-import type { Property } from "@/lib/data/properties";
-import type { PropertyProfile as Profile } from "@/lib/data/property-profile";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { fieldError } from "@/lib/api/errors";
+import { humanize } from "@/lib/api/labels";
 import {
-  saveContactDetails,
-  useContactDetails,
-  type ChangeRow,
-  type ContactDetails,
-} from "@/lib/settings/settings-store";
+  settingsApi,
+  settingsKeys,
+  type PropertySettings,
+  type PropertySettingsUpdate,
+} from "@/lib/api/settings";
 import { cn } from "@/lib/utils/cn";
-import { wait } from "@/lib/utils/wait";
 import { focusRing } from "../maintenance/maintenance-parts";
 import { primaryButton } from "../rooms/room-parts";
+import { SaveFlowModals, useSettingsSave } from "./save-flow";
 import {
   CardHeading,
   FormActions,
   IconCircle,
   Notice,
   Pill,
+  QueryState,
   ReadOnlyField,
   SettingRows,
   SettingsCard,
@@ -30,17 +31,58 @@ import {
   SettingsPage,
   fieldInput,
   fieldLabel,
+  useSettingsBase,
+  type ChangeRow,
 } from "./settings-parts";
+import { usePropertySettings } from "./stay-policies";
+import { SubscriptionNotice } from "./subscription-notice";
+
+type ContactKey =
+  | "displayDescription"
+  | "receptionPhone"
+  | "receptionEmail"
+  | "operationalContactName"
+  | "operationalContactRole";
+
+type ContactDraft = Record<ContactKey, string>;
+
+const fields: {
+  key: ContactKey;
+  label: string;
+  type: string;
+  wide?: boolean;
+}[] = [
+  {
+    key: "displayDescription",
+    label: "Display description",
+    type: "textarea",
+    wide: true,
+  },
+  { key: "receptionPhone", label: "Reception phone", type: "number" },
+  { key: "receptionEmail", label: "Reception email", type: "email" },
+  {
+    key: "operationalContactName",
+    label: "Operational contact name",
+    type: "text",
+  },
+  {
+    key: "operationalContactRole",
+    label: "Operational contact role",
+    type: "text",
+  },
+];
+
+const reviewDescription =
+  "Confirm the values before saving. The current operational contact is updated for this property.";
 
 function VerifiedModal({
-  property,
-  profile,
+  settings,
   onClose,
 }: {
-  property: Property;
-  profile: Profile;
+  settings: PropertySettings;
   onClose: () => void;
 }) {
+  const { property, routeKey } = useWorkspace();
   return (
     <Modal
       title="Verified property details"
@@ -51,14 +93,27 @@ function VerifiedModal({
       <SettingRows
         className="mt-0"
         rows={[
-          { label: "Property ID", value: property.code },
-          { label: "Property type", value: property.type },
-          { label: "Verified address", value: profile.address },
-          { label: "Legal identity", value: profile.legalIdentity },
+          { label: "Property ID", value: property.reference },
+          { label: "Property type", value: humanize(property.propertyKind) },
           {
-            label: "Verification status",
-            value: <Pill tone="green">Verified</Pill>,
+            label: "Verified address",
+            value: settings.address ?? property.location,
           },
+          ...(settings.legalIdentity
+            ? [{ label: "Legal identity", value: settings.legalIdentity }]
+            : []),
+          ...(settings.verificationStatus
+            ? [
+                {
+                  label: "Verification status",
+                  value: (
+                    <Pill tone="green">
+                      {humanize(settings.verificationStatus)}
+                    </Pill>
+                  ),
+                },
+              ]
+            : []),
         ]}
       />
       <Notice title="Need to correct these details?" className="mt-4 mb-8">
@@ -70,7 +125,7 @@ function VerifiedModal({
           Close
         </ModalButton>
         <Link
-          href={`/properties/${property.id}/help`}
+          href={`/properties/${routeKey}/help`}
           className={cn(
             "inline-flex h-10 min-w-[104px] items-center justify-center rounded-lg bg-brand-500 px-4 text-[13px] font-semibold whitespace-nowrap text-white transition-colors hover:bg-brand-600",
             focusRing,
@@ -83,78 +138,79 @@ function VerifiedModal({
   );
 }
 
-const fields: { key: keyof ContactDetails; label: string }[] = [
-  { key: "displayName", label: "Property display name" },
-  { key: "phone", label: "Reception phone" },
-  { key: "email", label: "Property contact email" },
-];
+export function PropertyProfile() {
+  const settingsQuery = usePropertySettings();
+  if (!settingsQuery.data) {
+    return (
+      <SettingsPage
+        crumb="Property profile"
+        title="Property profile"
+        description="Manage the current property profile and authorised contact details."
+      >
+        <QueryState query={settingsQuery} />
+      </SettingsPage>
+    );
+  }
+  return <ProfileContent settings={settingsQuery.data} />;
+}
 
-export function PropertyProfile({
-  property,
-  profile,
-}: {
-  property: Property;
-  profile: Profile;
-}) {
-  const contact = useContactDetails(property.id, profile);
-  const { finalChecks } = usePublication(property.id);
-  const published = property.isPublished || finalChecks === "passed";
-  const [draft, setDraft] = useState<ContactDetails | null>(null);
+function ProfileContent({ settings }: { settings: PropertySettings }) {
+  const { propertyId, routeKey, property, can } = useWorkspace();
+  const base = useSettingsBase();
+  const published = property.publicationStatus === "PUBLISHED";
+  const [draft, setDraft] = useState<ContactDraft | null>(null);
   const [saved, setSaved] = useState(false);
   const [verifiedOpen, setVerifiedOpen] = useState(false);
-  const [pending, startTransition] = useTransition();
-  const editing = draft !== null;
-  const values = draft ?? contact;
-
-  const changes: ChangeRow[] = draft
-    ? fields
-        .filter((field) => draft[field.key].trim() !== contact[field.key])
-        .map((field) => ({
-          setting: field.label,
-          before: contact[field.key],
-          after: draft[field.key].trim(),
-        }))
-    : [];
-  const invalid =
-    !!draft &&
-    (!draft.displayName.trim() || !draft.phone.trim() || !draft.email.trim());
-
-  const update = (key: keyof ContactDetails, value: string) =>
-    setDraft((current) => (current ? { ...current, [key]: value } : current));
-
-  const save = () =>
-    startTransition(async () => {
-      if (!draft) return;
-      await wait(900);
-      saveContactDetails(
-        property.id,
-        {
-          displayName: draft.displayName.trim(),
-          phone: draft.phone.trim(),
-          email: draft.email.trim(),
-        },
-        changes,
-      );
+  const flow = useSettingsSave<PropertySettingsUpdate>({
+    save: (payload) => settingsApi.updateProperty(propertyId, payload),
+    invalidate: [
+      settingsKeys.property(propertyId),
+      settingsKeys.historyAll(propertyId),
+    ],
+    onSaved: () => {
       setDraft(null);
       setSaved(true);
-    });
+    },
+  });
+  const editing = draft !== null;
+  const values: ContactDraft = draft ?? settings;
+  const error = flow.mutation.error;
+
+  const body: PropertySettingsUpdate = {};
+  const changes: ChangeRow[] = [];
+  if (draft) {
+    for (const field of fields) {
+      const after = draft[field.key].trim();
+      if (after === settings[field.key]) continue;
+      body[field.key] = after;
+      changes.push({
+        setting: field.label,
+        before: settings[field.key] || "—",
+        after: after || "—",
+      });
+    }
+  }
+
+  const update = (key: ContactKey, value: string) =>
+    setDraft((current) => (current ? { ...current, [key]: value } : current));
 
   return (
     <SettingsPage
-      propertyId={property.id}
       crumb="Property profile"
       title="Property profile"
       description="Manage the current property profile and authorised contact details."
       action={
-        editing ? null : (
+        editing || !can("setup.write") ? null : (
           <button
             type="button"
             onClick={() => {
               setSaved(false);
               setDraft({
-                displayName: contact.displayName,
-                phone: contact.phone,
-                email: contact.email,
+                displayDescription: settings.displayDescription,
+                receptionPhone: settings.receptionPhone,
+                receptionEmail: settings.receptionEmail,
+                operationalContactName: settings.operationalContactName,
+                operationalContactRole: settings.operationalContactRole,
               });
             }}
             className={cn(primaryButton, "h-10 px-6 text-[13px]")}
@@ -164,20 +220,20 @@ export function PropertyProfile({
         )
       }
     >
+      <SubscriptionNotice className="mt-4" />
+
       <div className="mt-4 grid items-start gap-3 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
         <div className="flex flex-col gap-3">
           <SettingsCard className="flex items-start justify-between gap-4">
             <div className="flex items-center gap-3">
               <IconCircle icon={BedDouble} />
               <div className="min-w-0">
-                <h2 className="text-lg font-bold text-ink">
-                  {contact.displayName}
-                </h2>
+                <h2 className="text-lg font-bold text-ink">{property.name}</h2>
                 <p className="mt-0.5 text-xs text-ink-muted">
-                  {property.type} · {profile.location}
+                  {humanize(property.propertyKind)} · {property.location}
                 </p>
                 <p className="mt-0.5 text-xs text-ink-muted">
-                  Property ID: {property.code}
+                  Property ID: {property.reference}
                 </p>
               </div>
             </div>
@@ -189,34 +245,47 @@ export function PropertyProfile({
           <SettingsCard>
             <CardHeading
               title="Property details"
-              description="Routine display-name and content changes follow existing listing governance."
+              description="Routine display and contact changes follow existing listing governance."
             />
             <div className="mt-3 grid gap-x-3 gap-y-4 sm:grid-cols-2">
               {fields.map((field) => (
                 <label
                   key={field.key}
-                  className={cn(
-                    "block",
-                    field.key === "displayName" && "sm:col-span-2",
-                  )}
+                  className={cn("block", field.wide && "sm:col-span-2")}
                 >
                   <span className={fieldLabel}>{field.label}</span>
-                  <input
-                    type={
-                      field.key === "phone"
-                        ? "number"
-                        : field.key === "email"
-                          ? "email"
-                          : "text"
-                    }
-                    value={values[field.key]}
-                    disabled={!editing || pending}
-                    onChange={(event) => update(field.key, event.target.value)}
-                    className={cn(
-                      fieldInput,
-                      "[appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none",
-                    )}
-                  />
+                  {field.type === "textarea" ? (
+                    <textarea
+                      value={values[field.key]}
+                      rows={3}
+                      disabled={!editing || flow.mutation.isPending}
+                      onChange={(event) =>
+                        update(field.key, event.target.value)
+                      }
+                      className={cn(fieldInput, "h-auto resize-none py-2.5")}
+                    />
+                  ) : (
+                    <input
+                      type={field.type}
+                      value={values[field.key]}
+                      disabled={!editing || flow.mutation.isPending}
+                      onChange={(event) =>
+                        update(field.key, event.target.value)
+                      }
+                      className={cn(
+                        fieldInput,
+                        "[appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none",
+                      )}
+                    />
+                  )}
+                  {fieldError(error, field.key) ? (
+                    <span
+                      role="alert"
+                      className="mt-1.5 block text-xs font-medium text-danger"
+                    >
+                      {fieldError(error, field.key)}
+                    </span>
+                  ) : null}
                 </label>
               ))}
             </div>
@@ -225,7 +294,7 @@ export function PropertyProfile({
               new direct guest messaging channel.
             </p>
             <SettingsLink
-              href={`/properties/${property.id}/rooms`}
+              href={`/properties/${routeKey}/rooms`}
               className="mt-4"
             >
               Manage listing content
@@ -239,12 +308,22 @@ export function PropertyProfile({
             description="Controlled fields cannot be changed through an ordinary profile edit."
           />
           <div className="mt-3 flex flex-col gap-4">
-            <ReadOnlyField label="Property type" value={property.type} />
-            <ReadOnlyField label="Verified location" value={profile.location} />
             <ReadOnlyField
-              label="Timezone / currency"
-              value={`${profile.timezone} · ${profile.currency}`}
+              label="Property type"
+              value={humanize(property.propertyKind)}
             />
+            <ReadOnlyField
+              label="Verified location"
+              value={property.location}
+            />
+            {settings.timezone || settings.currency ? (
+              <ReadOnlyField
+                label="Timezone / currency"
+                value={[settings.timezone, settings.currency]
+                  .filter(Boolean)
+                  .join(" · ")}
+              />
+            ) : null}
           </div>
           <button
             type="button"
@@ -279,25 +358,28 @@ export function PropertyProfile({
 
       {editing ? (
         <FormActions
-          submitLabel="Save changes"
+          submitLabel="Review changes"
           onCancel={() => setDraft(null)}
-          onSubmit={save}
-          pending={pending}
-          disabled={invalid || changes.length === 0}
+          onSubmit={flow.open}
+          disabled={changes.length === 0}
         />
-      ) : (
-        <SettingsLink
-          href={`/properties/${property.id}/settings/history?from=profile`}
-          className="mt-6"
-        >
+      ) : can("activity.read") ? (
+        <SettingsLink href={`${base}/history?from=profile`} className="mt-6">
           View settings change history
         </SettingsLink>
-      )}
+      ) : null}
+
+      <SaveFlowModals
+        flow={flow}
+        title="Review profile changes"
+        description={reviewDescription}
+        changes={changes}
+        body={body}
+      />
 
       {verifiedOpen ? (
         <VerifiedModal
-          property={property}
-          profile={profile}
+          settings={settings}
           onClose={() => setVerifiedOpen(false)}
         />
       ) : null}

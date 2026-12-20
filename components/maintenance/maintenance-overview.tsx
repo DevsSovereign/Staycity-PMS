@@ -1,3 +1,5 @@
+"use client";
+
 import {
   ArrowRight,
   CircleAlert,
@@ -12,7 +14,18 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import Link from "next/link";
-import type { MaintenanceData } from "@/lib/data/maintenance";
+import { useQuery } from "@tanstack/react-query";
+import { LoadError } from "@/components/ui/load-error";
+import { PageSpinner } from "@/components/ui/page-spinner";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import {
+  maintenanceApi,
+  maintenanceKeys,
+  toBlock,
+  toIssue,
+  toMaintenanceEvent,
+} from "@/lib/api/operations";
+import { formatStamp } from "@/lib/maintenance/model";
 import { cn } from "@/lib/utils/cn";
 import {
   DataTable,
@@ -23,7 +36,7 @@ import {
   StatCard,
   StatusPill,
   ViewButton,
-  activityIcons,
+  activityIcon,
   cellClasses,
   focusRing,
   linkButton,
@@ -34,16 +47,36 @@ const secondaryButton = cn(
   focusRing,
 );
 
-export function MaintenanceOverview({
-  propertyId,
-  data,
-}: {
-  propertyId: string;
-  data: MaintenanceData;
-}) {
-  const issuesHref = `/properties/${propertyId}/maintenance/issues`;
-  const { counts, blockedRooms, blocks, attention, activity } = data;
-  const totalIssues = counts.reported + counts["in-progress"] + counts.resolved;
+export function MaintenanceOverview() {
+  const { propertyId, routeKey, can } = useWorkspace();
+  const overview = useQuery({
+    queryKey: maintenanceKeys.overview(propertyId),
+    queryFn: () => maintenanceApi.overview(propertyId),
+  });
+
+  if (overview.isPending) return <PageSpinner />;
+  if (overview.isError) {
+    return (
+      <LoadError
+        error={overview.error}
+        onRetry={() => overview.refetch()}
+        retrying={overview.isFetching}
+      />
+    );
+  }
+
+  const issuesHref = `/properties/${routeKey}/maintenance/issues`;
+  const totals = overview.data.totals;
+  const counts = {
+    REPORTED: Number(totals?.reported ?? 0),
+    IN_PROGRESS: Number(totals?.inProgress ?? 0),
+    RESOLVED: Number(totals?.resolved ?? 0),
+  };
+  const blockedRooms = Number(totals?.roomsWithBlockers ?? 0);
+  const blocks = (overview.data.roomsWithActiveBlockers ?? []).map(toBlock);
+  const attention = (overview.data.issuesRequiringAttention ?? []).map(toIssue);
+  const activity = (overview.data.recentActivity ?? []).map(toMaintenanceEvent);
+  const totalIssues = counts.REPORTED + counts.IN_PROGRESS + counts.RESOLVED;
 
   const stats: {
     label: string;
@@ -54,21 +87,21 @@ export function MaintenanceOverview({
   }[] = [
     {
       label: "Open issues",
-      value: counts.reported + counts["in-progress"],
+      value: counts.REPORTED + counts.IN_PROGRESS,
       hint: "All unresolved issues",
       icon: FileText,
       tone: "bg-brand-50 text-brand-500",
     },
     {
       label: "Reported",
-      value: counts.reported,
+      value: counts.REPORTED,
       hint: "Awaiting work",
       icon: CircleAlert,
       tone: "bg-[#fef6e7] text-[#dd900d]",
     },
     {
       label: "In progress",
-      value: counts["in-progress"],
+      value: counts.IN_PROGRESS,
       hint: "Work currently underway",
       icon: Wrench,
       tone: "bg-brand-50 text-brand-500",
@@ -96,7 +129,7 @@ export function MaintenanceOverview({
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <Link
-            href={`/properties/${propertyId}/maintenance/team`}
+            href={`/properties/${routeKey}/maintenance/team`}
             className={secondaryButton}
           >
             <Users className="size-4 text-ink-muted" strokeWidth={1.75} />
@@ -105,15 +138,17 @@ export function MaintenanceOverview({
           <Link href={issuesHref} className={secondaryButton}>
             View all issues
           </Link>
-          <Link
-            href={`${issuesHref}/new`}
-            className={cn(
-              "inline-flex h-11 items-center justify-center rounded-lg bg-brand-500 px-5 text-[13px] font-semibold whitespace-nowrap text-white transition-colors hover:bg-brand-600",
-              focusRing,
-            )}
-          >
-            Report an issue
-          </Link>
+          {can("maintenance.report") ? (
+            <Link
+              href={`${issuesHref}/new`}
+              className={cn(
+                "inline-flex h-11 items-center justify-center rounded-lg bg-brand-500 px-5 text-[13px] font-semibold whitespace-nowrap text-white transition-colors hover:bg-brand-600",
+                focusRing,
+              )}
+            >
+              Report an issue
+            </Link>
+          ) : null}
         </div>
       </header>
 
@@ -142,27 +177,35 @@ export function MaintenanceOverview({
               columns={["Room", "Issue", "Severity", "Issue status", "Action"]}
               minWidth="520px"
             >
-              {blocks.map((block) => (
-                <tr key={block.room}>
+              {blocks.map((block, index) => (
+                <tr key={block.id || `${block.spaceId}-${index}`}>
                   <td className={cellClasses}>
                     <span className="inline-block w-11 font-semibold text-ink">
-                      {block.room}
+                      {block.identifier ?? "—"}
                     </span>
                     <span className="text-ink-muted">{block.roomType}</span>
                   </td>
-                  <td className={cn(cellClasses, "text-ink")}>{block.issue}</td>
+                  <td className={cn(cellClasses, "text-ink")}>
+                    {block.issueTitle ?? block.reason ?? "—"}
+                  </td>
                   <td className={cellClasses}>
                     <SeverityPill value={block.severity} />
                   </td>
                   <td className={cellClasses}>
-                    <StatusPill value={block.status} />
+                    {block.issueStatus ? (
+                      <StatusPill value={block.issueStatus} />
+                    ) : (
+                      "—"
+                    )}
                   </td>
                   <td className={cellClasses}>
-                    <ViewButton
-                      label="View issue"
-                      description={`View issue for room ${block.room}`}
-                      href={`${issuesHref}/${block.reference}`}
-                    />
+                    {block.issueId ? (
+                      <ViewButton
+                        label="View issue"
+                        description={`View issue for room ${block.identifier ?? ""}`}
+                        href={`${issuesHref}/${block.issueId}`}
+                      />
+                    ) : null}
                   </td>
                 </tr>
               ))}
@@ -204,9 +247,9 @@ export function MaintenanceOverview({
               minWidth="760px"
             >
               {attention.map((item) => (
-                <tr key={`${item.issue}-${item.location}`}>
+                <tr key={item.id || `${item.title}-${item.location}`}>
                   <td className={cn(cellClasses, "font-semibold text-ink")}>
-                    {item.issue}
+                    {item.title}
                   </td>
                   <td className={cn(cellClasses, "text-ink-muted")}>
                     {item.location}
@@ -218,16 +261,16 @@ export function MaintenanceOverview({
                     <StatusPill value={item.status} />
                   </td>
                   <td className={cn(cellClasses, "text-ink-muted")}>
-                    {item.assignedTo ?? "Unassigned"}
+                    {item.technicianName ?? "Unassigned"}
                   </td>
                   <td className={cn(cellClasses, "text-ink-muted")}>
-                    {item.reportedOn}
+                    {formatStamp(item.reportedAt)}
                   </td>
                   <td className={cellClasses}>
                     <ViewButton
                       label="View"
-                      description={`View ${item.issue} in ${item.location}`}
-                      href={`${issuesHref}/${item.reference}`}
+                      description={`View ${item.title} in ${item.location}`}
+                      href={`${issuesHref}/${item.id}`}
                     />
                   </td>
                 </tr>
@@ -252,7 +295,7 @@ export function MaintenanceOverview({
           }
           action={
             <Link
-              href={`/properties/${propertyId}/maintenance/history`}
+              href={`/properties/${routeKey}/maintenance/history`}
               className={linkButton}
             >
               View full history
@@ -271,15 +314,15 @@ export function MaintenanceOverview({
               ]}
               minWidth="640px"
             >
-              {activity.map((item, index) => {
-                const { icon: Icon, className } = activityIcons[item.kind];
+              {activity.map((item) => {
+                const { icon: Icon, className } = activityIcon(item.type);
                 return (
-                  <tr key={`${item.reference}-${index}`}>
+                  <tr key={item.id}>
                     <td className={cn(cellClasses, "text-ink-muted")}>
-                      {item.at}
+                      {formatStamp(item.at)}
                     </td>
                     <td className={cn(cellClasses, "text-ink-muted")}>
-                      {item.location}
+                      {item.location ?? "—"}
                     </td>
                     <td className={cn(cellClasses, "text-ink")}>
                       <span className="flex items-center gap-2.5">
@@ -288,14 +331,14 @@ export function MaintenanceOverview({
                           strokeWidth={1.75}
                           aria-hidden="true"
                         />
-                        {item.activity}
+                        {item.title}
                       </span>
                     </td>
                     <td className={cn(cellClasses, "text-ink-muted")}>
-                      {item.reference}
+                      {item.reference ?? "—"}
                     </td>
                     <td className={cn(cellClasses, "text-ink")}>
-                      {item.updatedBy}
+                      {item.updatedBy ?? "—"}
                     </td>
                   </tr>
                 );

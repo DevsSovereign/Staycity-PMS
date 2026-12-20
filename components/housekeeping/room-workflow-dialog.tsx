@@ -2,55 +2,55 @@
 
 import { useState, type FormEvent } from "react";
 import Link from "next/link";
-import { X } from "lucide-react";
-import type {
-  HousekeepingCondition,
-  RoomInventoryRecord,
-} from "@/lib/data/room-inventory";
+import { LoaderCircle, X } from "lucide-react";
+import { useMutation } from "@tanstack/react-query";
+import { FormAlert } from "@/components/ui/form-alert";
+import { LoadError } from "@/components/ui/load-error";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { humanize } from "@/lib/api/labels";
+import type { SpaceCondition } from "@/lib/api/inventory";
+import {
+  housekeepingApi,
+  type HkRoom,
+  type ReadinessCheck,
+} from "@/lib/api/operations";
 import { cn } from "@/lib/utils/cn";
+import {
+  conditionLabels,
+  useCleaners,
+  useRefreshHousekeeping,
+  useWorkload,
+} from "./hk-shared";
 
 export type RoomWorkflowAction =
-  | "assign-cleaner"
-  | "mark-clean"
-  | "confirm-ready"
-  | "send-back";
+  "assign-cleaner" | "mark-clean" | "confirm-ready" | "send-back";
 
 type Props = {
-  propertyId: string;
   action: RoomWorkflowAction;
-  room: RoomInventoryRecord;
-  rooms: RoomInventoryRecord[];
-  cleaners: { name: string; active: boolean }[];
+  room: HkRoom;
+  checks?: ReadinessCheck[];
   onClose: () => void;
-  onSave: (change: Partial<RoomInventoryRecord>) => void;
 };
 
-const conditionStyles: Record<HousekeepingCondition, string> = {
-  Dirty: "bg-amber-50 text-amber-800",
-  Clean: "bg-brand-50 text-brand-700",
-  Ready: "bg-success-50 text-success",
+const conditionStyles: Record<
+  Exclude<SpaceCondition, "NOT_ASSESSED">,
+  string
+> = {
+  DIRTY: "bg-amber-50 text-amber-800",
+  CLEAN: "bg-brand-50 text-brand-700",
+  READY: "bg-success-50 text-success",
 };
 
-export function RoomWorkflowDialog({
-  propertyId,
-  action,
-  room,
-  rooms,
-  cleaners,
-  onClose,
-  onSave,
-}: Props) {
-  const [selectedCleaner, setSelectedCleaner] = useState(
-    cleaners.find(
-      (cleaner) => cleaner.active && cleaner.name === room.cleaner,
-    )?.name ??
-      cleaners.find((cleaner) => cleaner.active)?.name ??
-      "",
-  );
+export function RoomWorkflowDialog({ action, room, checks, onClose }: Props) {
+  const { propertyId, routeKey } = useWorkspace();
+  const roster = useCleaners();
+  const workload = useWorkload();
+  const refresh = useRefreshHousekeeping();
+  const [selectedCleaner, setSelectedCleaner] = useState(room.assigneeId ?? "");
   const [sendBackReason, setSendBackReason] = useState("");
   const title =
     action === "assign-cleaner"
-      ? room.cleaner
+      ? room.assigneeName
         ? "Reassign cleaner"
         : "Assign cleaner"
       : action === "mark-clean"
@@ -66,54 +66,54 @@ export function RoomWorkflowDialog({
         : action === "confirm-ready"
           ? "Confirm ready"
           : "Send back for cleaning";
-  const activeCleaners = cleaners.filter((cleaner) => cleaner.active);
-  const assignedRoomsLeft =
-    room.cleaner === null
-      ? 0
-      : rooms.filter(
-          (item) =>
-            item.number !== room.number &&
-            item.cleaner === room.cleaner &&
-            item.condition === "Dirty",
-        ).length;
+  const activeCleaners = (roster.data?.cleaners ?? []).filter(
+    (cleaner) => cleaner.assignable,
+  );
+  const openFor = (staffIdentityId: string | null) =>
+    workload.data?.cleaners.find(
+      (entry) => entry.staffIdentityId === staffIdentityId,
+    )?.open ?? 0;
+  const assignedRoomsLeft = room.assigneeId
+    ? Math.max(0, openFor(room.assigneeId) - 1)
+    : 0;
+  const roomTitle = [room.identifier, room.roomType].filter(Boolean);
+
+  const save = useMutation({
+    mutationFn: () => {
+      if (action === "assign-cleaner") {
+        const cleaner = activeCleaners.find(
+          (item) => item.staffIdentityId === selectedCleaner,
+        );
+        return housekeepingApi.assignTask(propertyId, room.taskId ?? "", {
+          assignedToId: selectedCleaner,
+          assignedToName: cleaner?.fullName,
+        });
+      }
+      if (action === "mark-clean")
+        return housekeepingApi.transition(propertyId, room.spaceId, {
+          to: "CLEAN",
+        });
+      if (action === "confirm-ready")
+        return housekeepingApi.transition(propertyId, room.spaceId, {
+          to: "READY",
+          ...(checks?.length ? { checks } : {}),
+        });
+      return housekeepingApi.transition(propertyId, room.spaceId, {
+        to: "DIRTY",
+        reason: sendBackReason.trim(),
+      });
+    },
+    onSuccess: async () => {
+      await refresh();
+      onClose();
+    },
+  });
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (action === "assign-cleaner") {
-      if (!selectedCleaner) return;
-      onSave({ cleaner: selectedCleaner });
-    } else if (action === "mark-clean") {
-      onSave({
-        condition: "Clean",
-        sendBackReason: null,
-        housekeepingChecks: {
-          roomAndSurfaces: true,
-          bathroom: true,
-          linenAndAmenities: true,
-        },
-      });
-    } else if (action === "confirm-ready") {
-      onSave({
-        condition: "Ready",
-        housekeepingChecks: {
-          roomAndSurfaces: true,
-          bathroom: true,
-          linenAndAmenities: true,
-        },
-      });
-    } else {
-      const reason = sendBackReason.trim();
-      if (!reason) return;
-      onSave({
-        condition: "Dirty",
-        sendBackReason: reason,
-        housekeepingChecks: {
-          roomAndSurfaces: false,
-          bathroom: false,
-          linenAndAmenities: false,
-        },
-      });
-    }
+    if (action === "assign-cleaner" && !selectedCleaner) return;
+    if (action === "send-back" && !sendBackReason.trim()) return;
+    save.mutate();
   };
 
   return (
@@ -131,14 +131,11 @@ export function RoomWorkflowDialog({
       >
         <div className="flex items-start justify-between gap-3 border-b border-line pb-3">
           <div>
-            <h2
-              id="room-workflow-title"
-              className="text-lg font-bold text-ink"
-            >
+            <h2 id="room-workflow-title" className="text-lg font-bold text-ink">
               {title}
             </h2>
             <p className="mt-1 text-xs text-ink-muted">
-              Room {room.number} · {room.roomType}
+              Room {roomTitle.join(" · ")}
             </p>
           </div>
           <button
@@ -157,21 +154,26 @@ export function RoomWorkflowDialog({
               <legend className="mb-2 text-xs text-ink-muted">
                 Choose a cleaner based on their current workload.
               </legend>
-              {activeCleaners.length ? (
+              {roster.isPending ? null : roster.isError ||
+                roster.data?.available === false ? (
+                <LoadError
+                  error={roster.error}
+                  onRetry={() => roster.refetch()}
+                  retrying={roster.isFetching}
+                  className="py-6"
+                />
+              ) : activeCleaners.length ? (
                 activeCleaners.map((cleaner) => {
-                  const workload = rooms.filter(
-                    (item) =>
-                      item.number !== room.number &&
-                      item.cleaner === cleaner.name &&
-                      item.condition === "Dirty",
-                  ).length;
+                  const workload =
+                    openFor(cleaner.staffIdentityId) -
+                    (cleaner.staffIdentityId === room.assigneeId ? 1 : 0);
 
                   return (
                     <label
-                      key={cleaner.name}
+                      key={cleaner.staffIdentityId}
                       className={cn(
                         "flex cursor-pointer items-center justify-between gap-3 rounded-lg border px-3 py-2.5 transition-colors",
-                        selectedCleaner === cleaner.name
+                        selectedCleaner === cleaner.staffIdentityId
                           ? "border-brand-500 bg-brand-50"
                           : "border-line hover:border-line-strong",
                       )}
@@ -180,12 +182,14 @@ export function RoomWorkflowDialog({
                         <input
                           type="radio"
                           name="assigned-cleaner"
-                          value={cleaner.name}
-                          checked={selectedCleaner === cleaner.name}
-                          onChange={() => setSelectedCleaner(cleaner.name)}
+                          value={cleaner.staffIdentityId}
+                          checked={selectedCleaner === cleaner.staffIdentityId}
+                          onChange={() =>
+                            setSelectedCleaner(cleaner.staffIdentityId)
+                          }
                           className="accent-[var(--color-brand-500)]"
                         />
-                        {cleaner.name}
+                        {cleaner.fullName}
                       </span>
                       <span className="text-[11px] text-ink-muted">
                         {workload} {workload === 1 ? "room" : "rooms"} to clean
@@ -199,7 +203,7 @@ export function RoomWorkflowDialog({
                     No active cleaners available.
                   </p>
                   <Link
-                    href={`/properties/${propertyId}/housekeeping/cleaners`}
+                    href={`/properties/${routeKey}/housekeeping/cleaners`}
                     className="mt-1 inline-block text-xs font-semibold text-brand-500 hover:text-brand-700"
                   >
                     Manage cleaning team
@@ -210,26 +214,26 @@ export function RoomWorkflowDialog({
           ) : action === "mark-clean" ? (
             <div className="mt-4 space-y-3">
               <p className="text-xs font-medium text-ink">
-                Confirm that cleaning of Room {room.number} is complete.
+                Confirm that cleaning of Room {room.identifier} is complete.
               </p>
               <div className="rounded-lg border border-line bg-canvas p-3">
                 <div className="flex items-center gap-2 text-xs font-semibold">
                   <span
                     className={cn(
                       "rounded-full px-2.5 py-1",
-                      conditionStyles.Dirty,
+                      conditionStyles.DIRTY,
                     )}
                   >
-                    Dirty
+                    {conditionLabels.DIRTY}
                   </span>
                   <span aria-hidden="true">→</span>
                   <span
                     className={cn(
                       "rounded-full px-2.5 py-1",
-                      conditionStyles.Clean,
+                      conditionStyles.CLEAN,
                     )}
                   >
-                    Clean
+                    {conditionLabels.CLEAN}
                   </span>
                 </div>
                 <p className="mt-2 text-[11px] text-ink-muted">
@@ -239,8 +243,8 @@ export function RoomWorkflowDialog({
               <div className="flex justify-between gap-3 text-xs">
                 <span className="text-ink-muted">Assigned cleaner</span>
                 <span className="text-right font-semibold text-ink">
-                  {room.cleaner ?? "Unassigned"}
-                  {room.cleaner ? (
+                  {room.assigneeName ?? "Unassigned"}
+                  {room.assigneeName ? (
                     <span className="block font-normal text-ink-muted">
                       {assignedRoomsLeft}{" "}
                       {assignedRoomsLeft === 1 ? "room" : "rooms"} left to clean
@@ -253,7 +257,7 @@ export function RoomWorkflowDialog({
           ) : action === "confirm-ready" ? (
             <div className="mt-4 space-y-3">
               <p className="text-xs font-medium text-ink">
-                Confirm that Room {room.number} has passed its final
+                Confirm that Room {room.identifier} has passed its final
                 housekeeping check.
               </p>
               <div className="rounded-lg border border-line bg-canvas p-3">
@@ -261,50 +265,52 @@ export function RoomWorkflowDialog({
                   <span
                     className={cn(
                       "rounded-full px-2.5 py-1",
-                      conditionStyles.Clean,
+                      conditionStyles.CLEAN,
                     )}
                   >
-                    Clean
+                    {conditionLabels.CLEAN}
                   </span>
                   <span aria-hidden="true">→</span>
                   <span
                     className={cn(
                       "rounded-full px-2.5 py-1",
-                      conditionStyles.Ready,
+                      conditionStyles.READY,
                     )}
                   >
-                    Ready
+                    {conditionLabels.READY}
                   </span>
                 </div>
                 <p className="mt-2 text-[11px] text-ink-muted">
-                  {room.occupancy}
-                  {room.blocker ? ` · ${room.blocker}` : " · No active blockers"}
+                  {room.occupancy ? humanize(room.occupancy) : "—"}
+                  {room.blocked
+                    ? ` · ${room.blocker ?? "Maintenance block"}`
+                    : " · No active blockers"}
                 </p>
               </div>
             </div>
           ) : (
             <div className="mt-4 space-y-3">
               <p className="text-xs font-medium text-ink">
-                Confirm that Room {room.number} needs further cleaning.
+                Confirm that Room {room.identifier} needs further cleaning.
               </p>
               <div className="rounded-lg border border-line bg-canvas p-3">
                 <div className="flex items-center gap-2 text-xs font-semibold">
                   <span
                     className={cn(
                       "rounded-full px-2.5 py-1",
-                      conditionStyles.Clean,
+                      conditionStyles.CLEAN,
                     )}
                   >
-                    Clean
+                    {conditionLabels.CLEAN}
                   </span>
                   <span aria-hidden="true">→</span>
                   <span
                     className={cn(
                       "rounded-full px-2.5 py-1",
-                      conditionStyles.Dirty,
+                      conditionStyles.DIRTY,
                     )}
                   >
-                    Dirty
+                    {conditionLabels.DIRTY}
                   </span>
                 </div>
                 <p className="mt-2 text-[11px] text-ink-muted">
@@ -314,8 +320,8 @@ export function RoomWorkflowDialog({
               <div className="flex justify-between gap-3 text-xs">
                 <span className="text-ink-muted">Assigned cleaner</span>
                 <span className="text-right font-semibold text-ink">
-                  {room.cleaner ?? "Unassigned"}
-                  {room.cleaner ? (
+                  {room.assigneeName ?? "Unassigned"}
+                  {room.assigneeName ? (
                     <span className="block font-normal text-ink-muted">
                       {assignedRoomsLeft + 1}{" "}
                       {assignedRoomsLeft + 1 === 1 ? "room" : "rooms"} to clean
@@ -338,6 +344,7 @@ export function RoomWorkflowDialog({
             </div>
           )}
 
+          <FormAlert error={save.error} className="mt-4" />
           <div className="mt-5 flex justify-end gap-2 border-t border-line pt-3">
             <button
               type="button"
@@ -349,14 +356,22 @@ export function RoomWorkflowDialog({
             <button
               type="submit"
               disabled={
+                save.isPending ||
                 (action === "assign-cleaner" && !selectedCleaner) ||
                 (action === "assign-cleaner" && !activeCleaners.length) ||
-                (action === "confirm-ready" && room.blocker !== null) ||
+                (action === "confirm-ready" && room.blocked) ||
                 (action === "send-back" && !sendBackReason.trim())
               }
               className="h-9 rounded-lg bg-brand-500 px-4 text-xs font-semibold text-white hover:bg-brand-600 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand-500/25 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {submitLabel}
+              {save.isPending ? (
+                <LoaderCircle
+                  className="size-4 animate-spin"
+                  aria-label="Loading"
+                />
+              ) : (
+                submitLabel
+              )}
             </button>
           </div>
         </form>

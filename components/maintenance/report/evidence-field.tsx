@@ -2,8 +2,8 @@
 
 import { useId, useRef, useState } from "react";
 import { Image as ImageIcon, Paperclip, Upload, X } from "lucide-react";
+import { formatSize, readFileAsDataUrl } from "@/lib/maintenance/model";
 import { cn } from "@/lib/utils/cn";
-import { formatSize } from "../details/details-parts";
 import { focusRing } from "../maintenance-parts";
 
 export type EvidenceFile = {
@@ -13,6 +13,19 @@ export type EvidenceFile = {
   type: string;
   url?: string;
 };
+
+export function toEvidencePayload(
+  files: EvidenceFile[],
+  stage: "REPORT" | "PROGRESS" | "RESOLUTION",
+) {
+  return files.map(({ name, size, type, url }) => ({
+    name,
+    size,
+    type,
+    url,
+    stage,
+  }));
+}
 
 type EvidenceFieldProps = {
   files: EvidenceFile[];
@@ -29,20 +42,18 @@ export function EvidenceField({
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
 
-  const addFiles = (list: FileList | null) => {
+  const addFiles = async (list: FileList | null) => {
     if (!list?.length) return;
-    onChange([
-      ...files,
-      ...Array.from(list).map((file) => ({
+    const added = await Promise.all(
+      Array.from(list).map(async (file) => ({
         id: `${file.name}-${file.size}-${file.lastModified}-${Math.random()}`,
         name: file.name,
         size: file.size,
         type: file.type,
-        url: file.type.startsWith("image/")
-          ? URL.createObjectURL(file)
-          : undefined,
+        url: await readFileAsDataUrl(file),
       })),
-    ]);
+    );
+    onChange([...files, ...added]);
   };
 
   return (

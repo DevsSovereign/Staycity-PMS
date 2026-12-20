@@ -1,49 +1,39 @@
 "use client";
 
-import { useState, useTransition } from "react";
-import {
-  ChevronLeft,
-  LoaderCircle,
-  Mail,
-  MapPin,
-  Pencil,
-  Phone,
-} from "lucide-react";
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ChevronLeft, LoaderCircle, Mail, Pencil, Phone } from "lucide-react";
 import Link from "next/link";
 import { Avatar } from "@/components/ui/avatar";
+import { FormAlert } from "@/components/ui/form-alert";
+import { LoadError } from "@/components/ui/load-error";
+import { PageSpinner } from "@/components/ui/page-spinner";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { humanize } from "@/lib/api/labels";
+import { availabilityKeys } from "@/lib/api/rates";
 import {
-  buildTimeline,
-  formatGuests,
-  formatPhone,
-  getRoomOptions,
-  priceStay,
-  type ActionStamps,
-  type GuestInfo,
-  type LogEntry,
-  type ReservationDetails,
-  type Stamp,
-  type StayInfo,
-} from "@/lib/data/reservation-details";
-import {
-  getOptionLabel,
-  reservationTabs,
-  type Reservation,
-  type ReservationStatus,
-} from "@/lib/data/reservations";
-import { nairaFormat, type RoomTypeAvailability } from "@/lib/data/room-types";
+  readReservation,
+  reservationKeys,
+  reservationsApi,
+} from "@/lib/api/reservations";
 import { useToday } from "@/lib/hooks/use-today";
 import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
 import {
-  daysBetween,
-  formatDate,
   formatDateRange,
   formatLongDate,
   parseDateKey,
-  toDateKey,
 } from "@/lib/utils/dates";
-import { wait } from "@/lib/utils/wait";
+import {
+  formatStamp,
+  nightsBetween,
+  offerSummary,
+  plural,
+  sourceLabel,
+} from "../format";
+import { stayAction } from "../row-actions";
 import { StatusBadge } from "../status-badge";
+import { useOffers } from "../use-offers";
 import { CancelReservationModal } from "./cancel-reservation-modal";
 import {
   Card,
@@ -57,266 +47,212 @@ import { EditGuestModal } from "./edit-guest-modal";
 import { ModifyReservationModal } from "./modify-reservation-modal";
 import { NoShowModal } from "./no-show-modal";
 import { PaymentSummary } from "./payment-summary";
-import {
-  ActionsMenu,
-  RoomMenu,
-  type ReservationAction,
-} from "./reservation-menus";
+import { ActionsMenu, type ReservationAction } from "./reservation-menus";
 import { ReservationTimeline } from "./reservation-timeline";
+import { LateArrivalModal, ReinstateModal } from "./status-modals";
 
-type ModalId = "guest" | "modify" | "cancel" | "no-show";
+type ModalId =
+  "guest" | "modify" | "cancel" | "no-show" | "late-arrival" | "reinstate";
 
-type PaymentKey = Reservation["payment"];
-
-const paymentBadges: Record<PaymentKey, { label: string; className: string }> =
-  {
-    "fully-paid": { label: "Paid", className: "bg-success-50 text-success" },
-    "deposit-paid": {
-      label: "Deposit paid",
-      className: "bg-[#fef6e7] text-[#b45309]",
-    },
-    "pay-on-arrival": {
-      label: "Unpaid",
-      className: "bg-[#f2f4f7] text-ink-muted",
-    },
-    "refund-pending": {
-      label: "Refund pending",
-      className: "bg-[#fef6e7] text-[#b45309]",
-    },
-    "no-refund-due": {
-      label: "No refund due",
-      className: "bg-[#f2f4f7] text-ink-muted",
-    },
-  };
-
-const plural = (count: number, one: string, many: string) =>
-  `${count} ${count === 1 ? one : many}`;
-
-function nowStamp(): Stamp {
-  const now = new Date();
-  return {
-    date: toDateKey(now),
-    time: new Intl.DateTimeFormat("en-US", {
-      hour: "numeric",
-      minute: "2-digit",
-    }).format(now),
-  };
-}
-
-type ReservationDetailsViewProps = {
-  propertyId: string;
-  details: ReservationDetails;
-  roomTypes: RoomTypeAvailability[];
-  otherReservations: Reservation[];
+const paymentTones: Record<string, string> = {
+  FULL_PAYMENT: "bg-success-50 text-success",
+  DEPOSIT: "bg-[#fef6e7] text-[#b45309]",
+  PAY_ON_ARRIVAL: "bg-[#f2f4f7] text-ink-muted",
 };
 
+const timelineQuery = { page: 1, pageSize: 50 };
+
 export function ReservationDetailsView({
-  propertyId,
-  details,
-  roomTypes,
-  otherReservations,
-}: ReservationDetailsViewProps) {
+  reservationId,
+}: {
+  reservationId: string;
+}) {
+  const { propertyId, routeKey, can } = useWorkspace();
+  const queryClient = useQueryClient();
   const today = useToday();
-  const [guest, setGuest] = useState<GuestInfo>({
-    name: details.guest,
-    email: details.email,
-    countryCode: details.countryCode,
-    phone: details.phone,
-  });
-  const [stay, setStay] = useState<StayInfo>({
-    checkIn: details.checkIn,
-    checkOut: details.checkOut,
-    roomType: details.roomType,
-    rooms: details.rooms,
-    adults: details.adults,
-    children: details.children,
-  });
-  const [status, setStatus] = useState<ReservationStatus>(details.status);
-  const [stamps, setStamps] = useState<ActionStamps>({});
-  const [log, setLog] = useState<LogEntry[]>([]);
-  const [room, setRoom] = useState<string | null>(null);
-  const [sentAt, setSentAt] = useState<string | null>(null);
-  const [sending, startSending] = useTransition();
   const [modal, setModal] = useState<ModalId | null>(null);
+  const [sent, setSent] = useState<{ to: string; at: string } | null>(null);
+  const offers = useOffers();
 
+  const detail = useQuery({
+    queryKey: reservationKeys.detail(propertyId, reservationId),
+    queryFn: () => reservationsApi.get(propertyId, reservationId),
+    select: readReservation,
+  });
+  const ledger = useQuery({
+    queryKey: reservationKeys.ledger(propertyId, reservationId),
+    queryFn: () => reservationsApi.ledger(propertyId, reservationId),
+  });
+  const timeline = useQuery({
+    queryKey: reservationKeys.timeline(
+      propertyId,
+      reservationId,
+      timelineQuery,
+    ),
+    queryFn: () =>
+      reservationsApi.timeline(propertyId, reservationId, timelineQuery),
+  });
+
+  const refresh = () => {
+    queryClient.invalidateQueries({
+      queryKey: reservationKeys.all(propertyId),
+    });
+    queryClient.invalidateQueries({
+      queryKey: availabilityKeys.all(propertyId),
+    });
+  };
+
+  const resend = useMutation({
+    mutationFn: () =>
+      reservationsApi.resendConfirmation(propertyId, reservationId),
+    onSuccess: (data) => {
+      const stamp = formatStamp(data.requestedAt);
+      setSent({ to: data.sentTo, at: `${stamp.date}, ${stamp.time}` });
+      refresh();
+      toast({
+        title: "Confirmation email sent",
+        description: `Sent to ${data.sentTo}.`,
+      });
+    },
+  });
+
+  if (detail.isPending) return <PageSpinner />;
+  if (detail.isError) {
+    return (
+      <LoadError
+        error={detail.error}
+        onRetry={() => detail.refetch()}
+        retrying={detail.isFetching}
+      />
+    );
+  }
+
+  const reservation = {
+    ...detail.data,
+    id: detail.data.id || reservationId,
+  };
+  const offerList = offers.data ?? [];
   const closeModal = () => setModal(null);
-  const addLog = (title: string, suffix = " by Front Desk") =>
-    setLog((current) => [...current, { title, stamp: nowStamp(), suffix }]);
+  const finish = (title: string, description?: string) => {
+    closeModal();
+    refresh();
+    toast({ title, description });
+  };
 
-  const money = (amount: number) => nairaFormat.format(amount);
-  const shortDate = (key: string) => formatDate(parseDateKey(key));
-  const roomType = roomTypes.find((item) => item.id === stay.roomType);
-  const roomTypeName = getOptionLabel("roomType", stay.roomType);
-  const nights = daysBetween(
-    parseDateKey(stay.checkIn),
-    parseDateKey(stay.checkOut),
+  const writable = can("reservations.write");
+  const status = reservation.status;
+  const stays = reservation.stays;
+  const hasArrived = stays.some(
+    (stay) => stay.status === "CHECKED_IN" || stay.status === "CHECKED_OUT",
   );
-  const { roomCharges, taxes, total } = priceStay(
-    roomType?.nightlyRate ?? 0,
-    nights,
-    stay.rooms,
-  );
-  const received = details.payments.reduce((sum, item) => sum + item.amount, 0);
-  const isClosed = status === "cancelled" || status === "no-show";
-  const canEdit = status === "confirmed" || status === "checked-in";
-  const due =
-    isClosed || status === "checked-out" ? 0 : Math.max(total - received, 0);
-  const paymentKey: PaymentKey =
-    details.payment === "fully-paid" || details.payment === "deposit-paid"
-      ? received >= total
-        ? "fully-paid"
-        : "deposit-paid"
-      : details.payment;
-  const receivedLabel =
-    paymentKey === "deposit-paid"
-      ? "Deposit already received"
-      : "Amount already received";
-  const source = getOptionLabel("bookingSource", details.bookingSource);
-  const stayRange = formatDateRange(
-    parseDateKey(stay.checkIn),
-    parseDateKey(stay.checkOut),
-  );
-  const summaryTitle = `${details.reference} · ${guest.name}`;
-  const summaryMeta = `${stayRange} · ${stay.rooms} × ${roomTypeName}`;
-  const arrived = today !== null && stay.checkIn <= today;
+  const hasPending = stays.some((stay) => stay.status === "PENDING");
+  const isOpen = ["ENQUIRY", "DRAFT", "CONFIRMED"].includes(status);
+  const isClosed = status === "CANCELLED" || reservation.noShow;
+  const canEdit =
+    writable &&
+    isOpen &&
+    !reservation.noShow &&
+    stays.some(
+      (stay) =>
+        stay.stayId &&
+        (stay.status === null ||
+          stay.status === "PENDING" ||
+          stay.status === "CHECKED_IN"),
+    );
+  const arrived =
+    today !== null &&
+    reservation.checkInDate !== null &&
+    reservation.checkInDate <= today;
 
-  const timeline = buildTimeline(
-    { ...details, ...stay },
-    status,
-    stamps,
-    log,
-    shortDate,
-    money,
+  const nights = nightsBetween(
+    reservation.checkInDate,
+    reservation.checkOutDate,
   );
+  const roomTypeName = offerSummary(stays, offerList) || "—";
+  const source = sourceLabel(reservation.source);
+  const stayRange =
+    reservation.checkInDate && reservation.checkOutDate
+      ? formatDateRange(
+          parseDateKey(reservation.checkInDate),
+          parseDateKey(reservation.checkOutDate),
+        )
+      : "";
+  const summaryTitle = `${reservation.reference} · ${reservation.leadGuestName}`;
+  const summaryMeta = `${stayRange} · ${stays.length} × ${roomTypeName}`;
+  const adults = stays.reduce((sum, stay) => sum + stay.adults, 0);
+  const children = stays.reduce((sum, stay) => sum + stay.children, 0);
+  const assignedRooms = stays
+    .map((stay) => stay.room?.identifier)
+    .filter(Boolean)
+    .join(", ");
+  const paymentBadge = reservation.paymentTerm
+    ? {
+        label: humanize(reservation.paymentTerm),
+        className:
+          paymentTones[reservation.paymentTerm] ??
+          "bg-[#f2f4f7] text-ink-muted",
+      }
+    : null;
+  const stay = can("frontdesk.write") ? stayAction(reservation) : null;
+  const headerStatus = reservation.noShow
+    ? "NO_SHOW"
+    : stays.some((item) => item.status === "CHECKED_IN")
+      ? "CHECKED_IN"
+      : status;
 
   const actions: ReservationAction[] = [
-    ...(status === "confirmed"
+    ...(stay
       ? [
-          { id: "check-in", label: "Check in" },
-          ...(arrived ? [{ id: "no-show", label: "Mark as no-show" }] : []),
-          { id: "cancel", label: "Cancel reservation", danger: true },
+          {
+            id: "stay",
+            label: stay.label,
+            href: `/properties/${routeKey}/front-desk/stays/${encodeURIComponent(stay.stayId)}`,
+          },
         ]
       : []),
-    ...(status === "checked-in"
-      ? [{ id: "check-out", label: "Check out" }]
+    ...(writable && status === "CONFIRMED" && !reservation.noShow && hasPending
+      ? [
+          { id: "late-arrival", label: "Record late arrival" },
+          ...(arrived ? [{ id: "no-show", label: "Mark as no-show" }] : []),
+        ]
+      : []),
+    ...(writable && reservation.noShow
+      ? [{ id: "reinstate", label: "Reinstate reservation" }]
+      : []),
+    ...(writable && isOpen && !reservation.noShow && !hasArrived
+      ? [{ id: "cancel", label: "Cancel reservation", danger: true }]
       : []),
     {
       id: "print",
-      label: status === "checked-out" ? "Print invoice" : "Print reservation",
+      label: status === "COMPLETED" ? "Print invoice" : "Print reservation",
     },
   ];
 
-  const changeStatus = (
-    next: Exclude<ReservationStatus, "confirmed">,
-    note?: string,
-  ) => {
-    setStamps((current) => ({ ...current, [next]: { ...nowStamp(), note } }));
-    setStatus(next);
-  };
-
   const handleAction = (id: string) => {
-    if (id === "check-in") {
-      changeStatus("checked-in");
-      toast({
-        title: "Guest checked in",
-        description: `${guest.name} is now in house${room ? ` in ${room}` : ""}.`,
-      });
-    } else if (id === "check-out") {
-      changeStatus("checked-out");
-      toast({
-        title: "Guest checked out",
-        description: `${guest.name} has checked out. ${room ?? "The room"} is ready for housekeeping.`,
-      });
-    } else if (id === "cancel" || id === "no-show") {
-      setModal(id);
-    } else {
-      window.print();
-    }
+    if (id === "print") window.print();
+    else setModal(id as ModalId);
   };
 
-  const assignRoom = (next: string) => {
-    setRoom(next);
-    addLog(`${next} assigned`);
-    toast({
-      title: `${next} assigned`,
-      description: `${details.reference} · ${guest.name}`,
-    });
-  };
-
-  const sendConfirmation = () => {
-    if (!guest.email) {
-      toast({
-        tone: "danger",
-        title: "No email address on file",
-        description: "Add the guest's email address to send a confirmation.",
-      });
-      setModal("guest");
-      return;
-    }
-    startSending(async () => {
-      await wait(800);
-      const stamp = nowStamp();
-      setSentAt(`${shortDate(stamp.date)}, ${stamp.time}`);
-      addLog("Confirmation email sent", ` to ${guest.email}`);
-      toast({
-        title: "Confirmation email sent",
-        description: `Sent to ${guest.email}.`,
-      });
-    });
-  };
-
-  const saveGuest = (next: GuestInfo) => {
-    setGuest(next);
-    closeModal();
-    addLog("Guest details updated");
-    toast({
-      title: "Guest details updated",
-      description: `Changes to ${next.name} were saved.`,
-    });
-  };
-
-  const saveStay = (next: StayInfo, reason: string) => {
-    if (next.roomType !== stay.roomType) setRoom(null);
-    setStay(next);
-    closeModal();
-    addLog("Reservation modified", reason ? ` · ${reason}` : " by Front Desk");
-    const nextNights = daysBetween(
-      parseDateKey(next.checkIn),
-      parseDateKey(next.checkOut),
-    );
-    toast({
-      title: "Reservation updated",
-      description: `${details.reference} now runs ${formatDateRange(
-        parseDateKey(next.checkIn),
-        parseDateKey(next.checkOut),
-      )} · ${plural(nextNights, "night", "nights")}.`,
-    });
-  };
-
-  const confirmCancel = (reason: string, note: string) => {
-    changeStatus("cancelled", note ? `${reason} · ${note}` : reason);
-    setRoom(null);
-    closeModal();
-    toast({
-      title: "Reservation cancelled",
-      description: `Inventory for ${stayRange} has been released.`,
-    });
-  };
-
-  const confirmNoShow = (note: string) => {
-    changeStatus("no-show", note || undefined);
-    setRoom(null);
-    closeModal();
-    toast({
-      title: "Marked as no-show",
-      description: `${summaryTitle} was marked as a no-show.`,
-    });
-  };
+  const timelineEvents = (timeline.data?.items ?? []).map((item) => {
+    const stamp = formatStamp(item.occurredAt);
+    return {
+      id: item.id,
+      type: item.type,
+      title: item.title,
+      detail: [
+        item.description,
+        item.actorName,
+        stamp.time ? `${stamp.date}, ${stamp.time}` : stamp.date,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    };
+  });
 
   return (
     <>
       <Link
-        href={`/properties/${propertyId}/reservations`}
+        href={`/properties/${routeKey}/reservations`}
         className={cn(textButton, "self-start")}
       >
         <ChevronLeft className="size-4" />
@@ -329,10 +265,12 @@ export function ReservationDetailsView({
             <h1 className="text-heading font-bold text-ink">
               Reservation Details
             </h1>
-            <StatusBadge status={status} />
-            <Pill className={paymentBadges[paymentKey].className}>
-              {getOptionLabel("payment", paymentKey)}
-            </Pill>
+            <StatusBadge status={headerStatus} />
+            {paymentBadge ? (
+              <Pill className={paymentBadge.className}>
+                {paymentBadge.label}
+              </Pill>
+            ) : null}
           </div>
           <p className="mt-1 text-sm text-ink-muted">
             View booking information, manage the reservation and take necessary
@@ -359,7 +297,7 @@ export function ReservationDetailsView({
           <Card
             title="Guest Information"
             action={
-              isClosed ? null : (
+              writable && !isClosed && status !== "COMPLETED" ? (
                 <button
                   type="button"
                   onClick={() => setModal("guest")}
@@ -368,40 +306,30 @@ export function ReservationDetailsView({
                   <Pencil className="size-3.5" strokeWidth={1.75} />
                   Edit
                 </button>
-              )
+              ) : null
             }
           >
             <div className="mt-4 flex items-start gap-4">
               <Avatar
-                name={guest.name}
+                name={reservation.leadGuestName}
                 className="size-16 text-lg sm:size-20 sm:text-xl"
               />
               <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <p className="text-[15px] font-semibold text-ink">
-                    {guest.name}
-                  </p>
-                  {details.vip ? (
-                    <span className="inline-flex h-5 items-center rounded-full bg-[#fef6e7] px-2 text-[11px] font-semibold text-[#b45309]">
-                      VIP Guest
-                    </span>
-                  ) : null}
-                </div>
+                <p className="text-[15px] font-semibold text-ink">
+                  {reservation.leadGuestName}
+                </p>
                 <ul className="mt-2 flex flex-col gap-1.5 text-[13px] text-ink-muted">
                   {[
                     {
                       icon: Mail,
                       label: "Email",
-                      value: guest.email || "No email added",
+                      value: reservation.leadGuestEmail || "No email added",
                     },
                     {
                       icon: Phone,
                       label: "Phone",
-                      value:
-                        formatPhone(guest.countryCode, guest.phone) ||
-                        "No phone added",
+                      value: reservation.leadGuestPhone || "No phone added",
                     },
-                    { icon: MapPin, label: "Country", value: details.country },
                   ].map(({ icon: Icon, label, value }) => (
                     <li key={label} className="flex min-w-0 items-center gap-2">
                       <Icon
@@ -418,19 +346,7 @@ export function ReservationDetailsView({
             {isClosed ? null : (
               <InfoStrip
                 label="Room assignment"
-                value={room ?? "Unassigned"}
-                action={
-                  status === "checked-out" ? null : (
-                    <RoomMenu
-                      rooms={getRoomOptions(
-                        stay.roomType,
-                        roomType?.totalRooms ?? 0,
-                      )}
-                      value={room}
-                      onChange={assignRoom}
-                    />
-                  )
-                }
+                value={assignedRooms || "Assigned at check-in"}
               />
             )}
           </Card>
@@ -440,11 +356,15 @@ export function ReservationDetailsView({
               fields={[
                 {
                   label: "Check-in",
-                  value: formatLongDate(parseDateKey(stay.checkIn)),
+                  value: reservation.checkInDate
+                    ? formatLongDate(parseDateKey(reservation.checkInDate))
+                    : "—",
                 },
                 {
                   label: "Check-out",
-                  value: formatLongDate(parseDateKey(stay.checkOut)),
+                  value: reservation.checkOutDate
+                    ? formatLongDate(parseDateKey(reservation.checkOutDate))
+                    : "—",
                 },
                 {
                   label: "Length of stay",
@@ -453,123 +373,218 @@ export function ReservationDetailsView({
                 { label: "Room type", value: roomTypeName },
                 {
                   label: "Room quantity",
-                  value: plural(stay.rooms, "Room", "Rooms"),
+                  value: plural(stays.length, "Room", "Rooms"),
                 },
                 {
                   label: "Guests",
-                  value: formatGuests(stay.adults, stay.children).replace(
-                    /\b\w/g,
-                    (c) => c.toUpperCase(),
-                  ),
+                  value: [
+                    plural(adults, "Adult", "Adults"),
+                    children ? plural(children, "Child", "Children") : null,
+                  ]
+                    .filter(Boolean)
+                    .join(", "),
                 },
               ]}
             />
+            {reservation.lateArrivalUntil ? (
+              <InfoStrip
+                label="Late arrival"
+                value={(() => {
+                  const stamp = formatStamp(reservation.lateArrivalUntil);
+                  return `Expected by ${stamp.date}, ${stamp.time}`;
+                })()}
+              />
+            ) : null}
           </Card>
 
           <Card title="Booking information">
             <FieldGrid
               fields={[
-                { label: "Reservation ID", value: details.reference },
+                { label: "Reservation ID", value: reservation.reference },
                 { label: "Booking source", value: source },
-                { label: "Date booked", value: shortDate(details.bookedOn) },
-                { label: "Entry Method", value: details.entryMethod },
                 {
-                  label: "Booking status",
-                  value:
-                    reservationTabs.find((tab) => tab.id === status)?.label ??
-                    status,
+                  label: "Date booked",
+                  value: reservation.createdAt
+                    ? formatStamp(reservation.createdAt).date
+                    : "—",
                 },
-                { label: "Special requests", value: details.specialRequests },
+                {
+                  label: "Entry Method",
+                  value: reservation.entryMethod
+                    ? humanize(reservation.entryMethod)
+                    : "—",
+                },
+                { label: "Booking status", value: humanize(status) || "—" },
+                { label: "Special requests", value: reservation.notes || "—" },
               ]}
             />
             <InfoStrip
               label="Guest confirmation email"
-              value={sentAt ? `Sent to ${guest.email} · ${sentAt}` : "Not sent"}
+              value={
+                sent
+                  ? `Sent to ${sent.to} · ${sent.at}`
+                  : (reservation.leadGuestEmail ?? "No email added")
+              }
               action={
-                isClosed ? null : (
+                writable && !isClosed ? (
                   <button
                     type="button"
-                    onClick={sendConfirmation}
-                    disabled={sending}
-                    aria-busy={sending || undefined}
+                    onClick={() => resend.mutate()}
+                    disabled={resend.isPending}
+                    aria-busy={resend.isPending || undefined}
                     className={cn(outlineButton, "min-w-[150px]")}
                   >
-                    {sending ? (
+                    {resend.isPending ? (
                       <LoaderCircle
                         className="size-4 animate-spin"
                         aria-label="Loading"
                       />
-                    ) : sentAt ? (
-                      "Resend confirmation"
                     ) : (
-                      "Send confirmation"
+                      "Resend confirmation"
                     )}
                   </button>
-                )
+                ) : null
               }
             />
+            <FormAlert error={resend.error} className="mt-3" />
           </Card>
         </div>
 
         <div className="flex min-w-0 flex-col gap-4">
-          <PaymentSummary
-            nights={nights}
-            roomCharges={roomCharges}
-            taxes={taxes}
-            total={total}
-            received={received}
-            due={due}
-            badge={paymentBadges[paymentKey]}
-            payments={details.payments}
-          />
-          <ReservationTimeline events={timeline} />
+          {ledger.isPending ? (
+            <Card title="Payment summary">
+              <PageSpinner />
+            </Card>
+          ) : ledger.isError ? (
+            <Card title="Payment summary">
+              <LoadError
+                error={ledger.error}
+                onRetry={() => ledger.refetch()}
+                retrying={ledger.isFetching}
+                className="py-10"
+              />
+            </Card>
+          ) : (
+            <PaymentSummary ledger={ledger.data} badge={paymentBadge} />
+          )}
+          {timeline.isPending ? (
+            <Card title="Reservation Timeline">
+              <PageSpinner />
+            </Card>
+          ) : timeline.isError ? (
+            <Card title="Reservation Timeline">
+              <LoadError
+                error={timeline.error}
+                onRetry={() => timeline.refetch()}
+                retrying={timeline.isFetching}
+                className="py-10"
+              />
+            </Card>
+          ) : (
+            <ReservationTimeline events={timelineEvents} />
+          )}
         </div>
       </div>
 
       {modal === "guest" ? (
         <EditGuestModal
           onClose={closeModal}
-          reference={details.reference}
+          reservationId={reservation.id}
+          reference={reservation.reference}
           source={source}
-          guest={guest}
-          onSave={saveGuest}
+          guest={{
+            name: reservation.leadGuestName,
+            email: reservation.leadGuestEmail ?? "",
+            phone: reservation.leadGuestPhone ?? "",
+          }}
+          onSaved={(next) =>
+            finish(
+              "Guest details updated",
+              `Changes to ${next.name} were saved.`,
+            )
+          }
         />
       ) : null}
       {modal === "modify" ? (
         <ModifyReservationModal
           onClose={closeModal}
-          reference={details.reference}
-          guest={guest.name}
+          reservation={reservation}
+          offers={offerList}
           source={source}
-          stay={stay}
-          checkInLocked={status === "checked-in"}
-          room={room}
-          roomTypes={roomTypes}
-          otherReservations={otherReservations}
-          received={received}
-          receivedLabel={receivedLabel}
-          onSave={saveStay}
+          onSaved={(outcome) =>
+            outcome === "proposed"
+              ? finish(
+                  "Change offered to the guest",
+                  `${reservation.reference} changes once the guest accepts.`,
+                )
+              : finish(
+                  "Reservation updated",
+                  `${reservation.reference} was updated.`,
+                )
+          }
         />
       ) : null}
       {modal === "cancel" ? (
         <CancelReservationModal
           onClose={closeModal}
+          reservationId={reservation.id}
           title={summaryTitle}
           meta={summaryMeta}
           source={source}
-          received={received}
-          receivedLabel={receivedLabel}
-          onConfirm={confirmCancel}
+          received={ledger.data ? Number(ledger.data.paidAmount) : null}
+          currency={ledger.data?.currency ?? reservation.currency}
+          onCancelled={() =>
+            finish(
+              "Reservation cancelled",
+              stayRange
+                ? `Inventory for ${stayRange} has been released.`
+                : undefined,
+            )
+          }
         />
       ) : null}
       {modal === "no-show" ? (
         <NoShowModal
           onClose={closeModal}
+          reservationId={reservation.id}
           title={summaryTitle}
           meta={summaryMeta}
           source={source}
-          checkIn={stay.checkIn}
-          onConfirm={confirmNoShow}
+          checkIn={reservation.checkInDate}
+          lateArrivalUntil={reservation.lateArrivalUntil}
+          onRecorded={() =>
+            finish(
+              "Marked as no-show",
+              `${summaryTitle} was marked as a no-show.`,
+            )
+          }
+        />
+      ) : null}
+      {modal === "late-arrival" ? (
+        <LateArrivalModal
+          onClose={closeModal}
+          reservationId={reservation.id}
+          title={summaryTitle}
+          meta={summaryMeta}
+          source={source}
+          onDone={() =>
+            finish("Late arrival recorded", `${summaryTitle} is being held.`)
+          }
+        />
+      ) : null}
+      {modal === "reinstate" ? (
+        <ReinstateModal
+          onClose={closeModal}
+          reservationId={reservation.id}
+          title={summaryTitle}
+          meta={summaryMeta}
+          source={source}
+          onDone={() =>
+            finish(
+              "Reservation reinstated",
+              `${summaryTitle} is confirmed again.`,
+            )
+          }
         />
       ) : null}
     </>

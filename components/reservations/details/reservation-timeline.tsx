@@ -16,29 +16,35 @@ import {
   XCircle,
   type LucideIcon,
 } from "lucide-react";
-import type { TimelineEvent } from "@/lib/data/reservation-details";
 import { cn } from "@/lib/utils/cn";
 import { Card, textButton } from "./detail-card";
 
+export type TimelineEvent = {
+  id: string;
+  type: string;
+  title: string;
+  detail: string;
+};
+
 const icons: [RegExp, LucideIcon][] = [
-  [/created/, FilePlus],
-  [/received/, Banknote],
-  [/^Checked in/, LogIn],
-  [/^Checked out/, LogOut],
-  [/cancel/i, XCircle],
-  [/no-show/i, UserX],
-  [/modified/, FilePen],
-  [/Guest details/, UserPen],
-  [/assigned/, BedDouble],
-  [/email/, Mail],
+  [/CREATED|BOOKED/, FilePlus],
+  [/PAYMENT|LEDGER|DEFERRAL|REFUND|CHARGE/, Banknote],
+  [/CHECK_?IN|CHECKED_IN/, LogIn],
+  [/CHECK_?OUT|CHECKED_OUT/, LogOut],
+  [/CANCEL/, XCircle],
+  [/NO_?SHOW/, UserX],
+  [/AMEND|MODIF|PROPOSAL|EXTEN/, FilePen],
+  [/CONTACT|GUEST/, UserPen],
+  [/ROOM|ASSIGN/, BedDouble],
+  [/EMAIL|CONFIRMATION/, Mail],
 ];
 
-const iconFor = (title: string) =>
-  icons.find(([pattern]) => pattern.test(title))?.[1] ?? Clock;
+const iconFor = (type: string) =>
+  icons.find(([pattern]) => pattern.test(type.toUpperCase()))?.[1] ?? Clock;
 
 export function ReservationTimeline({ events }: { events: TimelineEvent[] }) {
   const [showAll, setShowAll] = useState(false);
-  const visible = showAll || events.length <= 3 ? events : events.slice(-3);
+  const visible = showAll || events.length <= 3 ? events : events.slice(0, 3);
 
   return (
     <Card
@@ -62,41 +68,32 @@ export function ReservationTimeline({ events }: { events: TimelineEvent[] }) {
         ) : null
       }
     >
-      <ol className="relative mt-4 flex flex-col gap-5 before:absolute before:top-5 before:bottom-5 before:left-[19px] before:w-px before:bg-line">
-        {visible.map((event, index) => {
-          const Icon = event.upcoming ? Clock : iconFor(event.title);
-          return (
-            <li
-              key={`${event.title}-${index}`}
-              className="relative flex items-center gap-3"
-            >
-              <span
-                className={cn(
-                  "relative flex size-10 shrink-0 items-center justify-center rounded-full",
-                  event.upcoming
-                    ? "border border-dashed border-line-strong bg-surface text-ink-muted"
-                    : "bg-brand-50 text-brand-600",
-                )}
-              >
-                <Icon className="size-4" strokeWidth={1.75} />
-              </span>
-              <div className="min-w-0">
-                <p
-                  className={cn(
-                    "text-[13px] font-semibold",
-                    event.upcoming ? "text-ink-muted" : "text-ink",
-                  )}
-                >
-                  {event.title}
-                </p>
-                <p className="mt-0.5 text-xs break-words text-ink-muted">
-                  {event.detail}
-                </p>
-              </div>
-            </li>
-          );
-        })}
-      </ol>
+      {events.length ? (
+        <ol className="relative mt-4 flex flex-col gap-5 before:absolute before:top-5 before:bottom-5 before:left-[19px] before:w-px before:bg-line">
+          {visible.map((event) => {
+            const Icon = iconFor(event.type);
+            return (
+              <li key={event.id} className="relative flex items-center gap-3">
+                <span className="relative flex size-10 shrink-0 items-center justify-center rounded-full bg-brand-50 text-brand-600">
+                  <Icon className="size-4" strokeWidth={1.75} />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[13px] font-semibold text-ink">
+                    {event.title}
+                  </p>
+                  <p className="mt-0.5 text-xs break-words text-ink-muted">
+                    {event.detail}
+                  </p>
+                </div>
+              </li>
+            );
+          })}
+        </ol>
+      ) : (
+        <p className="mt-4 rounded-lg bg-canvas px-3 py-2.5 text-xs text-ink-muted">
+          Nothing recorded yet.
+        </p>
+      )}
     </Card>
   );
 }

@@ -1,13 +1,6 @@
 import type { ReactNode } from "react";
-import {
-  ArrowRight,
-  BedDouble,
-  Calendar,
-  Info,
-  User,
-  type LucideIcon,
-} from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { BedDouble, Calendar, Info, User, type LucideIcon } from "lucide-react";
+import { SubmitButton } from "@/components/ui/submit-button";
 import { cn } from "@/lib/utils/cn";
 
 type SummaryRowProps = {
@@ -51,6 +44,8 @@ type StaySummaryProps = {
   roomType: string | null;
   step: number;
   ready: boolean;
+  pending?: boolean;
+  alert?: ReactNode;
   onContinue: () => void;
   onEdit: () => void;
 };
@@ -66,6 +61,8 @@ export function StaySummary({
   roomType,
   step,
   ready,
+  pending = false,
+  alert,
   onContinue,
   onEdit,
 }: StaySummaryProps) {
@@ -111,18 +108,20 @@ export function StaySummary({
             Availability is checked again when you confirm the reservation.
           </p>
         ) : null}
-        <Button
+        {alert}
+        <SubmitButton
+          type="button"
           size="sm"
+          pending={pending}
           disabled={!ready}
           onClick={onContinue}
           className="w-full text-sm font-semibold disabled:bg-line disabled:text-ink-subtle"
         >
           {continueLabels[step]}
-          <ArrowRight className="size-4" aria-hidden="true" />
-        </Button>
+        </SubmitButton>
         {showNotes ? (
           <p className="mt-3 text-xs text-ink-muted">
-            Room number can be assigned later.
+            Rooms are assigned at check-in.
           </p>
         ) : null}
       </div>

@@ -2,13 +2,18 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import type { ApprovedRoomType } from "@/lib/data/room-registration";
-import { useRegisteredRooms } from "@/lib/rooms/registration-store";
-import { useRoomTypeDetails } from "@/lib/rooms/room-type-store";
+import { useRouter } from "next/navigation";
+import { useMutation } from "@tanstack/react-query";
+import { LoaderCircle } from "lucide-react";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { inventoryApi, type Offer } from "@/lib/api/inventory";
+import { fieldError } from "@/lib/api/errors";
+import { offerName, useInventoryRefresh } from "@/lib/rooms/inventory";
+import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
-import { SelectMenu } from "../ui/select-menu";
-import { comingSoon } from "./rates-restrictions";
+import { FormAlert } from "../ui/form-alert";
 import { outlineButton, primaryButton } from "./room-parts";
+import { offerStatus } from "./room-type-form";
 import {
   Breadcrumb,
   Note,
@@ -19,27 +24,30 @@ import {
   fieldLabel,
 } from "./type-parts";
 
-const reasons = [
-  "Accommodation no longer offered",
-  "Merged into another room type",
-  "Converted to another use",
-  "Permanent closure",
-];
-
 export function RetireRoomType({
   propertyId,
-  roomType,
+  offer,
 }: {
   propertyId: string;
-  roomType: ApprovedRoomType;
+  offer: Offer;
 }) {
-  const details = useRoomTypeDetails(propertyId, roomType);
-  const registered = useRegisteredRooms(propertyId).filter(
-    (room) => room.roomTypeId === roomType.id,
-  ).length;
+  const router = useRouter();
+  const workspace = useWorkspace();
+  const refresh = useInventoryRefresh();
   const [reason, setReason] = useState("");
-  const [error, setError] = useState(false);
   const roomsHref = `/properties/${propertyId}/rooms`;
+  const name = offerName(offer);
+  const status = offerStatus(offer);
+  const retire = useMutation({
+    mutationFn: () =>
+      inventoryApi.retireOffer(workspace.propertyId, offer.id, reason.trim()),
+    onSuccess: async () => {
+      await refresh();
+      toast({ title: "Room type retired", description: name });
+      router.push(`${roomsHref}/types`);
+    },
+  });
+  const reasonError = fieldError(retire.error, "reason");
 
   return (
     <div className="flex flex-1 flex-col px-4 pt-5 pb-10 sm:px-6">
@@ -68,7 +76,7 @@ export function RetireRoomType({
               </label>
               <input
                 id="retire-type"
-                value={details.name}
+                value={name}
                 readOnly
                 className={fieldInput}
               />
@@ -79,28 +87,25 @@ export function RetireRoomType({
               </label>
               <input
                 id="retire-rooms"
-                value={registered}
+                value={offer.registered}
                 readOnly
                 className={fieldInput}
               />
             </div>
             <div>
-              <p className={fieldLabel}>
+              <label htmlFor="retire-reason" className={fieldLabel}>
                 Reason <span className="text-danger">*</span>
-              </p>
-              <SelectMenu
-                label="Reason"
+              </label>
+              <input
+                id="retire-reason"
+                required
                 value={reason}
-                placeholder="Select a reason"
-                options={reasons.map((item) => ({ value: item, label: item }))}
-                onChange={(value) => {
-                  setReason(value);
-                  setError(false);
-                }}
-                className="[&>button]:h-10"
+                aria-invalid={Boolean(reasonError)}
+                onChange={(event) => setReason(event.target.value)}
+                className={fieldInput}
               />
-              {error ? (
-                <p className="mt-1 text-xs text-danger">Select a reason.</p>
+              {reasonError ? (
+                <p className="mt-1 text-xs text-danger">{reasonError}</p>
               ) : null}
             </div>
             <div>
@@ -125,28 +130,29 @@ export function RetireRoomType({
               rows={[
                 {
                   label: "Current offer",
-                  value: (
-                    <Pill tone={details.status === "active" ? "green" : "gray"}>
-                      {details.status === "active" ? "Active" : "Inactive"}
-                    </Pill>
+                  value: status ? (
+                    <Pill tone={status.tone}>{status.label}</Pill>
+                  ) : (
+                    "—"
                   ),
                 },
                 {
                   label: "Active physical rooms",
-                  value: `${registered} → 0`,
+                  value: `${offer.registered} → 0`,
                 },
                 { label: "New sales", value: "Stop on successful retirement" },
                 { label: "History", value: "Retained" },
               ]}
             />
           </section>
+          <FormAlert error={retire.error} />
           <Note tone="warning" title="Protect existing commitments">
             Check every affected physical space, stay, hold and date before
             retiring. Do not cancel or substitute automatically.
           </Note>
           <div className="flex justify-end gap-3">
             <Link
-              href={`${roomsHref}/types/${roomType.id}`}
+              href={`${roomsHref}/types/${offer.id}`}
               className={cn(
                 outlineButton,
                 "h-10 border-line-strong px-4 text-[13px]",
@@ -156,16 +162,27 @@ export function RetireRoomType({
             </Link>
             <button
               type="button"
-              onClick={() => {
-                if (!reason) {
-                  setError(true);
-                  return;
-                }
-                comingSoon("Retirement review");
-              }}
-              className={cn(primaryButton, "h-10 px-4 text-[13px]")}
+              onClick={() => retire.mutate()}
+              disabled={
+                !reason.trim() ||
+                retire.isPending ||
+                !workspace.can("inventory.write")
+              }
+              aria-busy={retire.isPending || undefined}
+              className={cn(
+                primaryButton,
+                "h-10 min-w-[140px] px-4 text-[13px]",
+                retire.isPending && "disabled:bg-brand-500",
+              )}
             >
-              Review retirement
+              {retire.isPending ? (
+                <LoaderCircle
+                  className="size-4 animate-spin"
+                  aria-label="Loading"
+                />
+              ) : (
+                "Retire room type"
+              )}
             </button>
           </div>
         </div>

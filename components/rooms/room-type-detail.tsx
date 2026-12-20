@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleCheck,
+  CirclePause,
   Lock,
   Pencil,
   Plus,
@@ -18,56 +19,74 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
+import { useMutation } from "@tanstack/react-query";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
 import {
-  blockReasonShort,
-  blockState,
-  compareRoomNames,
-  housekeepingLabels,
-  type ApprovedRoomType,
-  type HousekeepingState,
-} from "@/lib/data/room-registration";
-import { formatNaira } from "@/lib/data/room-rates";
+  inventoryApi,
+  type Activity,
+  type ActivationChecklist,
+  type Offer,
+  type Space,
+  type SpaceCondition,
+  type SpaceQuery,
+} from "@/lib/api/inventory";
+import { humanize } from "@/lib/api/labels";
+import { floorLabel, shiftDay } from "@/lib/rooms/format";
 import {
-  bedConfiguration,
-  floorLabel,
-  guestCapacity,
-  type ActivityKind,
-  type RoomTypeActivity,
-  type RoomTypeDetails,
-} from "@/lib/data/room-type-details";
-import { useToday } from "@/lib/rooms/registration-store";
-import {
-  useRoomTypeActivity,
-  useRoomTypeDetails,
-  useSaveNotice,
-} from "@/lib/rooms/room-type-store";
+  conditionLabel,
+  formatMoney,
+  isOccupiedSpace,
+  isRetiredSpace,
+  offerImages,
+  offerName,
+  publicName,
+  useActivationChecklist,
+  useActivities,
+  useAllSpaces,
+  useInventoryRefresh,
+  useRestrictions,
+  useSpaces,
+  useToday,
+} from "@/lib/rooms/inventory";
+import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
-import { parseDateKey } from "@/lib/utils/dates";
+import { FormAlert } from "../ui/form-alert";
+import { LoadError } from "../ui/load-error";
 import { Menu, menuItemClasses } from "../ui/menu";
+import {
+  Modal,
+  ModalButton,
+  ModalFooter,
+  modalLabelClasses,
+} from "../ui/modal";
+import { PageSpinner } from "../ui/page-spinner";
 import { SelectMenu } from "../ui/select-menu";
 import { focusRing } from "../maintenance/maintenance-parts";
 import {
   AssessRoomsModal,
-  requirementTones,
-  useActivation,
-  type RequirementStatus,
+  requirementLabel,
+  requirementTone,
 } from "./activate-room-type";
-import { comingSoon } from "./rates-restrictions";
+import { StopSellingModal } from "./restriction-modals";
 import { primaryButton } from "./room-parts";
-import { useDispositions } from "./rooms-operations";
+import {
+  bedSummary,
+  guestCapacity,
+  offerStatus,
+  offerToForm,
+} from "./room-type-form";
 import {
   ActivityDetailsModal,
   ActivityRow,
   Breadcrumb,
-  BulletList,
   CheckChips,
   GalleryModal,
-  Note,
   PhotoCard,
   Pill,
   TypePhoto,
   cardClasses,
   linkClasses,
+  photoLabel,
   smallOutlineButton,
   type PillTone,
 } from "./type-parts";
@@ -76,15 +95,36 @@ type TabKey = "overview" | "rooms" | "amenities" | "activity";
 
 type DetailProps = {
   propertyId: string;
-  roomType: ApprovedRoomType;
+  offer: Offer;
 };
 
-const conditionTones: Record<HousekeepingState, PillTone> = {
-  ready: "green",
-  clean: "blue",
-  dirty: "amber",
-  "not-assessed": "gray",
+const conditionTones: Record<SpaceCondition, PillTone> = {
+  READY: "green",
+  CLEAN: "blue",
+  DIRTY: "amber",
+  NOT_ASSESSED: "gray",
 };
+
+type Counts = {
+  registered: number;
+  occupied: number;
+  ready: number;
+  notReady: number;
+  blocked: number;
+};
+
+function countSpaces(spaces: Space[]): Counts {
+  const active = spaces.filter((space) => !isRetiredSpace(space));
+  const state = (value: string) =>
+    active.filter((space) => space.sellingState === value).length;
+  return {
+    registered: active.length,
+    occupied: active.filter(isOccupiedSpace).length,
+    ready: state("VACANT_READY"),
+    notReady: state("VACANT_NOT_READY"),
+    blocked: state("VACANT_BLOCKED"),
+  };
+}
 
 function InfoBox({
   icon: Icon,
@@ -146,17 +186,26 @@ function MenuEntry({
   );
 }
 
-export function RoomTypeDetail({ propertyId, roomType }: DetailProps) {
+export function RoomTypeDetail({ propertyId, offer }: DetailProps) {
   const searchParams = useSearchParams();
-  const details = useRoomTypeDetails(propertyId, roomType);
-  const notice = useSaveNotice(propertyId, roomType.id);
-  const items = useDispositions(propertyId).filter(
-    (item) => item.room.roomTypeId === roomType.id,
-  );
+  const { can } = useWorkspace();
+  const spaces = useAllSpaces({ offerId: offer.id });
+  const checklist = useActivationChecklist(offer.id);
   const [gallery, setGallery] = useState<number | null>(null);
-  const [openActivity, setOpenActivity] = useState<RoomTypeActivity | null>(
-    null,
-  );
+  const [openActivity, setOpenActivity] = useState<Activity | null>(null);
+  const [modal, setModal] = useState<"sale" | "deactivate" | null>(null);
+
+  const name = offerName(offer);
+  const images = offerImages(offer).map((image) => image.url);
+  const form = offerToForm(offer);
+  const counts = spaces.data ? countSpaces(spaces.data) : null;
+  const active = checklist.data?.offer.isActive ?? offer.isActive ?? null;
+  const status = offerStatus({
+    status: offer.status ?? checklist.data?.offer.status,
+    isActive: active ?? undefined,
+  });
+  const draft = active === false && offer.registered === 0;
+  const writable = can("inventory.write");
 
   const requested = searchParams.get("tab");
   const tab: TabKey =
@@ -165,12 +214,11 @@ export function RoomTypeDetail({ propertyId, roomType }: DetailProps) {
     requested === "activity"
       ? requested
       : "overview";
-  const showNotice = searchParams.get("saved") === "1" && notice;
   const roomsHref = `/properties/${propertyId}/rooms`;
-  const typeHref = `${roomsHref}/types/${roomType.id}`;
+  const typeHref = `${roomsHref}/types/${offer.id}`;
   const tabs: { key: TabKey; label: string }[] = [
     { key: "overview", label: "Overview" },
-    { key: "rooms", label: `Physical rooms (${items.length})` },
+    { key: "rooms", label: `Physical rooms (${offer.registered})` },
     { key: "amenities", label: "Amenities & Images" },
     { key: "activity", label: "Activity" },
   ];
@@ -181,17 +229,15 @@ export function RoomTypeDetail({ propertyId, roomType }: DetailProps) {
         items={[
           { label: "Rooms & Inventory", href: roomsHref },
           { label: "Room types", href: `${roomsHref}/types` },
-          { label: details.name },
+          { label: name },
         ]}
       />
       <header className="mt-2 flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-heading font-bold text-ink">{details.name}</h1>
-          <p className="mt-1 text-sm text-ink-muted">
-            {details.accommodationType}
-          </p>
+          <h1 className="text-heading font-bold text-ink">{name}</h1>
+          <p className="mt-1 text-sm text-ink-muted">{humanize(offer.kind)}</p>
         </div>
-        {details.status === "draft" ? (
+        {!writable ? null : draft ? (
           <Link
             href={`${typeHref}/register`}
             className={cn(primaryButton, "h-10 px-4 text-[13px]")}
@@ -256,7 +302,7 @@ export function RoomTypeDetail({ propertyId, roomType }: DetailProps) {
                     role="menuitem"
                     onClick={() => {
                       close();
-                      comingSoon("Stop selling");
+                      setModal("sale");
                     }}
                     className={cn(menuItemClasses, "items-start")}
                   >
@@ -266,6 +312,36 @@ export function RoomTypeDetail({ propertyId, roomType }: DetailProps) {
                       description="Pause new bookings by channel/date"
                     />
                   </button>
+                  {active ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        close();
+                        setModal("deactivate");
+                      }}
+                      className={cn(menuItemClasses, "items-start")}
+                    >
+                      <MenuEntry
+                        icon={CirclePause}
+                        title="Deactivate room type"
+                        description="Stop new sales of this offer"
+                      />
+                    </button>
+                  ) : (
+                    <Link
+                      role="menuitem"
+                      href={`${typeHref}/activate`}
+                      onClick={close}
+                      className={cn(menuItemClasses, "items-start")}
+                    >
+                      <MenuEntry
+                        icon={CircleCheck}
+                        title="Activate room type"
+                        description="Review the checklist and open sales"
+                      />
+                    </Link>
+                  )}
                   <Link
                     role="menuitem"
                     href={`${typeHref}/retire`}
@@ -296,12 +372,13 @@ export function RoomTypeDetail({ propertyId, roomType }: DetailProps) {
       <section className="mt-5 flex flex-col gap-5 rounded-xl border border-line bg-surface p-4 sm:flex-row sm:items-center sm:p-5">
         <button
           type="button"
-          onClick={() => details.photos.length && setGallery(0)}
-          aria-label={`Open ${details.name} photos`}
+          onClick={() => images.length && setGallery(0)}
+          aria-label={`Open ${name} photos`}
           className={cn("shrink-0 overflow-hidden rounded-lg", focusRing)}
         >
           <TypePhoto
-            photo={details.photos[0]}
+            url={images[0]}
+            alt={name}
             sizes="240px"
             priority
             className="aspect-[4/3] w-full sm:w-[230px]"
@@ -309,41 +386,29 @@ export function RoomTypeDetail({ propertyId, roomType }: DetailProps) {
         </button>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2.5">
-            <h2 className="text-xl font-bold text-ink">{details.name}</h2>
-            <Pill
-              tone={
-                details.status === "active"
-                  ? "green"
-                  : details.status === "draft"
-                    ? "amber"
-                    : "gray"
-              }
-            >
-              {details.status === "active"
-                ? "Active"
-                : details.status === "draft"
-                  ? "Setup incomplete"
-                  : "Inactive"}
-            </Pill>
+            <h2 className="text-xl font-bold text-ink">{name}</h2>
+            {status ? <Pill tone={status.tone}>{status.label}</Pill> : null}
           </div>
-          <p className="mt-1 text-[13px] text-ink-muted">
-            {details.description}
-          </p>
+          {offer.description ? (
+            <p className="mt-1 text-[13px] text-ink-muted">
+              {offer.description}
+            </p>
+          ) : null}
           <div className="mt-4 grid gap-2.5 sm:grid-cols-3">
             <InfoBox
               icon={UserRound}
               label="Guest capacity"
-              value={guestCapacity(details)}
+              value={guestCapacity(form)}
             />
             <InfoBox
               icon={BedDouble}
               label="Bed configuration"
-              value={bedConfiguration(details)}
+              value={bedSummary(form)}
             />
             <InfoBox
               icon={Building2}
               label="Physical rooms"
-              value={`${items.length} registered`}
+              value={`${offer.registered} registered`}
             />
           </div>
         </div>
@@ -374,46 +439,35 @@ export function RoomTypeDetail({ propertyId, roomType }: DetailProps) {
         ))}
       </nav>
 
-      {showNotice ? (
-        <Note tone="success" title="Changes saved" className="mt-5">
-          {notice}
-        </Note>
-      ) : null}
-
       <div className="mt-5">
         {tab === "overview" ? (
           <OverviewTab
-            details={details}
-            items={items}
+            offer={offer}
+            counts={counts}
+            countsError={spaces.error}
+            checklist={checklist.data ?? null}
+            checklistError={checklist.error}
+            spaces={spaces.data ?? []}
             propertyId={propertyId}
-            roomType={roomType}
             onOpenActivity={setOpenActivity}
           />
         ) : tab === "rooms" ? (
-          <RoomsTab
-            items={items}
-            propertyId={propertyId}
-            roomType={{ ...roomType, name: details.name }}
-          />
+          <RoomsTab offer={offer} propertyId={propertyId} />
         ) : tab === "amenities" ? (
           <AmenitiesTab
-            details={details}
-            propertyId={propertyId}
+            offer={offer}
+            images={images}
             onOpenGallery={setGallery}
           />
         ) : (
-          <ActivityTab
-            propertyId={propertyId}
-            roomType={roomType}
-            onOpenActivity={setOpenActivity}
-          />
+          <ActivityTab offer={offer} onOpenActivity={setOpenActivity} />
         )}
       </div>
 
       {gallery !== null ? (
         <GalleryModal
-          name={details.name}
-          photos={details.photos}
+          name={name}
+          images={images}
           start={gallery}
           onClose={() => setGallery(null)}
         />
@@ -424,55 +478,165 @@ export function RoomTypeDetail({ propertyId, roomType }: DetailProps) {
           onClose={() => setOpenActivity(null)}
         />
       ) : null}
+      {modal === "sale" ? (
+        <StopSellingModal
+          propertyId={propertyId}
+          initialOfferId={offer.id}
+          onClose={() => setModal(null)}
+        />
+      ) : null}
+      {modal === "deactivate" ? (
+        <DeactivateModal offer={offer} onClose={() => setModal(null)} />
+      ) : null}
     </div>
   );
 }
 
-type Items = ReturnType<typeof useDispositions>;
+function DeactivateModal({
+  offer,
+  onClose,
+}: {
+  offer: Offer;
+  onClose: () => void;
+}) {
+  const { propertyId } = useWorkspace();
+  const refresh = useInventoryRefresh();
+  const [reason, setReason] = useState("");
+  const deactivate = useMutation({
+    mutationFn: () =>
+      inventoryApi.deactivate(propertyId, offer.id, reason.trim()),
+    onSuccess: async () => {
+      await refresh();
+      toast({ title: "Room type deactivated", description: offerName(offer) });
+      onClose();
+    },
+  });
+  return (
+    <Modal
+      onClose={onClose}
+      busy={deactivate.isPending}
+      title="Deactivate room type"
+      description="New sales stop. Existing reservations are kept."
+    >
+      <label htmlFor="deactivate-reason" className={modalLabelClasses}>
+        Reason <span className="text-danger">*</span>
+      </label>
+      <textarea
+        id="deactivate-reason"
+        rows={3}
+        required
+        value={reason}
+        onChange={(event) => setReason(event.target.value)}
+        className="w-full resize-none rounded-lg border border-line bg-surface px-3 py-2.5 text-[13px] text-ink outline-none focus:border-brand-500"
+      />
+      <FormAlert error={deactivate.error} className="mt-4" />
+      <ModalFooter>
+        <ModalButton
+          tone="secondary"
+          onClick={onClose}
+          disabled={deactivate.isPending}
+        >
+          Cancel
+        </ModalButton>
+        <ModalButton
+          tone="danger"
+          pending={deactivate.isPending}
+          disabled={!reason.trim()}
+          onClick={() => deactivate.mutate()}
+        >
+          Deactivate
+        </ModalButton>
+      </ModalFooter>
+    </Modal>
+  );
+}
 
 function OverviewTab({
-  details,
-  items,
+  offer,
+  counts,
+  countsError,
+  checklist,
+  checklistError,
+  spaces,
   propertyId,
-  roomType,
   onOpenActivity,
 }: {
-  details: RoomTypeDetails;
-  items: Items;
+  offer: Offer;
+  counts: Counts | null;
+  countsError: unknown;
+  checklist: ActivationChecklist | null;
+  checklistError: unknown;
+  spaces: Space[];
   propertyId: string;
-  roomType: ApprovedRoomType;
-  onOpenActivity: (activity: RoomTypeActivity) => void;
+  onOpenActivity: (activity: Activity) => void;
 }) {
-  const activity = useRoomTypeActivity(propertyId, roomType);
-  const latest = activity[0];
-  const count = (key: string) =>
-    items.filter((item) => item.disposition === key).length;
-  const occupied = count("occupied");
+  const activity = useActivities({
+    relatedRecordType: "OFFER",
+    relatedRecordId: offer.id,
+    sort: "desc",
+    pageSize: 1,
+  });
+  const pauses = useRestrictions({
+    offerId: offer.id,
+    kind: "STOP_SELL",
+    activeOnly: true,
+  });
+  const latest = activity.data?.items[0];
+  const value = (number: number | undefined) =>
+    counts && number !== undefined ? String(number) : "—";
   const summary = [
-    { label: "Registered", value: String(items.length) },
-    { label: "Occupied", value: String(occupied) },
-    { label: "Vacant · Ready", value: String(count("ready")) },
-    {
-      label: "Vacant · Not Ready",
-      value: String(count("dirty") + count("clean")),
-    },
-    { label: "Vacant · Blocked", value: String(count("blocked")) },
+    { label: "Registered", value: value(counts?.registered) },
+    { label: "Occupied", value: value(counts?.occupied) },
+    { label: "Vacant · Ready", value: value(counts?.ready) },
+    { label: "Vacant · Not Ready", value: value(counts?.notReady) },
+    { label: "Vacant · Blocked", value: value(counts?.blocked) },
     {
       label: "Current occupancy",
-      value: items.length
-        ? `${Math.round((occupied / items.length) * 100)}%`
-        : "—",
+      value:
+        counts && counts.registered
+          ? `${Math.round((counts.occupied / counts.registered) * 100)}%`
+          : "—",
     },
   ];
-  const typeHref = `/properties/${propertyId}/rooms/types/${roomType.id}`;
+  const typeHref = `/properties/${propertyId}/rooms/types/${offer.id}`;
+  const form = offerToForm(offer);
   const info = [
-    { label: "Public name", value: details.name },
-    { label: "Description", value: details.description },
-    { label: "Accommodation type", value: details.accommodationType },
-    { label: "Maximum adults", value: String(details.maxAdults) },
-    { label: "Maximum children", value: String(details.maxChildren) },
-    { label: "Bed configuration", value: bedConfiguration(details) },
+    { label: "Public name", value: publicName(offer) },
+    ...(offer.proposedPublicName
+      ? [
+          {
+            label: "Proposed public name",
+            value: offer.proposedNameStatus
+              ? `${offer.proposedPublicName} · ${humanize(offer.proposedNameStatus)}`
+              : offer.proposedPublicName,
+          },
+        ]
+      : []),
+    { label: "Internal name", value: offer.internalName ?? "—" },
+    { label: "Description", value: offer.description ?? "—" },
+    { label: "Accommodation type", value: humanize(offer.kind) },
+    { label: "Maximum adults", value: form.adults || "—" },
+    { label: "Maximum children", value: form.children || "—" },
+    { label: "Maximum guests", value: form.maximumGuests || "—" },
+    { label: "Bed configuration", value: bedSummary(form) },
   ];
+  const paused = (channel: "DIRECT" | "MARKETPLACE") =>
+    pauses.data?.items.some(
+      (item) => item.channel === channel || item.channel === "BOTH",
+    );
+  const salesPill = (channel: "DIRECT" | "MARKETPLACE") =>
+    pauses.error ? (
+      <span className="text-ink-muted">—</span>
+    ) : pauses.data ? (
+      paused(channel) ? (
+        <Pill tone="amber">Paused</Pill>
+      ) : (
+        <Pill tone="green">Open</Pill>
+      )
+    ) : null;
+  const notAssessed = spaces.filter(
+    (space) => !isRetiredSpace(space) && space.condition === "NOT_ASSESSED",
+  );
 
   return (
     <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
@@ -494,15 +658,7 @@ function OverviewTab({
           </dl>
           <div className="mt-2 border-t border-line pt-4">
             <h3 className="text-sm font-bold text-ink">Amenities</h3>
-            <CheckChips items={details.amenities} />
-          </div>
-          <div className="mt-4 border-t border-line pt-4">
-            <h3 className="text-sm font-bold text-ink">Included services</h3>
-            <CheckChips items={details.services} />
-          </div>
-          <div className="mt-4 border-t border-line pt-4">
-            <h3 className="text-sm font-bold text-ink">Accommodation rules</h3>
-            <BulletList items={details.rules} />
+            <CheckChips items={offer.amenities} />
           </div>
         </section>
 
@@ -516,13 +672,19 @@ function OverviewTab({
               View activity
             </Link>
           </div>
-          {latest ? (
+          {activity.error ? (
+            <FormAlert error={activity.error} className="mt-3" />
+          ) : latest ? (
             <ul className="mt-1">
               <ActivityRow
                 activity={latest}
                 onOpen={() => onOpenActivity(latest)}
               />
             </ul>
+          ) : activity.data ? (
+            <p className="mt-3 text-xs text-ink-muted">
+              No activity recorded yet.
+            </p>
           ) : null}
         </section>
       </div>
@@ -530,6 +692,9 @@ function OverviewTab({
       <div className="flex flex-col gap-5">
         <section className="rounded-xl border border-brand-500/15 bg-brand-50/70 p-4 sm:p-5">
           <h2 className="text-lg font-bold text-ink">Room Type Summary</h2>
+          {countsError ? (
+            <FormAlert error={countsError} className="mt-3" />
+          ) : null}
           <dl className="mt-4 grid grid-cols-2 gap-2.5">
             {summary.map((tile) => (
               <div
@@ -547,8 +712,15 @@ function OverviewTab({
           </dl>
         </section>
 
-        {details.status === "draft" ? (
-          <ActivationCard propertyId={propertyId} roomType={roomType} />
+        {checklistError ? (
+          <FormAlert error={checklistError} />
+        ) : checklist && !checklist.offer.isActive ? (
+          <ActivationCard
+            propertyId={propertyId}
+            offer={offer}
+            checklist={checklist}
+            notAssessed={notAssessed}
+          />
         ) : (
           <section className={cardClasses}>
             <div className="flex items-center justify-between gap-3">
@@ -564,20 +736,24 @@ function OverviewTab({
               <div className="flex items-center justify-between gap-4 py-3 text-[13px]">
                 <dt className="text-ink-muted">Standard nightly rate</dt>
                 <dd className="font-semibold text-ink">
-                  {formatNaira(details.nightlyRate)}
+                  {formatMoney(offer.nightlyRate, offer.currency) ?? "—"}
                 </dd>
               </div>
+              {offer.weekendRate !== null ? (
+                <div className="flex items-center justify-between gap-4 py-3 text-[13px]">
+                  <dt className="text-ink-muted">Weekend nightly rate</dt>
+                  <dd className="font-semibold text-ink">
+                    {formatMoney(offer.weekendRate, offer.currency) ?? "—"}
+                  </dd>
+                </div>
+              ) : null}
               <div className="flex items-center justify-between gap-4 py-3 text-[13px]">
                 <dt className="text-ink-muted">Direct sales</dt>
-                <dd>
-                  <Pill tone="green">Open</Pill>
-                </dd>
+                <dd>{salesPill("DIRECT")}</dd>
               </div>
               <div className="flex items-center justify-between gap-4 pt-3 text-[13px]">
                 <dt className="text-ink-muted">Marketplace sales</dt>
-                <dd>
-                  <Pill tone="green">Open</Pill>
-                </dd>
+                <dd>{salesPill("MARKETPLACE")}</dd>
               </div>
             </dl>
           </section>
@@ -589,33 +765,31 @@ function OverviewTab({
 
 function ActivationCard({
   propertyId,
-  roomType,
+  offer,
+  checklist,
+  notAssessed,
 }: {
   propertyId: string;
-  roomType: ApprovedRoomType;
+  offer: Offer;
+  checklist: ActivationChecklist;
+  notAssessed: Space[];
 }) {
-  const activation = useActivation(propertyId, roomType);
+  const { can } = useWorkspace();
   const [assessing, setAssessing] = useState(false);
-  const typeHref = `/properties/${propertyId}/rooms/types/${roomType.id}`;
-  const pending = activation.rooms.filter(
-    (room) => room.housekeeping === "not-assessed",
-  );
-  const rows: { label: string; status: RequirementStatus | "Draft" }[] = [
-    { label: "Listing information", status: activation.listing },
-    { label: "Physical registration", status: activation.registration },
-    { label: "Room assessment", status: activation.assessment },
-    { label: "Offer status", status: "Draft" },
-  ];
+  const typeHref = `/properties/${propertyId}/rooms/types/${offer.id}`;
+  const outstanding = new Set(checklist.outstanding);
 
   return (
     <section className={cardClasses}>
       <div className="flex items-start justify-between gap-3">
         <h2 className="text-lg font-bold text-ink">Activation requirements</h2>
-        {activation.registration !== "Complete" ? (
+        {!can("inventory.write") ? null : outstanding.has("rooms") ? (
           <Link href={`${typeHref}/register`} className={smallOutlineButton}>
             Register rooms
           </Link>
-        ) : pending.length ? (
+        ) : outstanding.has("assessment") &&
+          notAssessed.length &&
+          can("housekeeping.write") ? (
           <button
             type="button"
             onClick={() => setAssessing(true)}
@@ -623,42 +797,43 @@ function ActivationCard({
           >
             Record assessment
           </button>
-        ) : activation.listing !== "Complete" ? (
-          <Link href={`${typeHref}/edit`} className={smallOutlineButton}>
-            Complete listing
-          </Link>
-        ) : (
+        ) : checklist.ready ? (
           <Link
             href={`${typeHref}/activate`}
             className={cn(primaryButton, "h-9 px-3.5 text-[13px]")}
           >
             Activate
           </Link>
+        ) : (
+          <Link href={`${typeHref}/edit`} className={smallOutlineButton}>
+            Complete listing
+          </Link>
         )}
       </div>
       <dl className="mt-2 divide-y divide-line">
-        {rows.map((row) => (
+        {checklist.requirements.map((row) => (
           <div
-            key={row.label}
-            className="flex items-center justify-between gap-4 py-3 text-[13px] last:pb-0"
+            key={row.key}
+            className="flex items-center justify-between gap-4 py-3 text-[13px]"
           >
             <dt className="text-ink-muted">{row.label}</dt>
             <dd>
-              <Pill
-                tone={
-                  row.status === "Draft" ? "gray" : requirementTones[row.status]
-                }
-              >
-                {row.status}
+              <Pill tone={requirementTone(row.met)}>
+                {requirementLabel(row.met)}
               </Pill>
             </dd>
           </div>
         ))}
+        <div className="flex items-center justify-between gap-4 py-3 text-[13px] last:pb-0">
+          <dt className="text-ink-muted">Offer status</dt>
+          <dd>
+            <Pill tone="gray">{humanize(checklist.offer.status)}</Pill>
+          </dd>
+        </div>
       </dl>
       {assessing ? (
         <AssessRoomsModal
-          propertyId={propertyId}
-          rooms={pending}
+          rooms={notAssessed}
           onClose={() => setAssessing(false)}
         />
       ) : null}
@@ -670,16 +845,15 @@ const pageSize = 6;
 
 const occupancyOptions = [
   { value: "all", label: "All occupancy" },
-  { value: "occupied", label: "Occupied" },
-  { value: "vacant", label: "Vacant" },
+  { value: "OCCUPIED", label: "Occupied" },
+  { value: "VACANT", label: "Vacant" },
 ];
 
 const conditionOptions = [
   { value: "all", label: "All conditions" },
-  { value: "ready", label: "Ready" },
-  { value: "clean", label: "Clean" },
-  { value: "dirty", label: "Dirty" },
-  { value: "not-assessed", label: "Not assessed" },
+  ...(["READY", "CLEAN", "DIRTY", "NOT_ASSESSED"] as SpaceCondition[]).map(
+    (value) => ({ value, label: conditionLabel(value) }),
+  ),
 ];
 
 const blockOptions = [
@@ -688,53 +862,55 @@ const blockOptions = [
   { value: "none", label: "Not blocked" },
 ];
 
-function RoomsTab({
-  items,
-  propertyId,
-  roomType,
-}: {
-  items: Items;
-  propertyId: string;
-  roomType: ApprovedRoomType;
-}) {
-  const today = useToday();
+function RoomsTab({ offer, propertyId }: { offer: Offer; propertyId: string }) {
+  const { can } = useWorkspace();
   const [search, setSearch] = useState("");
   const [occupancy, setOccupancy] = useState("all");
   const [condition, setCondition] = useState("all");
   const [block, setBlock] = useState("all");
   const [page, setPage] = useState(1);
   const roomsHref = `/properties/${propertyId}/rooms`;
-
-  const rows = [...items]
-    .sort((a, b) => compareRoomNames(a.room.name, b.room.name))
-    .map(({ room, disposition }) => {
-      const currentBlock =
-        room.block && blockState(room.block, today) !== "ended"
-          ? room.block
-          : null;
-      return {
-        room,
-        occupied: disposition === "occupied",
-        currentBlock,
-      };
-    });
-  const query = search.trim().toLowerCase();
-  const filtered = rows.filter(
-    (row) =>
-      (!query || row.room.name.toLowerCase().includes(query)) &&
-      (occupancy === "all" || (occupancy === "occupied") === row.occupied) &&
-      (condition === "all" || row.room.housekeeping === condition) &&
-      (block === "all" || (block === "blocked") === Boolean(row.currentBlock)),
-  );
-  const pages = Math.max(Math.ceil(filtered.length / pageSize), 1);
-  const current = Math.min(page, pages);
-  const visible = filtered.slice((current - 1) * pageSize, current * pageSize);
+  const name = offerName(offer);
+  const query: SpaceQuery = {
+    offerId: offer.id,
+    search: search.trim() || undefined,
+    occupancy: occupancy === "all" ? undefined : occupancy,
+    condition: condition === "all" ? undefined : (condition as SpaceCondition),
+    blocked: block === "all" ? undefined : block === "blocked",
+    page,
+    pageSize,
+  };
+  const spaces = useSpaces(query);
+  const filtering =
+    Boolean(search.trim()) ||
+    occupancy !== "all" ||
+    condition !== "all" ||
+    block !== "all";
   const filter = (set: (value: string) => void) => (value: string) => {
     set(value);
     setPage(1);
   };
+  const visible = spaces.data?.items ?? [];
+  const pages = Math.max(spaces.data?.pagination.totalPages ?? 1, 1);
+  const total = spaces.data?.pagination.total ?? 0;
+  const current = Math.min(page, pages);
+  const addRooms = can("inventory.write");
 
-  if (!items.length) {
+  if (spaces.error)
+    return (
+      <section className={cardClasses}>
+        <LoadError
+          error={spaces.error}
+          onRetry={() => spaces.refetch()}
+          retrying={spaces.isFetching}
+          className="py-10"
+        />
+      </section>
+    );
+
+  if (!spaces.data) return <PageSpinner />;
+
+  if (!total && !filtering) {
     return (
       <section
         className={cn(
@@ -751,18 +927,20 @@ function RoomsTab({
           No physical rooms registered
         </p>
         <p className="mt-0.5 text-xs text-ink-muted">
-          Register the physical rooms that will be sold under {roomType.name}.
+          Register the physical rooms that will be sold under {name}.
         </p>
-        <Link
-          href={`${roomsHref}/types/${roomType.id}/register`}
-          className={cn(
-            primaryButton,
-            "mt-5 h-11 w-full justify-start px-4 text-[13px]",
-          )}
-        >
-          <Plus className="size-4" aria-hidden="true" />
-          Add rooms
-        </Link>
+        {addRooms ? (
+          <Link
+            href={`${roomsHref}/types/${offer.id}/register`}
+            className={cn(
+              primaryButton,
+              "mt-5 h-11 w-full justify-start px-4 text-[13px]",
+            )}
+          >
+            <Plus className="size-4" aria-hidden="true" />
+            Add rooms
+          </Link>
+        ) : null}
       </section>
     );
   }
@@ -776,13 +954,15 @@ function RoomsTab({
             Manage registered rooms in this accommodation.
           </p>
         </div>
-        <Link
-          href={`${roomsHref}/types/${roomType.id}/register`}
-          className={cn(primaryButton, "h-10 px-4 text-[13px]")}
-        >
-          <Plus className="size-4" aria-hidden="true" />
-          Add rooms
-        </Link>
+        {addRooms ? (
+          <Link
+            href={`${roomsHref}/types/${offer.id}/register`}
+            className={cn(primaryButton, "h-10 px-4 text-[13px]")}
+          >
+            <Plus className="size-4" aria-hidden="true" />
+            Add rooms
+          </Link>
+        ) : null}
       </div>
 
       <div className="mt-4 flex flex-wrap items-center gap-2.5">
@@ -855,48 +1035,55 @@ function RoomsTab({
             </tr>
           </thead>
           <tbody>
-            {visible.map(({ room, occupied, currentBlock }) => (
-              <tr
-                key={room.id}
-                className="border-b border-line last:border-b-0"
-              >
-                <td className="px-3 py-3 font-semibold text-ink">
-                  {room.name}
-                </td>
-                <td className="px-3 py-3 text-ink">{roomType.name}</td>
-                <td className="px-3 py-3 text-ink">
-                  {room.floor || floorLabel(room.name)}
-                </td>
-                <td className="px-3 py-3">
-                  <Pill tone={occupied ? "blue" : "gray"}>
-                    {occupied ? "Occupied" : "Vacant"}
-                  </Pill>
-                </td>
-                <td className="px-3 py-3">
-                  <Pill tone={conditionTones[room.housekeeping]}>
-                    {housekeepingLabels[room.housekeeping]}
-                  </Pill>
-                </td>
-                <td className="px-3 py-3 text-ink">
-                  {currentBlock ? (
-                    <Pill tone="red">
-                      {blockReasonShort[currentBlock.reason]}
+            {visible.map((room) => {
+              const occupied = isOccupiedSpace(room);
+              const currentBlock =
+                room.currentBlock &&
+                room.currentBlock.status !== "RELEASED" &&
+                room.currentBlock.status !== "CANCELLED"
+                  ? room.currentBlock
+                  : null;
+              return (
+                <tr
+                  key={room.id}
+                  className="border-b border-line last:border-b-0"
+                >
+                  <td className="px-3 py-3 font-semibold text-ink">
+                    {room.identifier}
+                  </td>
+                  <td className="px-3 py-3 text-ink">{name}</td>
+                  <td className="px-3 py-3 text-ink">
+                    {floorLabel(room.floor)}
+                  </td>
+                  <td className="px-3 py-3">
+                    <Pill tone={occupied ? "blue" : "gray"}>
+                      {occupied ? "Occupied" : "Vacant"}
                     </Pill>
-                  ) : (
-                    "None"
-                  )}
-                </td>
-                <td className="px-3 py-3">
-                  <Link
-                    href={`${roomsHref}/physical/${encodeURIComponent(room.id)}`}
-                    className={linkClasses}
-                  >
-                    View details
-                    <ChevronRight className="size-3.5" aria-hidden="true" />
-                  </Link>
-                </td>
-              </tr>
-            ))}
+                  </td>
+                  <td className="px-3 py-3">
+                    <Pill tone={conditionTones[room.condition] ?? "gray"}>
+                      {conditionLabel(room.condition)}
+                    </Pill>
+                  </td>
+                  <td className="px-3 py-3 text-ink">
+                    {currentBlock ? (
+                      <Pill tone="red">{currentBlock.reason}</Pill>
+                    ) : (
+                      "None"
+                    )}
+                  </td>
+                  <td className="px-3 py-3">
+                    <Link
+                      href={`${roomsHref}/physical/${encodeURIComponent(room.id)}`}
+                      className={linkClasses}
+                    >
+                      View details
+                      <ChevronRight className="size-3.5" aria-hidden="true" />
+                    </Link>
+                  </td>
+                </tr>
+              );
+            })}
             {visible.length === 0 ? (
               <tr>
                 <td
@@ -913,8 +1100,8 @@ function RoomsTab({
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
         <p className="text-xs text-ink-muted">
-          Showing {visible.length} of {filtered.length}{" "}
-          {filtered.length === 1 ? "room" : "rooms"} · Page {current} of {pages}
+          Showing {visible.length} of {total} {total === 1 ? "room" : "rooms"} ·
+          Page {current} of {pages}
         </p>
         <div className="flex items-center gap-1.5">
           <button
@@ -968,22 +1155,22 @@ function RoomsTab({
 }
 
 function AmenitiesTab({
-  details,
-  propertyId,
+  offer,
+  images,
   onOpenGallery,
 }: {
-  details: RoomTypeDetails;
-  propertyId: string;
+  offer: Offer;
+  images: string[];
   onOpenGallery: (index: number) => void;
 }) {
-  const previews = details.photos.slice(0, 4);
+  const previews = images.slice(0, 4);
   return (
     <div className="flex flex-col gap-5">
       <section className={cardClasses}>
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="text-lg font-bold text-ink">
-              Listing photos ({details.photos.length})
+              Listing photos ({images.length})
             </h2>
             <p className="mt-0.5 text-[13px] text-ink-muted">
               Photos that represent this accommodation and appear on eligible
@@ -993,74 +1180,43 @@ function AmenitiesTab({
           <button
             type="button"
             onClick={() => onOpenGallery(0)}
-            disabled={!details.photos.length}
+            disabled={!images.length}
             className={smallOutlineButton}
           >
-            View all {details.photos.length} photos
+            View all {images.length} photos
           </button>
         </div>
         <ul className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
-          {previews.map((photo, index) => (
-            <li key={photo.id}>
-              <PhotoCard photo={photo} onOpen={() => onOpenGallery(index)} />
+          {previews.map((url, index) => (
+            <li key={`${url}-${index}`}>
+              <PhotoCard
+                url={url}
+                label={photoLabel(index)}
+                onOpen={() => onOpenGallery(index)}
+              />
             </li>
           ))}
         </ul>
         <p className="mt-3 text-xs text-ink-muted">
           Showing {previews.length} photo previews. Open the gallery to browse
-          all {details.photos.length} photos.
+          all {images.length} photos.
         </p>
       </section>
 
-      <div className="grid items-start gap-5 lg:grid-cols-2">
-        <section className={cardClasses}>
-          <h2 className="text-lg font-bold text-ink">
-            Amenities &amp; services
-          </h2>
-          <h3 className="mt-3 text-sm font-bold text-ink">
-            Included amenities
-          </h3>
-          <CheckChips items={details.amenities} />
-          <div className="mt-4 border-t border-line pt-4">
-            <h3 className="text-sm font-bold text-ink">Included services</h3>
-            <CheckChips items={details.services} />
-          </div>
-        </section>
-        <section className={cardClasses}>
-          <h2 className="text-lg font-bold text-ink">Rules</h2>
-          <h3 className="mt-3 text-sm font-bold text-ink">
-            Accommodation rules
-          </h3>
-          <BulletList items={details.rules} />
-          <div className="mt-4 border-t border-line pt-4">
-            <h3 className="text-sm font-bold text-ink">Property rules</h3>
-            <p className="mt-1.5 text-[13px] text-ink-muted">
-              Quiet hours · 10:00 pm–7:00 am. Manage property-wide rules in{" "}
-              <Link
-                href={`/properties/${propertyId}/settings/stay-policies`}
-                className={cn(
-                  "rounded font-semibold text-brand-600 hover:text-brand-700",
-                  focusRing,
-                )}
-              >
-                Property Settings
-              </Link>
-              .
-            </p>
-          </div>
-        </section>
-      </div>
+      <section className={cardClasses}>
+        <h2 className="text-lg font-bold text-ink">Amenities</h2>
+        <h3 className="mt-3 text-sm font-bold text-ink">Included amenities</h3>
+        {offer.amenities.length ? (
+          <CheckChips items={offer.amenities} />
+        ) : (
+          <p className="mt-2 text-[13px] text-ink-muted">
+            No amenities recorded.
+          </p>
+        )}
+      </section>
     </div>
   );
 }
-
-const actionOptions: { value: "all" | ActivityKind; label: string }[] = [
-  { value: "all", label: "All actions" },
-  { value: "photos", label: "Photos updated" },
-  { value: "details", label: "Listing details updated" },
-  { value: "rooms", label: "Rooms registered" },
-  { value: "registered", label: "Accommodation registered" },
-];
 
 const dateOptions = [
   { value: "all", label: "All dates" },
@@ -1069,59 +1225,103 @@ const dateOptions = [
   { value: "90", label: "Last 90 days" },
 ];
 
+const activityPageSize = 10;
+
 function ActivityTab({
-  propertyId,
-  roomType,
+  offer,
   onOpenActivity,
 }: {
-  propertyId: string;
-  roomType: ApprovedRoomType;
-  onOpenActivity: (activity: RoomTypeActivity) => void;
+  offer: Offer;
+  onOpenActivity: (activity: Activity) => void;
 }) {
-  const activity = useRoomTypeActivity(propertyId, roomType);
   const today = useToday();
-  const [action, setAction] = useState("all");
   const [range, setRange] = useState("all");
-
-  const cutoff =
+  const [page, setPage] = useState(1);
+  const from =
     today && range !== "all"
-      ? parseDateKey(today).getTime() - (Number(range) - 1) * 86400000
-      : null;
-  const visible = activity.filter(
-    (item) =>
-      (action === "all" || item.kind === action) &&
-      (cutoff === null || new Date(item.at).getTime() >= cutoff),
+      ? shiftDay(today, -(Number(range) - 1))
+      : undefined;
+  const activity = useActivities(
+    {
+      relatedRecordType: "OFFER",
+      relatedRecordId: offer.id,
+      from,
+      sort: "desc",
+      page,
+      pageSize: activityPageSize,
+    },
+    range === "all" || Boolean(today),
   );
+  const items = activity.data?.items ?? [];
+  const pages = activity.data?.pagination.totalPages ?? 1;
 
   return (
     <section className={cardClasses}>
       <h2 className="text-lg font-bold text-ink">Activity history</h2>
       <div className="mt-3 flex flex-wrap gap-2.5">
         <SelectMenu
-          label="Action"
-          value={action}
-          options={actionOptions}
-          onChange={setAction}
-          className="w-full sm:w-[200px]"
-        />
-        <SelectMenu
           label="Date"
           value={range}
           options={dateOptions}
-          onChange={setRange}
+          onChange={(value) => {
+            setRange(value);
+            setPage(1);
+          }}
           className="w-full sm:w-[160px]"
         />
       </div>
-      {visible.length ? (
-        <ul className="mt-2 divide-y divide-line">
-          {visible.map((item) => (
-            <ActivityRow
-              key={item.id}
-              activity={item}
-              onOpen={() => onOpenActivity(item)}
-            />
-          ))}
-        </ul>
+      {activity.error ? (
+        <LoadError
+          error={activity.error}
+          onRetry={() => activity.refetch()}
+          retrying={activity.isFetching}
+          className="py-10"
+        />
+      ) : !activity.data ? (
+        <PageSpinner />
+      ) : items.length ? (
+        <>
+          <ul className="mt-2 divide-y divide-line">
+            {items.map((item) => (
+              <ActivityRow
+                key={item.id}
+                activity={item}
+                onOpen={() => onOpenActivity(item)}
+              />
+            ))}
+          </ul>
+          {pages > 1 ? (
+            <div className="mt-3 flex items-center justify-end gap-1.5">
+              <button
+                type="button"
+                aria-label="Previous page"
+                disabled={page === 1}
+                onClick={() => setPage(page - 1)}
+                className={cn(
+                  "flex size-8 items-center justify-center rounded-lg border border-line text-ink-muted transition-colors hover:bg-canvas disabled:opacity-40",
+                  focusRing,
+                )}
+              >
+                <ChevronLeft className="size-4" />
+              </button>
+              <span className="px-2 text-xs text-ink-muted">
+                Page {page} of {pages}
+              </span>
+              <button
+                type="button"
+                aria-label="Next page"
+                disabled={page >= pages}
+                onClick={() => setPage(page + 1)}
+                className={cn(
+                  "flex size-8 items-center justify-center rounded-lg border border-line text-ink-muted transition-colors hover:bg-canvas disabled:opacity-40",
+                  focusRing,
+                )}
+              >
+                <ChevronRight className="size-4" />
+              </button>
+            </div>
+          ) : null}
+        </>
       ) : (
         <div className="mt-4 flex flex-col items-center rounded-lg bg-canvas px-4 py-10 text-center">
           <CircleCheck
@@ -1133,7 +1333,9 @@ function ActivityTab({
             No activity found
           </p>
           <p className="mt-0.5 text-xs text-ink-muted">
-            No activity matches these filters.
+            {range === "all"
+              ? "Nothing has been recorded for this room type yet."
+              : "No activity matches these filters."}
           </p>
         </div>
       )}

@@ -2,20 +2,30 @@
 
 import type { ReactNode } from "react";
 import Link from "next/link";
-import {
-  getOptionLabel,
-  reservationColumns,
-  type Reservation,
-} from "@/lib/data/reservations";
+import { humanize } from "@/lib/api/labels";
+import type { OfferOption, ReservationRecord } from "@/lib/api/reservations";
 import { useReservationHref } from "@/lib/hooks/use-reservation-href";
 import { useToday } from "@/lib/hooks/use-today";
 import { cn } from "@/lib/utils/cn";
-import { daysBetween, formatDate, parseDateKey } from "@/lib/utils/dates";
+import { formatKey, nightsBetween, offerSummary, sourceLabel } from "./format";
 import { RowActions } from "./row-actions";
 import { StatusBadge } from "./status-badge";
 
+const reservationColumns = [
+  "Reference",
+  "Guest",
+  "Room type",
+  "Check-in",
+  "Check-out",
+  "Nights",
+  "Booking source",
+  "Payment",
+  "Status",
+] as const;
+
 type ReservationsTableProps = {
-  reservations: Reservation[];
+  reservations: ReservationRecord[];
+  offers: OfferOption[];
   empty: ReactNode;
 };
 
@@ -25,6 +35,7 @@ const subText = "block text-[11px]";
 
 export function ReservationsTable({
   reservations,
+  offers,
   empty,
 }: ReservationsTableProps) {
   const today = useToday();
@@ -53,38 +64,41 @@ export function ReservationsTable({
           <tbody>
             {reservations.length ? (
               reservations.map((reservation) => {
-                const checkIn = parseDateKey(reservation.checkIn);
-                const checkOut = parseDateKey(reservation.checkOut);
                 const arrivesToday =
-                  reservation.status === "confirmed" &&
-                  reservation.checkIn === today;
+                  reservation.status === "CONFIRMED" &&
+                  reservation.checkInDate === today;
+                const roomCount = reservation.stays.length;
 
                 return (
                   <tr
-                    key={reservation.reference}
+                    key={reservation.id || reservation.reference}
                     className="border-t border-line transition-colors hover:bg-canvas"
                   >
                     <td className={cn(cell, "font-semibold text-brand-600")}>
-                      <Link
-                        href={reservationHref(reservation.reference)}
-                        className="rounded hover:text-brand-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30"
-                      >
-                        {reservation.reference}
-                      </Link>
+                      {reservation.id ? (
+                        <Link
+                          href={reservationHref(reservation.id)}
+                          className="rounded hover:text-brand-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30"
+                        >
+                          {reservation.reference}
+                        </Link>
+                      ) : (
+                        reservation.reference
+                      )}
                     </td>
                     <td className={cn(cell, "font-semibold text-ink")}>
-                      {reservation.guest}
+                      {reservation.leadGuestName}
                     </td>
                     <td className={cn(cell, "text-ink")}>
-                      {getOptionLabel("roomType", reservation.roomType)}
-                      {reservation.rooms > 1 ? (
+                      {offerSummary(reservation.stays, offers) || "—"}
+                      {roomCount > 1 ? (
                         <span className={cn(subText, "text-ink-subtle")}>
-                          {reservation.rooms} rooms
+                          {roomCount} rooms
                         </span>
                       ) : null}
                     </td>
                     <td className={mutedCell}>
-                      {formatDate(checkIn)}
+                      {formatKey(reservation.checkInDate)}
                       {arrivesToday ? (
                         <span
                           className={cn(
@@ -96,21 +110,31 @@ export function ReservationsTable({
                         </span>
                       ) : null}
                     </td>
-                    <td className={mutedCell}>{formatDate(checkOut)}</td>
                     <td className={mutedCell}>
-                      {daysBetween(checkIn, checkOut)}
+                      {formatKey(reservation.checkOutDate)}
                     </td>
                     <td className={mutedCell}>
-                      {getOptionLabel(
-                        "bookingSource",
-                        reservation.bookingSource,
-                      )}
+                      {reservation.checkInDate && reservation.checkOutDate
+                        ? nightsBetween(
+                            reservation.checkInDate,
+                            reservation.checkOutDate,
+                          )
+                        : "—"}
                     </td>
                     <td className={mutedCell}>
-                      {getOptionLabel("payment", reservation.payment)}
+                      {sourceLabel(reservation.source)}
+                    </td>
+                    <td className={mutedCell}>
+                      {reservation.paymentTerm
+                        ? humanize(reservation.paymentTerm)
+                        : "—"}
                     </td>
                     <td className={cell}>
-                      <StatusBadge status={reservation.status} />
+                      <StatusBadge
+                        status={
+                          reservation.noShow ? "NO_SHOW" : reservation.status
+                        }
+                      />
                     </td>
                     <td className="pr-3 text-right">
                       <RowActions reservation={reservation} />

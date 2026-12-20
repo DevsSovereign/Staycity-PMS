@@ -1,7 +1,10 @@
 "use client";
 
-import { useId, useState, useTransition } from "react";
-import { ChevronDown, TriangleAlert } from "lucide-react";
+import { useId, useState } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { TriangleAlert } from "lucide-react";
+import { FieldError } from "@/components/ui/field-error";
+import { FormAlert } from "@/components/ui/form-alert";
 import {
   Modal,
   ModalButton,
@@ -10,73 +13,76 @@ import {
   modalFieldClasses,
   modalLabelClasses,
 } from "@/components/ui/modal";
-import { nairaFormat } from "@/lib/data/room-types";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { fieldError } from "@/lib/api/errors";
+import { reservationsApi } from "@/lib/api/reservations";
 import { cn } from "@/lib/utils/cn";
-import { wait } from "@/lib/utils/wait";
-
-const reasons = [
-  "Guest requested cancellation",
-  "Duplicate booking",
-  "Payment not received",
-  "Change of travel plans",
-  "Property unable to host",
-  "Other",
-];
+import { formatMoney } from "../format";
 
 type CancelReservationModalProps = {
   onClose: () => void;
+  reservationId: string;
   title: string;
   meta: string;
   source: string;
-  received: number;
-  receivedLabel: string;
-  onConfirm: (reason: string, note: string) => void;
+  received: number | null;
+  currency: string;
+  onCancelled: () => void;
 };
 
 export function CancelReservationModal({
   onClose,
+  reservationId,
   title,
   meta,
   source,
   received,
-  receivedLabel,
-  onConfirm,
+  currency,
+  onCancelled,
 }: CancelReservationModalProps) {
   const id = useId();
-  const [reason, setReason] = useState(reasons[0]);
+  const { propertyId } = useWorkspace();
+  const [reason, setReason] = useState("");
   const [note, setNote] = useState("");
-  const [pending, startTransition] = useTransition();
+
+  const cancel = useMutation({
+    mutationFn: () =>
+      reservationsApi.cancel(propertyId, reservationId, {
+        reason: reason.trim(),
+        note: note.trim() || undefined,
+      }),
+    onSuccess: onCancelled,
+  });
 
   return (
     <Modal
       onClose={onClose}
-      busy={pending}
+      busy={cancel.isPending}
       size="lg"
       title="Cancel reservation"
       description="Review the booking and payment before cancelling this stay."
     >
       <ModalSummary title={title} meta={meta} aside={source} />
 
+      <FormAlert error={cancel.error} className="mt-4" />
+
       <div className="mt-4">
         <label htmlFor={`${id}-reason`} className={modalLabelClasses}>
           Cancellation reason
         </label>
-        <div className="relative">
-          <select
-            id={`${id}-reason`}
-            value={reason}
-            onChange={(e) => setReason(e.target.value)}
-            className={cn(
-              modalFieldClasses,
-              "cursor-pointer appearance-none pr-9 font-semibold",
-            )}
-          >
-            {reasons.map((item) => (
-              <option key={item}>{item}</option>
-            ))}
-          </select>
-          <ChevronDown className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-ink-muted" />
-        </div>
+        <input
+          id={`${id}-reason`}
+          type="text"
+          required
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+          placeholder="e.g. Guest requested cancellation"
+          className={modalFieldClasses}
+        />
+        <FieldError
+          id={`${id}-reason-error`}
+          message={fieldError(cancel.error, "reason")}
+        />
       </div>
 
       <div className="mt-4">
@@ -105,27 +111,29 @@ export function CancelReservationModal({
           separately.
         </p>
         <div className="mt-3 flex justify-between gap-4 border-t border-[#f7d9a4] pt-3 text-[13px]">
-          <span className="font-semibold text-ink">{receivedLabel}</span>
+          <span className="font-semibold text-ink">
+            Amount already received
+          </span>
           <span className="font-bold text-ink">
-            {nairaFormat.format(received)}
+            {formatMoney(received, currency)}
           </span>
         </div>
       </div>
 
       <ModalFooter>
-        <ModalButton tone="secondary" onClick={onClose} disabled={pending}>
+        <ModalButton
+          tone="secondary"
+          onClick={onClose}
+          disabled={cancel.isPending}
+        >
           Keep reservation
         </ModalButton>
         <ModalButton
           tone="danger"
-          pending={pending}
+          pending={cancel.isPending}
+          disabled={!reason.trim()}
           className="sm:min-w-[156px]"
-          onClick={() =>
-            startTransition(async () => {
-              await wait(900);
-              onConfirm(reason, note.trim());
-            })
-          }
+          onClick={() => cancel.mutate()}
         >
           Cancel reservation
         </ModalButton>

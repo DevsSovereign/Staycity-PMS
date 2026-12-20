@@ -2,7 +2,6 @@ import { Suspense } from "react";
 import type { Metadata } from "next";
 import { TypeRoute } from "@/components/rooms/unit-routes";
 import { PageSpinner } from "@/components/ui/page-spinner";
-import { getApprovedRoomTypes } from "@/lib/data/room-registration";
 
 type Props =
   PageProps<"/properties/[propertyId]/rooms/types/[roomTypeId]/edit">;
@@ -26,7 +25,6 @@ async function Content({ params }: { params: Props["params"] }) {
       key={`${propertyId}-${roomTypeId}`}
       propertyId={propertyId}
       roomTypeId={roomTypeId}
-      roomTypes={getApprovedRoomTypes(propertyId)}
       view="edit"
     />
   );

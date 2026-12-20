@@ -2,7 +2,6 @@ import { Suspense } from "react";
 import type { Metadata } from "next";
 import { RateSchedule } from "@/components/rooms/rate-schedule";
 import { PageSpinner } from "@/components/ui/page-spinner";
-import { getApprovedRoomTypes } from "@/lib/data/room-registration";
 
 type Props =
   PageProps<"/properties/[propertyId]/rooms/rates/[roomTypeId]/standard/[version]">;
@@ -24,10 +23,8 @@ async function Content({ params }: { params: Props["params"] }) {
   return (
     <RateSchedule
       key={`${propertyId}-${roomTypeId}-${version}`}
-      propertyId={propertyId}
-      roomTypes={getApprovedRoomTypes(propertyId)}
       roomTypeId={roomTypeId}
-      version={decodeURIComponent(version)}
+      scheduleId={decodeURIComponent(version)}
     />
   );
 }

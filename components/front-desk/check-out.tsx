@@ -2,86 +2,73 @@
 
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
+import { useMutation } from "@tanstack/react-query";
 import {
   ArrowLeft,
   ArrowRight,
   ChevronRight,
   CircleCheck,
   Clock,
-  Lock,
   Minus,
-  X,
 } from "lucide-react";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { Checkbox } from "@/components/ui/checkbox";
+import { FormAlert } from "@/components/ui/form-alert";
+import { PageSpinner } from "@/components/ui/page-spinner";
+import { fieldError, isApiError } from "@/lib/api/errors";
 import {
+  frontDeskApi,
+  type CheckOutInput,
+  type DeskStayRow,
+} from "@/lib/api/front-desk";
+import { humanize } from "@/lib/api/labels";
+import { reservationsApi, type LedgerEntryInput } from "@/lib/api/reservations";
+import type { OperationStatus } from "@/lib/api/types";
+import { useOperationReference } from "@/lib/api/use-operation";
+import {
+  amount,
+  departureLabel,
   fullDay,
-  naira,
-  paymentMethods,
-  shiftKey,
-} from "@/lib/data/front-desk";
-import {
-  balanceOf,
-  expectedLabel,
-  openRooms,
-  remainingRooms,
+  isUncertain,
+  money,
   stampFull,
-  stayLine,
-  totalOf,
-  type Departure,
-  type DepartureData,
-  type DepartureRoom,
-} from "@/lib/data/front-desk-departures";
-import { useDeskPreview } from "@/lib/front-desk/front-desk-store";
+  stayRange,
+} from "@/lib/front-desk/format";
 import {
-  checkCheckOutStatus,
-  completeCheckOut,
-  deferDeparturePayment,
-  findDeparture,
-  recordDeparturePayment,
-  resumeCheckOut,
-} from "@/lib/front-desk/departures-store";
+  useDeskOverview,
+  useOperationCheck,
+  useRefreshDesk,
+  useStay,
+} from "@/lib/front-desk/queries";
 import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
-import { Spinner } from "./arrival-readiness";
 import {
   Callout,
   DeskDialog,
+  FormRow,
   IconCircle,
   Pill,
+  Spinner,
+  deskHrefs,
   fieldClasses,
-  focusRing,
   primaryAction,
   secondaryAction,
   textLink,
 } from "./front-desk-parts";
 
-type Notice = { title: string; text: string };
-
 type Step =
-  | { kind: "review"; notice?: Notice }
+  | { kind: "review"; notice?: { title: string; text: string } }
   | { kind: "payment" }
   | { kind: "defer" }
   | { kind: "unsettled" }
   | { kind: "confirm" }
-  | { kind: "done"; at: Date; rooms: DepartureRoom[]; final: boolean }
-  | { kind: "taken" }
-  | { kind: "payment-changed"; before: number; after: number }
-  | { kind: "stay-changed"; before: string; after: string }
+  | { kind: "done"; rooms: DeskStayRow[]; final: boolean }
+  | { kind: "blocked"; message: string }
   | { kind: "interrupted" }
   | { kind: "unconfirmed" }
-  | { kind: "not-completed" };
+  | { kind: "not-completed"; message: string | null };
 
-export type CheckOutMode = "check-out" | "status" | "payment";
-
-function initialStep(departure: Departure, mode: CheckOutMode): Step {
-  if (mode === "status" && departure.unconfirmed) {
-    return { kind: "interrupted" };
-  }
-  if (mode === "payment" && balanceOf(departure) > 0) {
-    return { kind: "payment" };
-  }
-  return { kind: "review" };
-}
+export type CheckOutMode = "check-out" | "payment";
 
 function WarningText({ children }: { children: ReactNode }) {
   return <span className="text-xs text-[#b25e09]">{children}</span>;
@@ -91,13 +78,11 @@ function InfoText({ children }: { children: ReactNode }) {
   return <span className="text-xs text-brand-600">{children}</span>;
 }
 
-function StaySummary({ departure }: { departure: Departure }) {
+function StaySummary({ guest, line }: { guest: string; line: string }) {
   return (
     <div className="rounded-lg bg-[#eaf2fb] px-3.5 py-2.5">
-      <p className="text-[13px] font-semibold text-ink">
-        {departure.guest} · {departure.reference}
-      </p>
-      <p className="mt-0.5 text-xs text-ink-muted">{stayLine(departure)}</p>
+      <p className="text-[13px] font-semibold text-ink">{guest}</p>
+      <p className="mt-0.5 text-xs text-ink-muted">{line}</p>
     </div>
   );
 }
@@ -129,12 +114,12 @@ function Line({ label, value }: { label: string; value: string }) {
 
 function OutstandingRow({
   balance,
-  deferred,
+  currency,
 }: {
   balance: number;
-  deferred: boolean;
+  currency: string;
 }) {
-  const paid = balance === 0;
+  const paid = balance <= 0;
   return (
     <div
       className={cn(
@@ -157,17 +142,13 @@ function OutstandingRow({
             paid ? "text-[#167a3e]" : "text-[#b25e09]",
           )}
         >
-          {naira(balance)}
+          {money(balance, currency)}
         </span>
         <Pill
           tone={paid ? "green" : "amber"}
           className={cn("h-5 px-2 text-[11px]", !paid && "bg-[#fde3c2]")}
         >
-          {paid
-            ? "Fully paid"
-            : deferred
-              ? "Payment deferred"
-              : "Partially paid"}
+          {paid ? "Fully paid" : "Partially paid"}
         </Pill>
       </dd>
     </div>
@@ -178,92 +159,206 @@ function SuccessIcon() {
   return <IconCircle icon={CircleCheck} tone="green" size="lg" />;
 }
 
+const emptyPayment = {
+  amount: "",
+  method: "",
+  reference: "",
+  note: "",
+  confirmed: false,
+};
+
 export function CheckOutFlow({
-  date,
-  today,
-  data,
-  reference,
+  rows,
   mode = "check-out",
-  stayHref,
   onClose,
   onViewStay,
   onBackToDepartures,
   standalone = false,
 }: {
-  date: string;
-  today: string;
-  data: DepartureData;
-  reference: string;
+  rows: DeskStayRow[];
   mode?: CheckOutMode;
-  stayHref: string;
   onClose: () => void;
   onViewStay?: () => void;
   onBackToDepartures?: () => void;
   standalone?: boolean;
 }) {
-  const preview = useDeskPreview();
-  const live = findDeparture(data, reference);
-  const [snapshot] = useState(live);
-  const departure = live ?? snapshot;
+  const { propertyId, routeKey, property, can } = useWorkspace();
+  const hrefs = deskHrefs(routeKey);
+  const refresh = useRefreshDesk();
+  const lead = rows[0];
+  const details = useStay(lead.stayId);
+  const overview = useDeskOverview();
+  const op = useOperationReference("OP-FD");
+  const statusCheck = useOperationCheck();
   const [step, setStep] = useState<Step>(() =>
-    departure ? initialStep(departure, mode) : { kind: "review" },
+    mode === "payment" ? { kind: "payment" } : { kind: "review" },
   );
-  const [selected, setSelected] = useState<string[]>(() => {
-    if (!departure) return [];
-    const open = remainingRooms(departure).map((room) => room.id);
-    const suggested = departure.suggested?.filter((id) => open.includes(id));
-    return suggested && suggested.length > 0 ? suggested : open;
-  });
-  const [firstRoom] = useState(() =>
-    departure ? (remainingRooms(departure)[0] ?? departure.rooms[0]) : null,
+  const open = rows.filter((row) => row.status === "CHECKED_IN");
+  const [selected, setSelected] = useState<string[]>(() =>
+    open.map((row) => row.stayId),
   );
-  const [busy, setBusy] = useState(false);
   const [vacated, setVacated] = useState(false);
+  const [departureNote, setDepartureNote] = useState("");
   const [unsettled, setUnsettled] = useState({
     reason: "",
     confirmed: false,
     applied: false,
   });
-  const [payment, setPayment] = useState({
-    amount: "",
-    method: "",
-    reference: "",
-    note: "",
-    confirmed: false,
-  });
-  const [permission, setPermission] = useState(false);
+  const [payment, setPayment] = useState(emptyPayment);
   const [defer, setDefer] = useState({
-    due: "week",
+    amount: "",
+    dueDate: "",
     reason: "",
     confirmed: false,
   });
 
-  if (!departure || !firstRoom) return null;
+  const shortlet = property.propertyKind === "SHORTLET";
+  const Word = shortlet ? "Unit" : "Room";
 
-  const remaining = remainingRooms(departure);
-  const multi = departure.rooms.length > 1;
-  const continuing = multi && remaining.length < departure.rooms.length;
-  const chosen = remaining.filter((room) => selected.includes(room.id));
-  const final = chosen.length === openRooms(departure).length;
-  const balance = balanceOf(departure);
-  const deferredAmount = departure.deferred?.amount ?? 0;
-  const dueNow = final ? Math.max(0, balance - deferredAmount) : 0;
-  const early = departure.checkOut > date;
-  const total = totalOf(departure);
-  const shownRoom =
-    departure.rooms.find((room) => room.id === firstRoom.id) ?? firstRoom;
-  const roomLabel = `Room ${shownRoom.number}`;
+  const ledger = useMutation({
+    mutationFn: (body: LedgerEntryInput) =>
+      reservationsApi.recordEntry(propertyId, lead.reservationId, body),
+  });
 
+  const checkOut = useMutation({
+    mutationFn: (body: CheckOutInput) =>
+      frontDeskApi.checkOut(propertyId, {
+        ...body,
+        operationReference: op.current(),
+      }),
+    onError: async (error) => {
+      op.settle(error);
+      if (isUncertain(error)) {
+        setStep({ kind: "interrupted" });
+        return;
+      }
+      if (isApiError(error) && error.code === "HMS_FD_003") {
+        await refresh();
+        setStep({ kind: "blocked", message: error.message });
+      }
+    },
+  });
+
+  const busy = ledger.isPending || checkOut.isPending || statusCheck.isPending;
   const close = () => {
     if (!busy) onClose();
   };
+
+  if (details.error || !details.data) {
+    return (
+      <DeskDialog
+        title={mode === "payment" ? "Record payment" : "Check out guest"}
+        subtitle={`${lead.guestName} · ${lead.reservationReference}`}
+        onClose={close}
+        size="md"
+        footer={
+          details.error ? (
+            <>
+              <button type="button" onClick={close} className={secondaryAction}>
+                Close
+              </button>
+              <button
+                type="button"
+                disabled={details.isFetching}
+                onClick={() => details.refetch()}
+                className={cn(primaryAction, "min-w-[104px]")}
+              >
+                {details.isFetching ? <Spinner /> : "Try again"}
+              </button>
+            </>
+          ) : undefined
+        }
+      >
+        {details.error ? <FormAlert error={details.error} /> : <PageSpinner />}
+      </DeskDialog>
+    );
+  }
+
+  const stay = details.data;
+  const currency = stay.money.currency;
+  const total = amount(stay.money.total);
+  const received = amount(stay.money.paid);
+  const balance = amount(stay.money.balance);
+  const guest = stay.reservation.leadGuestName || lead.guestName;
+  const reference = stay.reservation.reference;
+  const multi = rows.length > 1;
+  const chosen = open.filter((row) => selected.includes(row.stayId));
+  const final = chosen.length === open.length;
+  const today = overview.data?.date;
+  const early = Boolean(today && stay.dates.checkOutDate > today);
+  const roomNames = (list: DeskStayRow[]) =>
+    list
+      .map((row) => row.assignedRoom?.identifier)
+      .filter(Boolean)
+      .join(", ");
+  const firstRoom = roomNames(chosen.length > 0 ? chosen : rows);
+  const roomLabel = firstRoom ? `${Word} ${firstRoom}` : "";
+  const line = `${reference} · ${roomLabel ? `${roomLabel} · ` : ""}${stayRange(
+    stay.dates.checkInDate,
+    stay.dates.checkOutDate,
+  )}`;
+  const expected = departureLabel(
+    stay.dates.checkOutDate,
+    stay.dates.expectedCheckOutTime ?? property.checkOutTime,
+  );
+
+  const finishPayment = async (title: string, text: string) => {
+    await details.refetch();
+    await refresh();
+    if (standalone) {
+      toast({ title });
+      onClose();
+      return;
+    }
+    setStep({ kind: "review", notice: { title, text } });
+  };
+
+  const submit = () =>
+    checkOut.mutate(
+      {
+        reservationId: lead.reservationId,
+        stayIds: chosen.map((row) => row.stayId),
+        confirmVacated: true,
+        outstandingBalanceReason: unsettled.applied
+          ? unsettled.reason.trim()
+          : undefined,
+        departureNote: departureNote.trim() || undefined,
+      },
+      {
+        onSuccess: async () => {
+          op.settle();
+          setVacated(false);
+          setStep({ kind: "done", rooms: chosen, final });
+          await refresh();
+        },
+      },
+    );
+
+  const runStatus = () =>
+    statusCheck.mutate(op.current(), {
+      onSuccess: async (result: OperationStatus) => {
+        if (result.status === "SUCCEEDED") {
+          op.settle();
+          await refresh();
+          setStep({ kind: "done", rooms: chosen, final });
+        } else if (result.status === "FAILED") {
+          op.settle(new Error());
+          setStep({
+            kind: "not-completed",
+            message: result.failure?.message ?? null,
+          });
+        } else {
+          setStep({ kind: "unconfirmed" });
+        }
+      },
+    });
 
   const viewStay = onViewStay ? (
     <button type="button" onClick={onViewStay} className={primaryAction}>
       View stay
     </button>
   ) : (
-    <Link href={stayHref} className={primaryAction}>
+    <Link href={hrefs.stay(lead.stayId)} className={primaryAction}>
       View stay
     </Link>
   );
@@ -282,57 +377,10 @@ export function CheckOutFlow({
     </button>
   );
 
-  const submit = () => {
-    setBusy(true);
-    setTimeout(() => {
-      const rooms = chosen;
-      const result = completeCheckOut(
-        date,
-        today,
-        reference,
-        rooms.map((room) => room.id),
-        unsettled.applied ? unsettled.reason.trim() : null,
-        balance,
-      );
-      setBusy(false);
-      setVacated(false);
-      if (result.kind === "complete") {
-        setStep({ kind: "done", at: result.at, rooms, final });
-      } else if (result.kind === "payment-changed") {
-        setUnsettled({ reason: "", confirmed: false, applied: false });
-        setStep({
-          kind: "payment-changed",
-          before: result.before,
-          after: result.after,
-        });
-      } else if (result.kind === "stay-changed") {
-        setStep({
-          kind: "stay-changed",
-          before: result.before,
-          after: result.after,
-        });
-      } else {
-        setStep({ kind: result.kind });
-      }
-    }, 900);
-  };
-
-  const runStatus = () => {
-    setBusy(true);
-    setTimeout(() => {
-      const result = checkCheckOutStatus(date, today, reference);
-      setBusy(false);
-      setStep({ kind: result });
-    }, 900);
-  };
-
   if (step.kind === "payment") {
-    const amount = Number(payment.amount);
+    const value = Number(payment.amount);
     const valid =
-      amount > 0 &&
-      payment.method !== "" &&
-      payment.reference.trim() !== "" &&
-      payment.confirmed;
+      value > 0 && payment.method.trim() !== "" && payment.confirmed;
     return (
       <DeskDialog
         title="Record payment"
@@ -349,7 +397,7 @@ export function CheckOutFlow({
               </button>
             )}
             <span className="font-semibold text-ink">
-              {departure.guest} · {departure.reference}
+              {guest} · {reference}
             </span>
           </span>
         }
@@ -358,49 +406,20 @@ export function CheckOutFlow({
         busy={busy}
         footer={
           <>
-            <div className="relative mr-auto">
-              {permission ? (
-                <div
-                  role="alert"
-                  className="absolute bottom-full left-0 mb-3 w-[260px] rounded-lg border border-line bg-surface p-3 shadow-lg shadow-ink/10"
-                >
-                  <div className="flex items-start gap-2.5">
-                    <Lock
-                      className="mt-0.5 size-4 shrink-0 text-brand-500"
-                      strokeWidth={1.75}
-                      aria-hidden="true"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="text-[13px] font-semibold text-ink">
-                        Permission required
-                      </p>
-                      <p className="mt-0.5 text-xs text-ink-muted">
-                        Only the property owner or property manager can defer
-                        payments.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      aria-label="Dismiss"
-                      onClick={() => setPermission(false)}
-                      className={cn(
-                        "flex size-6 items-center justify-center rounded text-ink-muted hover:bg-canvas",
-                        focusRing,
-                      )}
-                    >
-                      <X className="size-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ) : null}
+            {can("payments.defer") && balance > 0 ? (
               <button
                 type="button"
-                onClick={() =>
-                  preview.role === "manager"
-                    ? setStep({ kind: "defer" })
-                    : setPermission((open) => !open)
-                }
-                className={secondaryAction}
+                onClick={() => {
+                  ledger.reset();
+                  setDefer({
+                    amount: String(balance),
+                    dueDate: "",
+                    reason: "",
+                    confirmed: false,
+                  });
+                  setStep({ kind: "defer" });
+                }}
+                className={cn(secondaryAction, "mr-auto")}
               >
                 <Clock
                   className="size-4"
@@ -409,7 +428,7 @@ export function CheckOutFlow({
                 />
                 Defer payment
               </button>
-            </div>
+            ) : null}
             <button
               type="button"
               onClick={() =>
@@ -421,59 +440,40 @@ export function CheckOutFlow({
             </button>
             <button
               type="button"
-              disabled={!valid || busy}
-              aria-busy={busy || undefined}
-              onClick={() => {
-                setBusy(true);
-                setTimeout(() => {
-                  const methodLabel =
-                    paymentMethods.find((m) => m.value === payment.method)
-                      ?.label ?? "POS";
-                  recordDeparturePayment(
-                    date,
-                    today,
-                    reference,
-                    amount,
-                    methodLabel,
-                    payment.reference.trim(),
-                  );
-                  setBusy(false);
-                  if (standalone) {
-                    toast({
-                      title: `Payment recorded successfully · ${naira(amount)} received via ${methodLabel}.`,
-                    });
-                    onClose();
-                    return;
-                  }
-                  setPermission(false);
-                  setPayment({
-                    amount: "",
-                    method: "",
-                    reference: "",
-                    note: "",
-                    confirmed: false,
-                  });
-                  setStep({
-                    kind: "review",
-                    notice: {
-                      title: "Payment recorded",
-                      text: `Payment of ${naira(amount)} recorded. Payment summary updated.`,
+              disabled={!valid || busy || !can("payments.record")}
+              aria-busy={ledger.isPending || undefined}
+              onClick={() =>
+                ledger.mutate(
+                  {
+                    type: "PAYMENT",
+                    amount: value,
+                    method: payment.method.trim(),
+                    reference: payment.reference.trim() || undefined,
+                    description: payment.note.trim() || undefined,
+                  },
+                  {
+                    onSuccess: async () => {
+                      setPayment(emptyPayment);
+                      await finishPayment(
+                        "Payment recorded",
+                        `Payment of ${money(value, currency)} recorded. Payment summary updated.`,
+                      );
                     },
-                  });
-                }, 700);
-              }}
+                  },
+                )
+              }
               className={cn(primaryAction, "min-w-[132px]")}
             >
-              {busy ? <Spinner /> : "Record payment"}
+              {ledger.isPending ? <Spinner /> : "Record payment"}
             </button>
           </>
         }
       >
         <div className="grid grid-cols-3 rounded-lg bg-[#eaf2fb] py-3">
           {[
-            ["Total booking", naira(total), "text-ink"],
-            ["Amount received", naira(departure.received), "text-ink"],
-            ["Outstanding balance", naira(balance), "text-[#d27b14]"],
+            ["Total booking", money(total, currency), "text-ink"],
+            ["Amount received", money(received, currency), "text-ink"],
+            ["Outstanding balance", money(balance, currency), "text-[#d27b14]"],
           ].map(([label, value, color]) => (
             <div
               key={label}
@@ -484,12 +484,19 @@ export function CheckOutFlow({
             </div>
           ))}
         </div>
+        <FormAlert error={ledger.error} className="mt-3" />
         <div className="mt-4 flex flex-col gap-3">
-          <FormRow label="Amount received" required htmlFor="co-amount">
+          <FormRow
+            label="Amount received"
+            required
+            htmlFor="co-amount"
+            error={fieldError(ledger.error, "amount")}
+          >
             <input
               id="co-amount"
               type="number"
               min={0}
+              required
               value={payment.amount}
               onChange={(e) =>
                 setPayment({ ...payment, amount: e.target.value })
@@ -498,27 +505,28 @@ export function CheckOutFlow({
               className={fieldClasses}
             />
           </FormRow>
-          <FormRow label="Payment method" required htmlFor="co-method">
-            <select
+          <FormRow
+            label="Payment method"
+            required
+            htmlFor="co-method"
+            error={fieldError(ledger.error, "method")}
+          >
+            <input
               id="co-method"
+              required
               value={payment.method}
               onChange={(e) =>
                 setPayment({ ...payment, method: e.target.value })
               }
-              className={cn(
-                fieldClasses,
-                payment.method === "" && "text-ink-placeholder",
-              )}
-            >
-              <option value="">Select payment method</option>
-              {paymentMethods.map((method) => (
-                <option key={method.value} value={method.value}>
-                  {method.label}
-                </option>
-              ))}
-            </select>
+              placeholder="Enter payment method"
+              className={fieldClasses}
+            />
           </FormRow>
-          <FormRow label="Transaction reference" required htmlFor="co-ref">
+          <FormRow
+            label="Transaction reference"
+            htmlFor="co-ref"
+            error={fieldError(ledger.error, "reference")}
+          >
             <input
               id="co-ref"
               value={payment.reference}
@@ -559,20 +567,12 @@ export function CheckOutFlow({
   }
 
   if (step.kind === "defer") {
-    const amount = Math.max(0, balance - deferredAmount);
-    const options = [
-      { value: "week", days: 7, label: "7 days after check-out" },
-      { value: "fortnight", days: 14, label: "14 days after check-out" },
-    ].map((option) => ({
-      ...option,
-      due: fullDay(shiftKey(departure.checkOut, option.days)),
-    }));
-    const choice = options.find((o) => o.value === defer.due) ?? options[0];
-    const valid = defer.reason.trim() !== "" && defer.confirmed;
+    const value = Number(defer.amount);
+    const valid = value > 0 && defer.dueDate !== "" && defer.confirmed;
     return (
       <DeskDialog
         title="Defer payment"
-        subtitle={`From check-out · ${departure.guest} · ${departure.reference}`}
+        subtitle={`From check-out · ${guest} · ${reference}`}
         onClose={close}
         size="lg"
         busy={busy}
@@ -588,74 +588,67 @@ export function CheckOutFlow({
             <button
               type="button"
               disabled={!valid || busy}
-              aria-busy={busy || undefined}
-              onClick={() => {
-                setBusy(true);
-                setTimeout(() => {
-                  if (standalone) {
-                    deferDeparturePayment(
-                      date,
-                      today,
-                      reference,
-                      amount,
-                      choice.due,
-                    );
-                    setBusy(false);
-                    toast({
-                      title: `Payment deferred · ${naira(amount)} due on ${choice.due}.`,
-                    });
-                    onClose();
-                    return;
-                  }
-                  deferDeparturePayment(
-                    date,
-                    today,
-                    reference,
-                    amount,
-                    choice.due,
-                  );
-                  setBusy(false);
-                  setStep({
-                    kind: "review",
-                    notice: {
-                      title: "Payment deferred",
-                      text: `${naira(amount)} is now due on ${choice.due}. Check-out can continue.`,
-                    },
-                  });
-                }, 700);
-              }}
+              aria-busy={ledger.isPending || undefined}
+              onClick={() =>
+                ledger.mutate(
+                  {
+                    type: "DEFERRAL",
+                    amount: value,
+                    dueDate: defer.dueDate,
+                    description: defer.reason.trim() || undefined,
+                  },
+                  {
+                    onSuccess: () =>
+                      finishPayment(
+                        "Payment deferred",
+                        `${money(value, currency)} is now due on ${fullDay(defer.dueDate)}.`,
+                      ),
+                  },
+                )
+              }
               className={cn(primaryAction, "min-w-[140px]")}
             >
-              {busy ? <Spinner /> : "Confirm deferral"}
+              {ledger.isPending ? <Spinner /> : "Confirm deferral"}
             </button>
           </>
         }
       >
-        <StaySummary departure={departure} />
+        <StaySummary guest={guest} line={line} />
+        <FormAlert error={ledger.error} className="mt-3" />
         <div className="mt-4 flex flex-col gap-3">
-          <FormRow label="Amount to defer" required htmlFor="co-defer-amount">
+          <FormRow
+            label="Amount to defer"
+            required
+            htmlFor="co-defer-amount"
+            error={fieldError(ledger.error, "amount")}
+          >
             <input
               id="co-defer-amount"
-              value={naira(amount)}
-              disabled
+              type="number"
+              min={0}
+              required
+              value={defer.amount}
+              onChange={(e) => setDefer({ ...defer, amount: e.target.value })}
               className={fieldClasses}
             />
           </FormRow>
-          <FormRow label="New due date" required htmlFor="co-defer-due">
-            <select
+          <FormRow
+            label="New due date"
+            required
+            htmlFor="co-defer-due"
+            error={fieldError(ledger.error, "dueDate")}
+          >
+            <input
               id="co-defer-due"
-              value={defer.due}
-              onChange={(e) => setDefer({ ...defer, due: e.target.value })}
+              type="date"
+              required
+              value={defer.dueDate}
+              min={today}
+              onChange={(e) => setDefer({ ...defer, dueDate: e.target.value })}
               className={fieldClasses}
-            >
-              {options.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label} · {option.due}
-                </option>
-              ))}
-            </select>
+            />
           </FormRow>
-          <FormRow label="Reason" required htmlFor="co-defer-reason">
+          <FormRow label="Reason" htmlFor="co-defer-reason">
             <textarea
               id="co-defer-reason"
               rows={3}
@@ -691,7 +684,7 @@ export function CheckOutFlow({
     return (
       <DeskDialog
         title="Check out with outstanding balance"
-        subtitle={`Step 1 of 2 · ${departure.guest} · ${departure.reference} · ${roomLabel}`}
+        subtitle={`Step 1 of 2 · ${guest} · ${reference}${roomLabel ? ` · ${roomLabel}` : ""}`}
         onClose={close}
         size="lg"
         footer={
@@ -708,6 +701,7 @@ export function CheckOutFlow({
               disabled={!valid}
               onClick={() => {
                 setUnsettled({ ...unsettled, applied: true });
+                setVacated(unsettled.confirmed);
                 setStep({ kind: "confirm" });
               }}
               className={cn(primaryAction, "min-w-[110px]")}
@@ -718,7 +712,10 @@ export function CheckOutFlow({
           </>
         }
       >
-        <Callout tone="warning" title={`${naira(balance)} outstanding`}>
+        <Callout
+          tone="warning"
+          title={`${money(balance, currency)} outstanding`}
+        >
           <WarningText>
             The guest has physically departed without settling the remaining
             balance.
@@ -732,6 +729,7 @@ export function CheckOutFlow({
         </label>
         <input
           id="co-unsettled-reason"
+          required
           value={unsettled.reason}
           onChange={(e) =>
             setUnsettled({ ...unsettled, reason: e.target.value })
@@ -746,7 +744,8 @@ export function CheckOutFlow({
               setUnsettled({ ...unsettled, confirmed: e.target.checked })
             }
           />
-          I confirm the guest has physically vacated {roomLabel}.
+          I confirm the guest has physically vacated{" "}
+          {roomLabel || "the accommodation"}.
         </label>
         <Callout tone="info" className="mt-4">
           <InfoText>
@@ -759,32 +758,25 @@ export function CheckOutFlow({
   }
 
   if (step.kind === "confirm") {
-    const paid = balance === 0;
+    const paid = balance <= 0;
     const several = chosen.length > 1;
-    const left = remaining.length - chosen.length;
-    const blocked = chosen.some((room) => room.blocked);
+    const left = open.length - chosen.length;
     const handover = several
-      ? `Selected rooms will enter the Housekeeping Cleaning Queue. Any maintenance blocker remains unchanged.${
+      ? `Selected ${shortlet ? "units" : "rooms"} will enter the Housekeeping Cleaning Queue. Any maintenance blocker remains unchanged.${
           left > 0
-            ? ` ${left} room stay${left === 1 ? " remains" : "s remain"} active.`
+            ? ` ${left} stay${left === 1 ? " remains" : "s remain"} active.`
             : ""
         }`
-      : `Room ${chosen[0]?.number} will enter the Housekeeping Cleaning Queue. ${
-          blocked
-            ? "The maintenance block remains active."
-            : "Any maintenance blocker remains unchanged."
-        }`;
+      : `${roomLabel || "The room"} will enter the Housekeeping Cleaning Queue. Any maintenance blocker remains unchanged.`;
     const caption = paid
       ? "Payment requirement met"
-      : departure.deferred
-        ? `Payment deferred to ${departure.deferred.due}`
-        : !final
-          ? "Not yet due · remaining stay active"
-          : "Balance remains payable";
+      : !final
+        ? "Not yet due · remaining stay active"
+        : "Balance remains payable";
     return (
       <DeskDialog
         title="Confirm check-out"
-        subtitle={`Step 2 of 2 · ${departure.guest} · ${departure.reference}`}
+        subtitle={`Step 2 of 2 · ${guest} · ${reference}`}
         onClose={close}
         size="lg"
         busy={busy}
@@ -807,18 +799,18 @@ export function CheckOutFlow({
             </button>
             <button
               type="button"
-              disabled={!vacated || busy}
-              aria-busy={busy || undefined}
+              disabled={!vacated || busy || !can("frontdesk.write")}
+              aria-busy={checkOut.isPending || undefined}
               onClick={submit}
               className={cn(primaryAction, "min-w-[170px]")}
             >
-              {busy ? (
+              {checkOut.isPending ? (
                 <Spinner />
               ) : (
                 <>
                   <ArrowRight className="size-4" aria-hidden="true" />
                   {several
-                    ? `Check out ${chosen.length} rooms`
+                    ? `Check out ${chosen.length} ${shortlet ? "units" : "rooms"}`
                     : "Complete check-out"}
                 </>
               )}
@@ -826,7 +818,8 @@ export function CheckOutFlow({
           </>
         }
       >
-        <StaySummary departure={departure} />
+        <StaySummary guest={guest} line={line} />
+        <FormAlert error={checkOut.error} className="mt-3" />
         {early ? (
           <Callout tone="warning" className="mt-3">
             <WarningText>
@@ -848,7 +841,7 @@ export function CheckOutFlow({
                 paid ? "text-[#167a3e]" : "text-[#b25e09]",
               )}
             >
-              {paid ? "Fully paid" : `${naira(balance)} outstanding`}
+              {paid ? "Fully paid" : `${money(balance, currency)} outstanding`}
             </p>
             <p
               className={cn(
@@ -865,34 +858,28 @@ export function CheckOutFlow({
               paid ? "border-success/20" : "border-[#f6d2a5]",
             )}
           >
-            <Line label="Total booking" value={naira(total)} />
-            <Line label="Received" value={naira(departure.received)} />
-            <Line label="Outstanding" value={naira(balance)} />
+            <Line label="Total booking" value={money(total, currency)} />
+            <Line label="Received" value={money(received, currency)} />
+            <Line label="Outstanding" value={money(balance, currency)} />
           </dl>
         </div>
-        <h3 className="mt-4 text-[15px] font-bold text-ink">Room handover</h3>
+        <h3 className="mt-4 text-[15px] font-bold text-ink">{Word} handover</h3>
         <div className="mt-2 overflow-x-auto rounded-lg border border-line">
           <table className="w-full min-w-[440px] border-collapse text-left text-xs">
             <thead>
               <tr className="bg-[#eef1f5] text-ink-muted">
-                {["Room", "Occupancy", "Housekeeping", "Maintenance"].map(
-                  (label) => (
-                    <th
-                      key={label}
-                      scope="col"
-                      className="px-3 py-2 font-medium"
-                    >
-                      {label}
-                    </th>
-                  ),
-                )}
+                {[Word, "Occupancy", "Housekeeping"].map((label) => (
+                  <th key={label} scope="col" className="px-3 py-2 font-medium">
+                    {label}
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody>
-              {chosen.map((room) => (
-                <tr key={room.id} className="border-t border-line">
+              {chosen.map((row) => (
+                <tr key={row.stayId} className="border-t border-line">
                   <td className="px-3 py-2.5 text-[13px] font-semibold text-ink">
-                    {room.number}
+                    {row.assignedRoom?.identifier ?? "—"}
                   </td>
                   <td className="px-3 py-2.5">
                     <span className="flex items-center gap-1.5">
@@ -913,17 +900,6 @@ export function CheckOutFlow({
                       Dirty
                     </Pill>
                   </td>
-                  <td className="px-3 py-2.5">
-                    {room.blocked ? (
-                      <Pill tone="red" className="h-5 px-2 text-[11px]">
-                        Blocked
-                      </Pill>
-                    ) : (
-                      <Pill tone="gray" className="h-5 px-2 text-[11px]">
-                        No blocker
-                      </Pill>
-                    )}
-                  </td>
                 </tr>
               ))}
             </tbody>
@@ -939,19 +915,33 @@ export function CheckOutFlow({
             className="mt-3"
           >
             <WarningText>
-              Management and Finance will be notified. The outstanding balance
-              remains payable.
+              The outstanding balance remains payable and stays visible to
+              Finance.
             </WarningText>
           </Callout>
         ) : null}
+        <label
+          htmlFor="co-departure-note"
+          className="mt-4 block text-xs font-semibold text-ink"
+        >
+          Departure note (optional)
+        </label>
+        <textarea
+          id="co-departure-note"
+          rows={2}
+          value={departureNote}
+          onChange={(event) => setDepartureNote(event.target.value)}
+          placeholder="Record any follow-up about this departure"
+          className={cn(fieldClasses, "mt-1.5 h-auto py-2")}
+        />
         <label className="mt-4 flex items-center gap-2.5 text-[13px] text-ink">
           <Checkbox
             checked={vacated}
             onChange={(e) => setVacated(e.target.checked)}
           />
           {several
-            ? "I confirm that all selected rooms have been vacated."
-            : "I confirm that the selected room has been vacated."}
+            ? `I confirm that all selected ${shortlet ? "units" : "rooms"} have been vacated.`
+            : `I confirm that the selected ${shortlet ? "unit" : "room"} has been vacated.`}
         </label>
       </DeskDialog>
     );
@@ -959,62 +949,9 @@ export function CheckOutFlow({
 
   if (step.kind === "done") {
     const several = step.rooms.length > 1;
-    const after = departure.rooms.filter((room) => room.checkedOut).length;
-    const left = departure.rooms.length - after;
-    const paid = balance === 0;
-    const notes: ReactNode[] = [];
-    if (!paid && departure.deferred) {
-      notes.push(
-        <Callout key="deferred" tone="warning">
-          <WarningText>
-            {naira(balance)} remains outstanding. Payment is deferred to{" "}
-            {departure.deferred.due}.
-          </WarningText>
-        </Callout>,
-      );
-    } else if (!paid) {
-      notes.push(
-        <Callout key="owing" tone="warning">
-          <WarningText>
-            {naira(balance)} remains outstanding.{" "}
-            {step.final
-              ? "Management and Finance have been notified."
-              : "The balance remains on the active reservation."}
-          </WarningText>
-        </Callout>,
-      );
-    }
-    if (!step.final) {
-      notes.push(
-        <Callout key="partial" tone="info">
-          <InfoText>
-            {after} of {departure.rooms.length} rooms checked out. {left} room
-            {left === 1 ? " remains" : "s remain"} occupied; reservation stays
-            active.
-          </InfoText>
-        </Callout>,
-      );
-    } else if (multi && step.rooms.length < departure.rooms.length) {
-      notes.push(
-        <Callout key="all" tone="info" icon={CircleCheck}>
-          <InfoText>
-            All {departure.rooms.length} room stays have been checked out.
-            Reservation is complete.
-          </InfoText>
-        </Callout>,
-      );
-    }
-    notes.push(
-      <Callout key="queue" tone="info">
-        <InfoText>
-          {several
-            ? "Rooms have been added to the Housekeeping Cleaning Queue."
-            : "Room has been added to the Housekeeping Cleaning Queue."}
-        </InfoText>
-      </Callout>,
-    );
-    const hour = String(step.at.getHours()).padStart(2, "0");
-    const minute = String(step.at.getMinutes()).padStart(2, "0");
+    const left = open.length - step.rooms.length;
+    const paid = balance <= 0;
+    const names = roomNames(step.rooms);
     return (
       <DeskDialog
         title={
@@ -1023,11 +960,13 @@ export function CheckOutFlow({
         subtitle={
           <span className="flex flex-col gap-1">
             <span className="text-ink">
-              {departure.guest} · {departure.reference}
+              {guest} · {reference}
             </span>
-            <span className="text-xs">
-              Actual check-out: {stampFull(`${date}T${hour}:${minute}`)}
-            </span>
+            {stay.dates.actualCheckOutAt ? (
+              <span className="text-xs">
+                Actual check-out: {stampFull(stay.dates.actualCheckOutAt)}
+              </span>
+            ) : null}
           </span>
         }
         icon={<SuccessIcon />}
@@ -1043,14 +982,14 @@ export function CheckOutFlow({
       >
         <div className="rounded-lg bg-[#eaf2fb] px-4 py-3 text-center">
           <p className="text-xl font-bold text-ink">
-            {several
-              ? `Rooms ${step.rooms.map((room) => room.number).join(", ")}`
-              : `Room ${step.rooms[0]?.number}`}
+            {names
+              ? `${Word}${several ? "s" : ""} ${names}`
+              : step.rooms[0]?.offerName}
           </p>
           <p className="mt-0.5 text-xs text-ink-muted">
             {several
-              ? `${step.rooms.length} room stays completed`
-              : step.rooms[0]?.typeName}
+              ? `${step.rooms.length} stays completed`
+              : step.rooms[0]?.offerName}
           </p>
         </div>
         <dl className="mt-4 grid grid-cols-3 border-y border-line py-3 text-center">
@@ -1074,11 +1013,7 @@ export function CheckOutFlow({
                 tone={paid ? "green" : "amber"}
                 className="h-5 px-2 text-[11px]"
               >
-                {paid
-                  ? "Fully paid"
-                  : departure.deferred
-                    ? "Payment deferred"
-                    : "Partially paid"}
+                {paid ? "Fully paid" : "Partially paid"}
               </Pill>,
             ],
           ].map(([label, value]) => (
@@ -1088,16 +1023,39 @@ export function CheckOutFlow({
             </div>
           ))}
         </dl>
-        <div className="mt-4 flex flex-col gap-2.5 text-left">{notes}</div>
+        <div className="mt-4 flex flex-col gap-2.5 text-left">
+          {!paid ? (
+            <Callout tone="warning">
+              <WarningText>
+                {money(balance, currency)} remains outstanding.
+              </WarningText>
+            </Callout>
+          ) : null}
+          {!step.final ? (
+            <Callout tone="info">
+              <InfoText>
+                {left} stay{left === 1 ? " remains" : "s remain"} in-house; the
+                reservation stays active.
+              </InfoText>
+            </Callout>
+          ) : null}
+          <Callout tone="info">
+            <InfoText>
+              {several
+                ? `${shortlet ? "Units" : "Rooms"} have been added to the Housekeeping Cleaning Queue.`
+                : `${Word} has been added to the Housekeeping Cleaning Queue.`}
+            </InfoText>
+          </Callout>
+        </div>
       </DeskDialog>
     );
   }
 
-  if (step.kind === "taken") {
+  if (step.kind === "blocked") {
     return (
       <DeskDialog
-        title="Guest already checked out"
-        subtitle={`${departure.guest} · ${departure.reference} · ${roomLabel}`}
+        title="Check-out cannot continue"
+        subtitle={`${guest} · ${reference}${roomLabel ? ` · ${roomLabel}` : ""}`}
         onClose={close}
         size="md"
         footer={
@@ -1108,120 +1066,13 @@ export function CheckOutFlow({
         }
       >
         <Callout tone="info">
-          <InfoText>
-            This stay was already checked out by another staff member. No
-            further check-out is required.
-          </InfoText>
+          <InfoText>{step.message}</InfoText>
         </Callout>
         <div className="mt-3">
           <Facts
             rows={[
-              [
-                "Check-out status",
-                <Pill key="s" tone="green" className="h-5 px-2 text-[11px]">
-                  Checked out
-                </Pill>,
-              ],
-              [
-                "Actual check-out",
-                departure.checkedOutAt
-                  ? stampFull(departure.checkedOutAt)
-                  : "—",
-              ],
-              ["Performed by", departure.checkedOutBy ?? "—"],
-            ]}
-          />
-        </div>
-      </DeskDialog>
-    );
-  }
-
-  if (step.kind === "payment-changed") {
-    return (
-      <DeskDialog
-        title="Payment summary has changed"
-        subtitle={`${departure.guest} · ${departure.reference} · ${roomLabel}`}
-        onClose={close}
-        size="md"
-        footer={
-          <>
-            <button
-              type="button"
-              onClick={close}
-              className={cn(secondaryAction, "mr-auto")}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={() => setStep({ kind: "review" })}
-              className={primaryAction}
-            >
-              Review updated balance
-            </button>
-          </>
-        }
-      >
-        <Callout tone="warning">
-          <WarningText>
-            A charge or payment was updated while you were reviewing this stay.
-            Check the latest balance before continuing.
-          </WarningText>
-        </Callout>
-        <div className="mt-3">
-          <Facts
-            rows={[
-              ["Previously reviewed balance", naira(step.before)],
-              [
-                "Updated balance",
-                <span key="u" className="text-[#b25e09]">
-                  {naira(step.after)}
-                </span>,
-              ],
-            ]}
-          />
-        </div>
-      </DeskDialog>
-    );
-  }
-
-  if (step.kind === "stay-changed") {
-    return (
-      <DeskDialog
-        title="Stay details have changed"
-        subtitle={`${departure.guest} · ${departure.reference}`}
-        onClose={close}
-        size="md"
-        footer={
-          <>
-            <button
-              type="button"
-              onClick={close}
-              className={cn(secondaryAction, "mr-auto")}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={() => setStep({ kind: "review" })}
-              className={primaryAction}
-            >
-              Review stay
-            </button>
-          </>
-        }
-      >
-        <Callout tone="warning">
-          <WarningText>
-            The room assignment or stay information changed after this review
-            began. Review the current stay before checking out.
-          </WarningText>
-        </Callout>
-        <div className="mt-3">
-          <Facts
-            rows={[
-              ["Previously reviewed room", step.before],
-              ["Current assigned room", step.after],
+              ["Stay status", humanize(stay.status)],
+              ["Actual check-out", stampFull(stay.dates.actualCheckOutAt)],
             ]}
           />
         </div>
@@ -1238,7 +1089,7 @@ export function CheckOutFlow({
             ? "Unable to confirm check-out"
             : "Check-out status still unconfirmed"
         }
-        subtitle={`${departure.guest} · ${departure.reference} · ${roomLabel}`}
+        subtitle={`${guest} · ${reference}${roomLabel ? ` · ${roomLabel}` : ""}`}
         onClose={close}
         size="md"
         busy={busy}
@@ -1248,11 +1099,11 @@ export function CheckOutFlow({
             <button
               type="button"
               disabled={busy}
-              aria-busy={busy || undefined}
+              aria-busy={statusCheck.isPending || undefined}
               onClick={runStatus}
               className={cn(primaryAction, "min-w-[130px]")}
             >
-              {busy ? (
+              {statusCheck.isPending ? (
                 <Spinner />
               ) : first ? (
                 "Check status"
@@ -1263,7 +1114,8 @@ export function CheckOutFlow({
           </>
         }
       >
-        <Callout tone="warning">
+        <FormAlert error={statusCheck.error ?? checkOut.error} />
+        <Callout tone="warning" className="mt-3">
           <WarningText>
             {first
               ? "We could not confirm whether this check-out was completed. Check the latest status before trying again."
@@ -1279,9 +1131,7 @@ export function CheckOutFlow({
                   Status unconfirmed
                 </Pill>,
               ],
-              first
-                ? ["Room", `${shownRoom.number} · ${shownRoom.typeName}`]
-                : ["Reservation", departure.reference],
+              ["Reservation", reference],
             ]}
           />
         </div>
@@ -1293,7 +1143,7 @@ export function CheckOutFlow({
     return (
       <DeskDialog
         title="Check-out was not completed"
-        subtitle={`${departure.guest} · ${departure.reference} · ${roomLabel}`}
+        subtitle={`${guest} · ${reference}${roomLabel ? ` · ${roomLabel}` : ""}`}
         onClose={close}
         size="md"
         footer={
@@ -1301,10 +1151,7 @@ export function CheckOutFlow({
             {backToDepartures}
             <button
               type="button"
-              onClick={() => {
-                resumeCheckOut(date, today, reference);
-                setStep({ kind: "review" });
-              }}
+              onClick={() => setStep({ kind: "review" })}
               className={primaryAction}
             >
               Review check-out
@@ -1314,38 +1161,19 @@ export function CheckOutFlow({
       >
         <Callout tone="info">
           <InfoText>
-            The system confirmed that the stay is still checked in. You can
-            safely review and retry check-out.
+            {step.message ??
+              "The system confirmed that the stay is still checked in. You can safely review and retry check-out."}
           </InfoText>
         </Callout>
-        <div className="mt-3">
-          <Facts
-            rows={[
-              [
-                "Stay status",
-                <Pill key="s" tone="green" className="h-5 px-2 text-[11px]">
-                  Checked in
-                </Pill>,
-              ],
-              [
-                "Occupancy",
-                <Pill key="o" tone="blue" className="h-5 px-2 text-[11px]">
-                  Occupied
-                </Pill>,
-              ],
-            ]}
-          />
-        </div>
       </DeskDialog>
     );
   }
 
-  const canContinue = chosen.length > 0 && dueNow === 0;
   const partialSelection = multi && !final;
   return (
     <DeskDialog
       title={
-        continuing
+        multi && open.length < rows.length
           ? "Continue check-out"
           : multi
             ? "Check out guests"
@@ -1365,7 +1193,7 @@ export function CheckOutFlow({
           </button>
           <button
             type="button"
-            disabled={!canContinue}
+            disabled={chosen.length === 0 || !can("frontdesk.write")}
             onClick={() => {
               setVacated(false);
               setStep({ kind: "confirm" });
@@ -1378,26 +1206,32 @@ export function CheckOutFlow({
         </>
       }
     >
-      <StaySummary departure={departure} />
+      <StaySummary guest={guest} line={line} />
       <dl className="mt-3 grid grid-cols-2 gap-3">
         <div>
           <dt className="text-xs text-ink-muted">Booking source</dt>
           <dd className="mt-0.5 text-[13px] font-semibold text-ink">
-            {departure.source}
+            {humanize(stay.reservation.source)}
           </dd>
         </div>
         <div>
           <dt className="text-xs text-ink-muted">Expected check-out</dt>
           <dd className="mt-0.5 text-[13px] font-semibold text-ink">
-            {expectedLabel(departure)}
+            {expected}
           </dd>
         </div>
       </dl>
 
-      {early ? (
+      {stay.notice ? (
+        <Callout tone="warning" className="mt-3">
+          <WarningText>{stay.notice}</WarningText>
+        </Callout>
+      ) : null}
+
+      {early && today ? (
         <Callout tone="warning" title="Early departure" className="mt-3">
           <WarningText>
-            Actual departure: {fullDay(date)}. The guest is leaving before the
+            Actual departure: {fullDay(today)}. The guest is leaving before the
             booked departure date. Existing charges and refund rules remain
             unchanged.
           </WarningText>
@@ -1407,7 +1241,7 @@ export function CheckOutFlow({
       {multi ? (
         <>
           <h3 className="mt-4 text-[15px] font-bold text-ink">
-            Select rooms checking out
+            Select {shortlet ? "units" : "rooms"} checking out
           </h3>
           <div className="mt-2 overflow-x-auto rounded-lg border border-line">
             <table className="w-full min-w-[440px] border-collapse text-left text-xs">
@@ -1417,7 +1251,7 @@ export function CheckOutFlow({
                     Select
                   </th>
                   <th scope="col" className="px-3 py-2 font-medium">
-                    Room / room type
+                    {Word} / type
                   </th>
                   <th scope="col" className="w-32 px-3 py-2 font-medium">
                     Stay status
@@ -1425,36 +1259,34 @@ export function CheckOutFlow({
                 </tr>
               </thead>
               <tbody>
-                {departure.rooms.map((room) => {
-                  const picked = selected.includes(room.id);
+                {rows.map((row) => {
+                  const live = row.status === "CHECKED_IN";
+                  const picked = selected.includes(row.stayId);
                   return (
                     <tr
-                      key={room.id}
+                      key={row.stayId}
                       className={cn(
                         "border-t border-line",
-                        picked &&
-                          room.checkedIn &&
-                          !room.checkedOut &&
-                          "bg-brand-50/70",
+                        picked && live && "bg-brand-50/70",
                       )}
                     >
                       <td className="px-3 py-2.5">
-                        {room.checkedOut || !room.checkedIn ? (
+                        {!live ? (
                           <span
-                            aria-label={`Room ${room.number} cannot be selected`}
+                            aria-label={`${row.offerName} cannot be selected`}
                             className="flex size-[18px] items-center justify-center rounded border border-line bg-[#f2f4f7] text-ink-subtle"
                           >
                             <Minus className="size-3" aria-hidden="true" />
                           </span>
                         ) : (
                           <Checkbox
-                            aria-label={`Select Room ${room.number}`}
+                            aria-label={`Select ${row.assignedRoom?.identifier ?? row.offerName}`}
                             checked={picked}
                             onChange={(e) =>
                               setSelected((current) =>
                                 e.target.checked
-                                  ? [...current, room.id]
-                                  : current.filter((id) => id !== room.id),
+                                  ? [...current, row.stayId]
+                                  : current.filter((id) => id !== row.stayId),
                               )
                             }
                           />
@@ -1464,31 +1296,24 @@ export function CheckOutFlow({
                         <p
                           className={cn(
                             "text-[13px] font-semibold",
-                            room.checkedOut || !room.checkedIn
-                              ? "text-ink-muted"
-                              : "text-ink",
+                            live ? "text-ink" : "text-ink-muted",
                           )}
                         >
-                          Room {room.number}
+                          {row.assignedRoom
+                            ? `${Word} ${row.assignedRoom.identifier}`
+                            : "—"}
                         </p>
                         <p className="text-[11px] text-ink-subtle">
-                          {room.typeName} · {room.adults} adults
+                          {row.offerName}
                         </p>
                       </td>
                       <td className="px-3 py-2.5">
-                        {!room.checkedIn ? (
-                          <Pill tone="amber" className="h-5 px-2 text-[11px]">
-                            Awaiting check-in
-                          </Pill>
-                        ) : room.checkedOut ? (
-                          <Pill tone="gray" className="h-5 px-2 text-[11px]">
-                            Checked out
-                          </Pill>
-                        ) : (
-                          <Pill tone="green" className="h-5 px-2 text-[11px]">
-                            Checked in
-                          </Pill>
-                        )}
+                        <Pill
+                          tone={live ? "green" : "gray"}
+                          className="h-5 px-2 text-[11px]"
+                        >
+                          {humanize(row.status)}
+                        </Pill>
                       </td>
                     </tr>
                   );
@@ -1497,7 +1322,8 @@ export function CheckOutFlow({
             </table>
           </div>
           <p className="mt-2 text-xs font-semibold text-brand-500">
-            {chosen.length} of {remaining.length} remaining rooms selected
+            {chosen.length} of {open.length} remaining{" "}
+            {shortlet ? "units" : "rooms"} selected
           </p>
         </>
       ) : null}
@@ -1506,32 +1332,9 @@ export function CheckOutFlow({
         Reservation payment summary
       </h3>
       <dl className="mt-2 rounded-lg border border-line px-3 py-2">
-        {multi ? null : (
-          <div className="border-b border-line pb-1.5">
-            <Line
-              label="Accommodation"
-              value={naira(departure.accommodation)}
-            />
-            <Line
-              label="Additional charges"
-              value={naira(departure.additional)}
-            />
-            <Line label="Taxes and fees" value={naira(departure.taxes)} />
-          </div>
-        )}
-        <div className={multi ? "" : "pt-1.5"}>
-          <Line label="Total booking" value={naira(total)} />
-          <Line label="Amount received" value={naira(departure.received)} />
-        </div>
-        <OutstandingRow
-          balance={balance}
-          deferred={Boolean(departure.deferred)}
-        />
-        {multi && balance > 0 ? (
-          <div className="pt-1">
-            <Line label="Due now" value={naira(dueNow)} />
-          </div>
-        ) : null}
+        <Line label="Total booking" value={money(total, currency)} />
+        <Line label="Amount received" value={money(received, currency)} />
+        <OutstandingRow balance={balance} currency={currency} />
       </dl>
 
       <div className="mt-3 flex flex-col gap-2.5">
@@ -1540,18 +1343,23 @@ export function CheckOutFlow({
             <InfoText>{step.notice.text}</InfoText>
           </Callout>
         ) : null}
-        {dueNow > 0 ? (
+        {balance > 0 && final ? (
           <>
             <Callout
               tone="warning"
               action={
-                <button
-                  type="button"
-                  onClick={() => setStep({ kind: "payment" })}
-                  className={cn(secondaryAction, "h-9")}
-                >
-                  Record payment
-                </button>
+                can("payments.record") ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      ledger.reset();
+                      setStep({ kind: "payment" });
+                    }}
+                    className={cn(secondaryAction, "h-9")}
+                  >
+                    Record payment
+                  </button>
+                ) : undefined
               }
             >
               <WarningText>
@@ -1568,45 +1376,15 @@ export function CheckOutFlow({
             </button>
           </>
         ) : null}
-        {partialSelection && balance > 0 && !departure.deferred ? (
-          <Callout tone="info">
-            <InfoText>
-              The remaining balance is due at final room check-out. It stays on
-              the active reservation.
-            </InfoText>
-          </Callout>
-        ) : null}
         {partialSelection ? (
           <Callout tone="info">
             <InfoText>
-              Only the selected rooms will be checked out. The other room stays
-              remain active.
+              Only the selected {shortlet ? "units" : "rooms"} will be checked
+              out. The other stays remain active.
             </InfoText>
           </Callout>
         ) : null}
       </div>
     </DeskDialog>
-  );
-}
-
-function FormRow({
-  label,
-  required = false,
-  htmlFor,
-  children,
-}: {
-  label: string;
-  required?: boolean;
-  htmlFor: string;
-  children: ReactNode;
-}) {
-  return (
-    <div className="grid items-center gap-1.5 sm:grid-cols-[150px_minmax(0,1fr)]">
-      <label htmlFor={htmlFor} className="text-[13px] font-semibold text-ink">
-        {label}
-        {required ? <span className="text-ink"> *</span> : null}
-      </label>
-      {children}
-    </div>
   );
 }

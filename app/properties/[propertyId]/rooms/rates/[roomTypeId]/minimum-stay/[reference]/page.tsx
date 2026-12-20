@@ -2,7 +2,6 @@ import { Suspense } from "react";
 import type { Metadata } from "next";
 import { OverrideDetail } from "@/components/rooms/override-detail";
 import { PageSpinner } from "@/components/ui/page-spinner";
-import { getApprovedRoomTypes } from "@/lib/data/room-registration";
 
 type Props =
   PageProps<"/properties/[propertyId]/rooms/rates/[roomTypeId]/minimum-stay/[reference]">;
@@ -24,10 +23,8 @@ async function Content({ params }: { params: Props["params"] }) {
   return (
     <OverrideDetail
       key={`${propertyId}-${roomTypeId}-${reference}`}
-      propertyId={propertyId}
-      roomTypes={getApprovedRoomTypes(propertyId)}
       roomTypeId={roomTypeId}
-      reference={decodeURIComponent(reference)}
+      restrictionId={decodeURIComponent(reference)}
     />
   );
 }

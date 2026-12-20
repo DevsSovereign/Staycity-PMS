@@ -3,229 +3,185 @@
 import { useState } from "react";
 import { CircleCheck, Info, LoaderCircle, TriangleAlert } from "lucide-react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { confirmedOn, holdsOn } from "@/lib/data/availability-records";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
 import {
-  blockReasonLabels,
-  countWord,
-  dayLabel,
-  joinAnd,
-  nightCount,
-  shiftDay,
-  stayRange,
-} from "@/lib/data/restriction-records";
+  maintenanceApi,
+  maintenanceKeys,
+  type BlockedDatesInput,
+} from "@/lib/api/operations";
+import { useOperationReference } from "@/lib/api/use-operation";
+import { nightCount, stayRange } from "@/lib/rooms/format";
 import {
-  pluralRoomType,
-  type ApprovedRoomType,
-  type RegisteredRoom,
-} from "@/lib/data/room-registration";
-import { recordRoomEvent } from "@/lib/rooms/physical-room-store";
-import {
-  setRoomBlocks,
-  useRegisteredRooms,
-  useToday,
-} from "@/lib/rooms/registration-store";
-import {
-  createRestriction,
-  setBlockDraft,
-  updateRestriction,
-  useBlockDraft,
-  type BlockDraft,
-} from "@/lib/rooms/restriction-store";
-import { useRoomTypeList } from "@/lib/rooms/room-type-store";
-import { useAccount } from "@/lib/settings/settings-store";
+  conditionLabel,
+  offerName,
+  useInventoryRefresh,
+  useOffer,
+} from "@/lib/rooms/inventory";
 import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
-import { daysBetween, parseDateKey } from "@/lib/utils/dates";
-import { wait } from "@/lib/utils/wait";
-import { RestrictionBlockModal } from "./restriction-modals";
+import { humanize } from "@/lib/api/labels";
+import { Checkbox } from "../ui/checkbox";
+import { FormAlert } from "../ui/form-alert";
+import { LoadError } from "../ui/load-error";
+import { PageSpinner } from "../ui/page-spinner";
+import {
+  RestrictionBlockModal,
+  blocksHref,
+  type BlockDraftParams,
+} from "./restriction-modals";
 import { outlineButton, primaryButton } from "./room-parts";
 import { Breadcrumb, Pill, cardClasses } from "./type-parts";
 
 const buttonSize = "h-10 min-w-[150px] px-4 text-[13px]";
 
-function covers(room: RegisteredRoom, night: string) {
-  return Boolean(
-    room.block && room.block.from <= night && night < room.block.until,
-  );
-}
-
-export function useBlockImpact(propertyId: string, draft: BlockDraft | null) {
-  const rooms = useRegisteredRooms(propertyId);
-  const today = useToday();
-  if (!draft || !today) return [];
-  const typeRooms = rooms.filter(
-    (room) => room.roomTypeId === draft.roomTypeId,
-  );
-  const capacity = typeRooms.length;
-  return Array.from(
-    { length: nightCount(draft.from, draft.until) },
-    (_, index) => {
-      const night = shiftDay(draft.from, index);
-      const offset = daysBetween(parseDateKey(today), parseDateKey(night));
-      const confirmed =
-        offset <= 0
-          ? typeRooms.filter((room) => room.occupied).length
-          : confirmedOn(draft.roomTypeId, offset, capacity);
-      const holds = offset > 0 ? holdsOn(draft.roomTypeId, offset) : 0;
-      const other = typeRooms.filter(
-        (room) => !draft.roomIds.includes(room.id) && covers(room, night),
-      ).length;
-      const added = draft.roomIds.length;
-      const after = capacity - confirmed - holds - other - added;
-      return { night, capacity, confirmed, holds, other, added, after };
-    },
-  );
-}
-
-function nightList(keys: string[]) {
-  const dates = keys.map(parseDateKey);
-  if (dates.every((date) => date.getMonth() === dates[0].getMonth())) {
-    const days = dates.map((date) => String(date.getDate()));
-    days[days.length - 1] = dayLabel(keys[keys.length - 1]);
-    return joinAnd(days);
-  }
-  return joinAnd(keys.map(dayLabel));
-}
-
 const columns = [
-  "Night",
-  "Capacity",
-  "Confirmed",
-  "Active holds",
-  "Other blocks",
-  "New block",
-  "After block",
+  "Room",
+  "Condition",
+  "Occupancy",
+  "Already closed",
+  "Booked",
   "Result",
 ];
 
-export function BlockReview({
-  propertyId,
-  roomTypes,
-}: {
-  propertyId: string;
-  roomTypes: ApprovedRoomType[];
-}) {
-  const router = useRouter();
-  const account = useAccount();
-  const today = useToday();
-  const draft = useBlockDraft(propertyId);
-  const rooms = useRegisteredRooms(propertyId);
-  const typeList = useRoomTypeList(propertyId, roomTypes);
-  const impact = useBlockImpact(propertyId, draft);
-  const [editing, setEditing] = useState(false);
-  const [pending, setPending] = useState(false);
-  const roomsHref = `/properties/${propertyId}/rooms`;
-  const blocksHref = `${roomsHref}/blocks`;
+function useDraft(): BlockDraftParams | null {
+  const params = useSearchParams();
+  const offerId = params.get("offerId");
+  const startDate = params.get("startDate");
+  const endDate = params.get("endDate");
+  const reason = params.get("reason");
+  if (!offerId || !startDate || !endDate || !reason) return null;
+  return {
+    offerId,
+    spaceIds: (params.get("spaceIds") ?? "").split(",").filter(Boolean),
+    startDate,
+    endDate,
+    reason,
+    isPrivateUse: params.get("isPrivateUse") === "1",
+  };
+}
 
-  const crumbs = [
-    { label: "Rooms & Inventory", href: roomsHref },
-    { label: "Room status & blocks", href: blocksHref },
-    { label: "Block dates" },
-  ];
+function toInput(draft: BlockDraftParams, isPrivateUse: boolean) {
+  const body: BlockedDatesInput = {
+    startDate: draft.startDate,
+    endDate: draft.endDate,
+    reason: draft.reason,
+    isPrivateUse,
+  };
+  if (draft.spaceIds.length) body.spaceIds = draft.spaceIds;
+  else body.offerId = draft.offerId;
+  return body;
+}
 
-  if (!draft || !today)
+export function BlockReview({ propertyId }: { propertyId: string }) {
+  const draft = useDraft();
+  const listHref = blocksHref(propertyId);
+  if (!draft)
     return (
       <div className="flex flex-1 flex-col items-center justify-center px-4 py-16 text-center">
         <p className="text-xl font-bold text-ink">No block to review</p>
         <p className="mt-1 text-sm text-ink-muted">
           Start from Block dates to check the impact of a new block.
         </p>
-        <Link
-          href={blocksHref}
-          className={cn(primaryButton, buttonSize, "mt-4")}
-        >
+        <Link href={listHref} className={cn(primaryButton, buttonSize, "mt-4")}>
           Room status &amp; blocks
         </Link>
       </div>
     );
-
-  const typeName =
-    typeList.find((type) => type.id === draft.roomTypeId)?.name ?? "Room";
-  const targets = rooms.filter((room) => draft.roomIds.includes(room.id));
-  const conflicts = impact.filter((row) => row.after < 0);
-  const nights = nightCount(draft.from, draft.until);
-  const scope =
-    targets.length === 1
-      ? `Room ${targets[0].name} · ${typeName}`
-      : `${targets.length} ${pluralRoomType(typeName)}`;
-  const minimum = Math.min(...impact.map((row) => row.after));
-  const conflictRequired = conflicts.map(
-    (row) => row.confirmed + row.holds + row.other + row.added,
+  return (
+    <Review key={JSON.stringify(draft)} propertyId={propertyId} draft={draft} />
   );
-  const sameRequired = conflictRequired.every(
-    (value) => value === conflictRequired[0],
-  );
+}
 
-  const save = async () => {
-    setPending(true);
-    await wait(1000);
-    const block = {
-      from: draft.from,
-      until: draft.until,
-      reason: draft.reason,
-      note: draft.note || undefined,
-    };
-    const references = targets.map((room) => {
-      if (draft.editing) {
-        updateRestriction(propertyId, draft.editing, {
-          from: draft.from,
-          until: draft.until,
-          blockReason: draft.reason,
-          reason: blockReasonLabels[draft.reason],
-          note: draft.note || undefined,
-        });
-        return draft.editing;
-      }
-      return createRestriction(propertyId, "BLK", today, {
-        kind: "block",
-        roomKey: room.id,
-        roomTypeId: room.roomTypeId,
-        blockReason: draft.reason,
-        reason: blockReasonLabels[draft.reason],
-        note: draft.note || undefined,
-        from: draft.from,
-        until: draft.until,
-        channel: "all",
-        source: "inventory",
-        createdBy: account.name,
-        createdAt: new Date().toISOString(),
-      });
-    });
-    setRoomBlocks(propertyId, draft.roomIds, block);
-    targets.forEach((room, index) =>
-      recordRoomEvent(propertyId, room.id, {
-        kind: "inventory",
-        icon: "block",
-        title: draft.editing ? "Block updated" : "Dates blocked",
-        summary: `${references[index]} · ${blockReasonLabels[draft.reason]}`,
-        by: account.name,
-        role: "Property Manager",
-        changes: [
-          {
-            label: "Restricted nights",
-            value: stayRange(draft.from, draft.until),
-          },
-          { label: "Reason", value: blockReasonLabels[draft.reason] },
-        ],
-        reason: draft.note || undefined,
+function Review({
+  propertyId,
+  draft,
+}: {
+  propertyId: string;
+  draft: BlockDraftParams;
+}) {
+  const router = useRouter();
+  const workspace = useWorkspace();
+  const refresh = useInventoryRefresh();
+  const op = useOperationReference("OP-BLOCK");
+  const offer = useOffer(draft.offerId);
+  const [privateUse, setPrivateUse] = useState(draft.isPrivateUse);
+  const [editing, setEditing] = useState(false);
+  const roomsHref = `/properties/${propertyId}/rooms`;
+  const listHref = blocksHref(propertyId);
+  const input = toInput(draft, privateUse);
+
+  const impact = useQuery({
+    queryKey: [
+      ...maintenanceKeys.all(workspace.propertyId),
+      "blocked-dates-impact",
+      input,
+    ],
+    queryFn: () =>
+      maintenanceApi.blockedDatesImpact(workspace.propertyId, input),
+  });
+
+  const save = useMutation({
+    mutationFn: () =>
+      maintenanceApi.blockDates(workspace.propertyId, {
+        ...input,
+        operationReference: op.current(),
       }),
+    onSuccess: async (result) => {
+      op.settle();
+      await refresh();
+      const rooms = impact.data?.roomCount ?? 0;
+      toast({
+        title: "Block saved",
+        description: `${rooms === 1 ? "1 room is" : `${rooms} rooms are`} restricted for ${stayRange(draft.startDate, draft.endDate)}.`,
+        tone: "success",
+      });
+      const reference =
+        typeof result?.reference === "string" ? result.reference : null;
+      router.push(
+        reference ? `${listHref}/${encodeURIComponent(reference)}` : listHref,
+      );
+    },
+    onError: (error) => op.settle(error),
+  });
+
+  const crumbs = [
+    { label: "Rooms & Inventory", href: roomsHref },
+    { label: "Room status & blocks", href: listHref },
+    { label: "Block dates" },
+  ];
+
+  if (impact.isPending) return <PageSpinner />;
+  if (impact.error)
+    return (
+      <LoadError
+        error={impact.error}
+        onRetry={() => impact.refetch()}
+        retrying={impact.isFetching}
+      />
     );
-    toast({
-      title: draft.editing ? "Block updated" : "Block saved",
-      description: `${references[0]} restricts ${targets.length === 1 ? `Room ${targets[0].name}` : `${targets.length} rooms`} for ${nights} ${nights === 1 ? "night" : "nights"}.`,
-      tone: "success",
-    });
-    setBlockDraft(propertyId, null);
-    router.push(`${blocksHref}/${references[0]}`);
-  };
+
+  const result = impact.data;
+  const typeName = offer.data ? offerName(offer.data) : "Room";
+  const nights = nightCount(draft.startDate, draft.endDate);
+  const conflicts = [...new Set([...result.conflicts, ...result.shortfalls])];
+  const canSave =
+    result.canClose || (privateUse && result.privateUseWouldOverride);
+  const scope =
+    result.rooms.length === 1
+      ? `Room ${result.rooms[0].identifier} · ${typeName}`
+      : `${result.roomCount} rooms · ${typeName}`;
+  const bookedBy = new Map(
+    result.bookedRooms.map((room) => [room.spaceId, room.references]),
+  );
 
   return (
     <div className="flex flex-1 flex-col px-4 pt-5 pb-10 sm:px-6">
       <Breadcrumb separator="slash" items={crumbs} />
       <header className="mt-2">
         <h1 className="text-heading font-bold text-ink">
-          {conflicts.length ? "Block cannot be saved" : "Review block impact"}
+          {canSave ? "Review block impact" : "Block cannot be saved"}
         </h1>
         <p className="mt-1 text-sm text-ink-muted">
           Check commitments across every affected night before applying a new
@@ -242,21 +198,21 @@ export function BlockReview({
         <div>
           <p className="text-[13px] font-semibold text-brand-700">{scope}</p>
           <p className="mt-0.5 text-xs text-ink-muted">
-            {stayRange(draft.from, draft.until)} · {nights}{" "}
-            {nights === 1 ? "night" : "nights"} ·{" "}
-            {blockReasonLabels[draft.reason]}
+            {stayRange(draft.startDate, draft.endDate)} · {nights}{" "}
+            {nights === 1 ? "night" : "nights"} · {draft.reason}
           </p>
         </div>
       </div>
 
       <section className={cn(cardClasses, "mt-5")}>
-        <h2 className="text-lg font-bold text-ink">Night-by-night impact</h2>
+        <h2 className="text-lg font-bold text-ink">Room-by-room impact</h2>
         <p className="mt-0.5 text-[13px] text-ink-muted">
-          Capacity is calculated from existing registered inventory,
-          commitments, holds and distinct blockers.
+          {result.alreadyClosedCount
+            ? `${result.alreadyClosedCount} of ${result.roomCount} rooms are already closed over these dates.`
+            : `${result.roomCount} ${result.roomCount === 1 ? "room" : "rooms"} would be closed.`}
         </p>
         <div className="mt-4 overflow-x-auto">
-          <table className="w-full min-w-[760px] text-left text-[13px]">
+          <table className="w-full min-w-[680px] text-left text-[13px]">
             <thead>
               <tr className="bg-canvas text-xs text-ink-muted">
                 {columns.map((column, index) => (
@@ -275,31 +231,38 @@ export function BlockReview({
               </tr>
             </thead>
             <tbody>
-              {impact.map((row) => (
-                <tr
-                  key={row.night}
-                  className="border-b border-line last:border-b-0"
-                >
-                  <td className="px-3 py-4 font-semibold text-ink">
-                    {dayLabel(row.night)}
-                  </td>
-                  <td className="px-3 py-4 text-ink">{row.capacity}</td>
-                  <td className="px-3 py-4 text-ink">{row.confirmed}</td>
-                  <td className="px-3 py-4 text-ink">{row.holds}</td>
-                  <td className="px-3 py-4 text-ink">{row.other}</td>
-                  <td className="px-3 py-4 text-ink">{row.added}</td>
-                  <td className="px-3 py-4 font-bold text-ink">
-                    {Math.max(0, row.after)}
-                  </td>
-                  <td className="px-3 py-4">
-                    {row.after < 0 ? (
-                      <Pill tone="red">Conflict</Pill>
-                    ) : (
-                      <Pill tone="green">Fits</Pill>
-                    )}
-                  </td>
-                </tr>
-              ))}
+              {result.rooms.map((room) => {
+                const booked = bookedBy.get(room.spaceId) ?? [];
+                return (
+                  <tr
+                    key={room.spaceId}
+                    className="border-b border-line last:border-b-0"
+                  >
+                    <td className="px-3 py-4 font-semibold text-ink">
+                      Room {room.identifier}
+                    </td>
+                    <td className="px-3 py-4 text-ink">
+                      {conditionLabel(room.condition)}
+                    </td>
+                    <td className="px-3 py-4 text-ink">
+                      {humanize(room.occupancy)}
+                    </td>
+                    <td className="px-3 py-4 text-ink">
+                      {room.alreadyClosed ? "Yes" : "No"}
+                    </td>
+                    <td className="px-3 py-4 text-ink">
+                      {booked.length ? booked.join(", ") : "—"}
+                    </td>
+                    <td className="px-3 py-4">
+                      {booked.length ? (
+                        <Pill tone="red">Conflict</Pill>
+                      ) : (
+                        <Pill tone="green">Fits</Pill>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -313,23 +276,16 @@ export function BlockReview({
               strokeWidth={1.75}
               aria-hidden="true"
             />
-            <div>
-              <p className="text-[13px] font-semibold text-danger">
-                Insufficient capacity on{" "}
-                {nightList(conflicts.map((row) => row.night))}
-              </p>
-              <p className="mt-0.5 text-xs text-ink-muted">
-                {sameRequired ? "" : "Up to "}
-                {Math.max(...conflictRequired)} rooms would be committed or
-                restricted against {conflicts[0].capacity} registered rooms
-                {sameRequired && conflicts.length > 1
-                  ? " on each night"
-                  : sameRequired
-                    ? ` on ${dayLabel(conflicts[0].night)}`
-                    : " on the busiest night"}
-                . The block has not been saved.
-              </p>
-            </div>
+            <ul className="flex flex-col gap-1">
+              {conflicts.map((line) => (
+                <li
+                  key={line}
+                  className="text-[13px] font-semibold text-danger"
+                >
+                  {line}
+                </li>
+              ))}
+            </ul>
           </div>
         ) : (
           <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-success/20 bg-success-50 px-4 py-3">
@@ -343,27 +299,61 @@ export function BlockReview({
                 No current capacity conflict
               </p>
               <p className="mt-0.5 text-xs text-ink-muted">
-                {countWord(minimum)} {typeName}{" "}
-                {minimum === 1 ? "room remains" : "rooms remain"} available on
-                each affected night. Availability will be checked again when you
-                save.
+                Availability will be checked again when you save.
               </p>
             </div>
           </div>
         )}
+        {result.privateUseWouldOverride && !result.canClose ? (
+          <label className="mt-4 flex items-center gap-2.5 text-[13px] font-semibold text-ink">
+            <Checkbox
+              checked={privateUse}
+              onChange={(event) => setPrivateUse(event.target.checked)}
+            />
+            Record as owner or private use despite the conflicts
+          </label>
+        ) : null}
       </section>
 
       <section className={cn(cardClasses, "mt-5")}>
         <h2 className="text-lg font-bold text-ink">
-          {conflicts.length ? "Next step" : "Before saving"}
+          {canSave ? "Before saving" : "Next step"}
         </h2>
         <p className="mt-2 text-[13px] text-ink-muted">
-          {conflicts.length
-            ? `Change the room or dates, or review the existing reservations. Choosing another ${typeName} room does not fix a room-type capacity shortage. A valid active hold is also protected.`
-            : "Existing reservations and holds will not be moved or cancelled. The selected nights are reserved from sale immediately; physical restriction activates at the planned start."}
+          {canSave
+            ? "Existing reservations and holds will not be moved or cancelled. The selected nights are reserved from sale immediately; physical restriction activates at the planned start."
+            : `Change the room or dates, or review the existing reservations. Choosing another ${typeName} room does not fix a room-type capacity shortage. A valid active hold is also protected.`}
         </p>
+        <FormAlert error={save.error} className="mt-4" />
         <div className="mt-5 flex flex-wrap justify-end gap-3">
-          {conflicts.length ? (
+          {canSave ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setEditing(true)}
+                disabled={save.isPending}
+                className={cn(outlineButton, buttonSize, "border-brand-500/50")}
+              >
+                Back
+              </button>
+              <button
+                type="button"
+                onClick={() => save.mutate()}
+                disabled={save.isPending || !workspace.can("maintenance.write")}
+                aria-busy={save.isPending || undefined}
+                className={cn(primaryButton, buttonSize)}
+              >
+                {save.isPending ? (
+                  <LoaderCircle
+                    className="size-4 animate-spin"
+                    aria-label="Loading"
+                  />
+                ) : (
+                  "Save block"
+                )}
+              </button>
+            </>
+          ) : (
             <>
               <Link
                 href={`/properties/${propertyId}/reservations`}
@@ -379,33 +369,6 @@ export function BlockReview({
                 Edit block
               </button>
             </>
-          ) : (
-            <>
-              <button
-                type="button"
-                onClick={() => setEditing(true)}
-                disabled={pending}
-                className={cn(outlineButton, buttonSize, "border-brand-500/50")}
-              >
-                Back
-              </button>
-              <button
-                type="button"
-                onClick={save}
-                disabled={pending}
-                aria-busy={pending || undefined}
-                className={cn(primaryButton, buttonSize)}
-              >
-                {pending ? (
-                  <LoaderCircle
-                    className="size-4 animate-spin"
-                    aria-label="Loading"
-                  />
-                ) : (
-                  "Save block"
-                )}
-              </button>
-            </>
           )}
         </div>
       </section>
@@ -413,10 +376,9 @@ export function BlockReview({
       {editing ? (
         <RestrictionBlockModal
           propertyId={propertyId}
-          types={typeList}
-          rooms={rooms}
+          initialOfferId={draft.offerId}
+          initialSpaceId={draft.spaceIds[0]}
           initialDraft={draft}
-          title={draft.editing ? "Edit block" : "Block dates"}
           onClose={() => setEditing(false)}
         />
       ) : null}

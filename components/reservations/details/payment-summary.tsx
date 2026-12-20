@@ -2,13 +2,11 @@
 
 import { useState } from "react";
 import { ChevronRight } from "lucide-react";
-import type { Payment } from "@/lib/data/reservation-details";
-import { nairaFormat } from "@/lib/data/room-types";
+import { humanize } from "@/lib/api/labels";
+import type { Ledger } from "@/lib/api/reservations";
 import { cn } from "@/lib/utils/cn";
-import { formatDate, parseDateKey } from "@/lib/utils/dates";
+import { formatKey, formatMoney, formatStamp } from "../format";
 import { Card, Pill, textButton } from "./detail-card";
-
-const money = (amount: number) => nairaFormat.format(amount);
 
 function Row({
   label,
@@ -30,47 +28,55 @@ function Row({
 }
 
 type PaymentSummaryProps = {
-  nights: number;
-  roomCharges: number;
-  taxes: number;
-  total: number;
-  received: number;
-  due: number;
-  badge: { label: string; className: string };
-  payments: Payment[];
+  ledger: Ledger;
+  badge: { label: string; className: string } | null;
 };
 
-export function PaymentSummary({
-  nights,
-  roomCharges,
-  taxes,
-  total,
-  received,
-  due,
-  badge,
-  payments,
-}: PaymentSummaryProps) {
+export function PaymentSummary({ ledger, badge }: PaymentSummaryProps) {
   const [open, setOpen] = useState(false);
+  const money = (value: unknown) =>
+    formatMoney(
+      value === null || value === undefined ? null : Number(value),
+      ledger.currency,
+    );
+  const charges = ledger.entries.filter((entry) => entry.type === "CHARGE");
+  const history = ledger.entries.filter((entry) => entry.type !== "CHARGE");
 
   return (
     <Card title="Payment summary">
-      <dl className="mt-4 flex flex-col gap-2.5 border-t border-line pt-4">
-        <Row
-          label={`Room charges · ${nights} ${nights === 1 ? "night" : "nights"}`}
-          value={money(roomCharges)}
-        />
-        <Row label="Taxes and fees" value={money(taxes)} />
-      </dl>
-      <dl className="mt-3 flex flex-col gap-2.5 border-t border-line pt-3">
-        <Row label="Amount received" value={money(received)} />
-        <Row label="Due on arrival" value={money(due)} strong />
+      {charges.length ? (
+        <dl className="mt-4 flex flex-col gap-2.5 border-t border-line pt-4">
+          {charges.map((entry) => (
+            <Row
+              key={entry.id}
+              label={entry.description ?? humanize(entry.type)}
+              value={money(entry.amount)}
+            />
+          ))}
+        </dl>
+      ) : null}
+      <dl
+        className={cn(
+          "flex flex-col gap-2.5 border-t border-line",
+          charges.length ? "mt-3 pt-3" : "mt-4 pt-4",
+        )}
+      >
+        <Row label="Amount received" value={money(ledger.paidAmount)} />
+        <Row label="Balance due" value={money(ledger.balance)} strong />
+        {ledger.paymentDueDate ? (
+          <Row label="Payment due" value={formatKey(ledger.paymentDueDate)} />
+        ) : null}
       </dl>
       <div className="mt-3 border-t border-line pt-3">
         <div className="flex items-center justify-between gap-3">
           <p className="text-[13px] text-ink-muted">Total Amount</p>
-          <Pill className={badge.className}>{badge.label}</Pill>
+          {badge ? (
+            <Pill className={badge.className}>{badge.label}</Pill>
+          ) : null}
         </div>
-        <p className="mt-1 text-2xl font-bold text-ink">{money(total)}</p>
+        <p className="mt-1 text-2xl font-bold text-ink">
+          {money(ledger.totalAmount)}
+        </p>
       </div>
       <button
         type="button"
@@ -84,25 +90,31 @@ export function PaymentSummary({
         />
       </button>
       {open ? (
-        payments.length ? (
+        history.length ? (
           <ul className="mt-3 flex flex-col gap-2">
-            {payments.map((payment) => (
-              <li
-                key={payment.label}
-                className="flex items-start justify-between gap-3 rounded-lg bg-canvas px-3 py-2.5 text-xs"
-              >
-                <div>
-                  <p className="font-semibold text-ink">{payment.label}</p>
-                  <p className="mt-0.5 text-ink-muted">
-                    {formatDate(parseDateKey(payment.date))} · {payment.time} ·{" "}
-                    {payment.method}
+            {history.map((entry) => {
+              const stamp = formatStamp(entry.recordedAt);
+              return (
+                <li
+                  key={entry.id}
+                  className="flex items-start justify-between gap-3 rounded-lg bg-canvas px-3 py-2.5 text-xs"
+                >
+                  <div>
+                    <p className="font-semibold text-ink">
+                      {entry.description ?? humanize(entry.type)}
+                    </p>
+                    <p className="mt-0.5 text-ink-muted">
+                      {[stamp.date, stamp.time, entry.method]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
+                  </div>
+                  <p className="font-semibold text-ink">
+                    {money(entry.amount)}
                   </p>
-                </div>
-                <p className="font-semibold text-ink">
-                  {money(payment.amount)}
-                </p>
-              </li>
-            ))}
+                </li>
+              );
+            })}
           </ul>
         ) : (
           <p className="mt-3 rounded-lg bg-canvas px-3 py-2.5 text-xs text-ink-muted">

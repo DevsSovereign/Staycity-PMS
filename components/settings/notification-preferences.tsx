@@ -1,91 +1,128 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Checkbox } from "@/components/ui/checkbox";
+import { FormAlert } from "@/components/ui/form-alert";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { humanize } from "@/lib/api/labels";
 import {
-  saveNotificationPreferences,
-  useAccount,
-  type NotificationCategory,
-  type NotificationPreferences as Preferences,
-} from "@/lib/settings/settings-store";
+  settingsApi,
+  settingsKeys,
+  type NotificationPreference,
+  type NotificationPreferenceRow,
+} from "@/lib/api/settings";
 import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
-import { wait } from "@/lib/utils/wait";
 import {
   CardHeading,
   FormActions,
   Notice,
   Pill,
+  QueryState,
   SettingsCard,
   SettingsPage,
+  useSettingsBase,
 } from "./settings-parts";
 
-const categories: {
-  key: NotificationCategory;
-  title: string;
-  description: string;
-}[] = [
-  {
-    key: "reservations",
-    title: "Reservation updates",
-    description: "Routine booking changes",
-  },
-  {
-    key: "housekeeping",
-    title: "Housekeeping updates",
-    description: "Routine task completion",
-  },
-  {
-    key: "maintenance",
-    title: "Maintenance updates",
-    description: "Non-actionable status changes",
-  },
-  {
-    key: "property",
-    title: "Property updates",
-    description: "General configuration updates",
-  },
-];
-
 const channels = [
-  { key: "inApp", label: "In-app" },
-  { key: "email", label: "Email" },
+  { key: "IN_APP", label: "In-app" },
+  { key: "EMAIL", label: "Email" },
 ] as const;
 
-export function NotificationPreferences({
-  propertyId,
-}: {
-  propertyId: string;
-}) {
+type Category = {
+  key: string;
+  title: string;
+  description: string | null;
+  mandatory: boolean;
+};
+
+const cellKey = (category: string, channel: string) => `${category}|${channel}`;
+
+function categoriesOf(rows: NotificationPreferenceRow[]) {
+  const categories: Category[] = [];
+  for (const row of rows) {
+    const existing = categories.find((item) => item.key === row.category);
+    if (existing) {
+      existing.mandatory ||= row.mandatory;
+      continue;
+    }
+    categories.push({
+      key: row.category,
+      title: row.label ?? humanize(row.category),
+      description: row.description,
+      mandatory: row.mandatory,
+    });
+  }
+  return categories;
+}
+
+export function NotificationPreferences() {
+  const { propertyId } = useWorkspace();
+  const preferencesQuery = useQuery({
+    queryKey: settingsKeys.notifications(propertyId),
+    queryFn: () => settingsApi.notificationPreferences(propertyId),
+  });
+
+  if (!preferencesQuery.data) {
+    return (
+      <SettingsPage
+        crumb="Notification preferences"
+        title="Notification preferences"
+        description="Choose which optional updates you receive. Changes affect your account, not your team."
+      >
+        <QueryState query={preferencesQuery} />
+      </SettingsPage>
+    );
+  }
+  return <PreferencesForm rows={preferencesQuery.data} />;
+}
+
+function PreferencesForm({ rows }: { rows: NotificationPreferenceRow[] }) {
   const router = useRouter();
-  const saved = useAccount().notifications;
-  const [draft, setDraft] = useState<Preferences>(saved);
-  const [pending, startTransition] = useTransition();
-  const changed = JSON.stringify(draft) !== JSON.stringify(saved);
+  const queryClient = useQueryClient();
+  const { propertyId } = useWorkspace();
+  const base = useSettingsBase();
+  const saved = new Map(
+    rows.map((row) => [cellKey(row.category, row.channel), row]),
+  );
+  const [draft, setDraft] = useState(
+    () =>
+      new Map(
+        rows.map((row) => [cellKey(row.category, row.channel), row.enabled]),
+      ),
+  );
+  const categories = categoriesOf(rows);
+  const required = categories.filter((category) => category.mandatory);
+  const optional = categories.filter((category) => !category.mandatory);
 
-  const toggle = (category: NotificationCategory, channel: "inApp" | "email") =>
-    setDraft((current) => ({
-      ...current,
-      [category]: {
-        ...current[category],
-        [channel]: !current[category][channel],
-      },
-    }));
+  const changed: NotificationPreference[] = [...draft.entries()]
+    .filter(([key, enabled]) => saved.get(key)?.enabled !== enabled)
+    .map(([key, enabled]) => {
+      const row = saved.get(key)!;
+      return { category: row.category, channel: row.channel, enabled };
+    });
 
-  const save = () =>
-    startTransition(async () => {
-      await wait(900);
-      saveNotificationPreferences(draft);
+  const save = useMutation({
+    mutationFn: () =>
+      settingsApi.updateNotificationPreferences(propertyId, changed),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: settingsKeys.notifications(propertyId),
+      });
       toast({
         title: "Notification preferences saved",
         description: "Optional updates will use the channels you selected.",
       });
-    });
+    },
+  });
+
+  const toggle = (key: string) =>
+    setDraft((current) => new Map(current).set(key, !current.get(key)));
 
   return (
     <SettingsPage
-      propertyId={propertyId}
       crumb="Notification preferences"
       title="Notification preferences"
       description="Choose which optional updates you receive. Changes affect your account, not your team."
@@ -97,7 +134,9 @@ export function NotificationPreferences({
         />
         <p className="mt-3 flex flex-wrap items-center gap-3 text-xs text-ink-muted">
           <Pill tone="gray">Always enabled</Pill>
-          Required notifications cannot be disabled here.
+          {required.length
+            ? required.map((category) => category.title).join(", ")
+            : "Required notifications cannot be disabled here."}
         </p>
       </SettingsCard>
 
@@ -128,28 +167,47 @@ export function NotificationPreferences({
               </tr>
             </thead>
             <tbody>
-              {categories.map((category) => (
+              {optional.map((category) => (
                 <tr key={category.key} className="border-b border-line">
                   <th scope="row" className="px-3 py-3 font-normal">
                     <span className="block font-semibold text-ink">
                       {category.title}
                     </span>
-                    <span className="mt-0.5 block text-xs text-ink-muted">
-                      {category.description}
-                    </span>
+                    {category.description ? (
+                      <span className="mt-0.5 block text-xs text-ink-muted">
+                        {category.description}
+                      </span>
+                    ) : null}
                   </th>
-                  {channels.map((channel) => (
-                    <td key={channel.key} className="px-3 py-3 text-center">
-                      <Checkbox
-                        checked={draft[category.key][channel.key]}
-                        disabled={pending}
-                        onChange={() => toggle(category.key, channel.key)}
-                        aria-label={`${category.title}: ${channel.label}`}
-                      />
-                    </td>
-                  ))}
+                  {channels.map((channel) => {
+                    const key = cellKey(category.key, channel.key);
+                    return (
+                      <td key={channel.key} className="px-3 py-3 text-center">
+                        {draft.has(key) ? (
+                          <Checkbox
+                            checked={draft.get(key) ?? false}
+                            disabled={save.isPending}
+                            onChange={() => toggle(key)}
+                            aria-label={`${category.title}: ${channel.label}`}
+                          />
+                        ) : (
+                          <span className="text-ink-muted">—</span>
+                        )}
+                      </td>
+                    );
+                  })}
                 </tr>
               ))}
+              {optional.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={channels.length + 1}
+                    className="px-3 py-8 text-center text-xs text-ink-muted"
+                  >
+                    There are no optional notifications to configure.
+                  </td>
+                </tr>
+              ) : null}
             </tbody>
           </table>
         </div>
@@ -160,12 +218,14 @@ export function NotificationPreferences({
         alerts. Property relevance and recipient permissions still apply.
       </Notice>
 
+      <FormAlert error={save.error} className="mt-4" />
+
       <FormActions
         submitLabel="Save changes"
-        onCancel={() => router.push(`/properties/${propertyId}/settings`)}
-        onSubmit={save}
-        pending={pending}
-        disabled={!changed}
+        onCancel={() => router.push(base)}
+        onSubmit={() => save.mutate()}
+        pending={save.isPending}
+        disabled={changed.length === 0}
       />
     </SettingsPage>
   );

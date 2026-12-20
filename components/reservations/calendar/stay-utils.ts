@@ -1,27 +1,34 @@
-import type { Reservation, ReservationStatus } from "@/lib/data/reservations";
-import { parseDateKey } from "@/lib/utils/dates";
+import type { AvailabilityDay } from "@/lib/api/rates";
+import type { CalendarStay } from "@/lib/api/reservations";
+import { parseDateKey, toDateKey } from "@/lib/utils/dates";
 
-export const barTones: Record<ReservationStatus, string> = {
-  confirmed: "border-brand-500 bg-brand-50",
-  "checked-in": "border-success bg-success-50",
-  "checked-out": "border-ink-placeholder bg-[#f2f4f7] text-ink-muted",
-  cancelled: "border-danger bg-[#fdecec]",
-  "no-show": "border-[#b45309] bg-[#fef6e7]",
+export const barTones: Record<string, string> = {
+  PENDING: "border-brand-500 bg-brand-50",
+  CHECKED_IN: "border-success bg-success-50",
+  CHECKED_OUT: "border-ink-placeholder bg-[#f2f4f7] text-ink-muted",
+  NO_SHOW: "border-[#b45309] bg-[#fef6e7]",
 };
 
-export const calendarStatuses: ReservationStatus[] = [
-  "confirmed",
-  "checked-in",
-  "checked-out",
-];
-
-export function isOnCalendar(reservation: Reservation) {
-  return calendarStatuses.includes(reservation.status);
+export function barTone(stay: CalendarStay) {
+  return barTones[stay.stayStatus] ?? barTones.PENDING;
 }
 
-export function occupiesNight(reservation: Reservation, night: Date) {
-  return (
-    parseDateKey(reservation.checkIn) <= night &&
-    parseDateKey(reservation.checkOut) > night
-  );
+export function stayStatusLabel(stay: CalendarStay) {
+  return stay.stayStatus === "PENDING"
+    ? stay.reservationStatus
+    : stay.stayStatus;
+}
+
+export function occupiesNight(stay: CalendarStay, night: Date) {
+  return parseDateKey(stay.from) <= night && parseDateKey(stay.until) > night;
+}
+
+export type AvailabilityIndex = Map<string, Map<string, AvailabilityDay>>;
+
+export function freeOn(
+  availability: AvailabilityIndex | null,
+  offerId: string,
+  day: Date,
+) {
+  return availability?.get(offerId)?.get(toDateKey(day)) ?? null;
 }

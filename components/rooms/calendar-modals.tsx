@@ -1,7 +1,8 @@
 "use client";
 
-import { useId, useState, useTransition } from "react";
-import { CalendarDays, Check, Plus } from "lucide-react";
+import { useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { CalendarDays, Check } from "lucide-react";
 import {
   Modal,
   ModalButton,
@@ -9,233 +10,76 @@ import {
   modalFieldClasses,
   modalLabelClasses,
 } from "@/components/ui/modal";
-import { SelectMenu } from "@/components/ui/select-menu";
-import { currentUser } from "@/lib/data/current-user";
-import {
-  formatDayKey,
-  formatStayRange,
-  nightsBetween,
-  pluralRoomType,
-  type ApprovedRoomType,
-} from "@/lib/data/room-registration";
-import { confirmCalendar, recordBooking } from "@/lib/rooms/registration-store";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { fieldError } from "@/lib/api/errors";
+import { setupApi, setupKeys, type SetupRecords } from "@/lib/api/setup";
+import { dateKey } from "@/lib/rooms/format";
 import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
-import { addDays, toDateKey } from "@/lib/utils/dates";
-import { wait } from "@/lib/utils/wait";
-import { DateField } from "../reservations/new/date-field";
+import { FormAlert } from "../ui/form-alert";
 import { focusRing } from "../maintenance/maintenance-parts";
 import { ModalIcon } from "./block-dates-modal";
 
-const roomLabel = (count: number, name: string) =>
-  `${count} ${count === 1 ? name : pluralRoomType(name)}`;
-
-type RecordBookingModalProps = {
-  propertyId: string;
-  roomTypes: ApprovedRoomType[];
-  available: (roomTypeId: string, night: string) => number;
-  onClose: () => void;
-};
-
-export function RecordBookingModal({
-  propertyId,
-  roomTypes,
-  available,
-  onClose,
-}: RecordBookingModalProps) {
-  const id = useId();
-  const [guest, setGuest] = useState("");
-  const [typeId, setTypeId] = useState(roomTypes[0]?.id ?? "");
-  const [rooms, setRooms] = useState(1);
-  const [checkIn, setCheckIn] = useState<Date | null>(null);
-  const [checkOut, setCheckOut] = useState<Date | null>(null);
-  const [pending, startTransition] = useTransition();
-
-  const roomType = roomTypes.find((type) => type.id === typeId);
-  const inKey = checkIn ? toDateKey(checkIn) : null;
-  const outKey = checkOut ? toDateKey(checkOut) : null;
-  const nights = inKey && outKey ? nightsBetween(inKey, outKey) : 0;
-
-  let shortage: { night: string; free: number } | null = null;
-  if (checkIn && nights > 0 && roomType) {
-    for (let index = 0; index < nights; index += 1) {
-      const night = toDateKey(addDays(checkIn, index));
-      const free = available(roomType.id, night);
-      if (free < rooms) {
-        shortage = { night, free: Math.max(free, 0) };
-        break;
-      }
-    }
-  }
-
-  const ready =
-    guest.trim().length > 0 &&
-    Boolean(roomType) &&
-    rooms > 0 &&
-    nights > 0 &&
-    !shortage &&
-    !pending;
-
-  const save = () =>
-    startTransition(async () => {
-      if (!roomType || !inKey || !outKey) return;
-      await wait(800);
-      recordBooking(propertyId, {
-        guest: guest.trim(),
-        roomTypeId: roomType.id,
-        rooms,
-        checkIn: inKey,
-        checkOut: outKey,
-      });
-      toast({
-        title: "Booking recorded",
-        description: `${guest.trim()} · ${roomLabel(rooms, roomType.name)}, ${formatStayRange(inKey, outKey)}.`,
-      });
-      onClose();
-    });
-
-  return (
-    <Modal
-      onClose={onClose}
-      busy={pending}
-      size="lg"
-      icon={<ModalIcon icon={Plus} />}
-      title="Record existing booking"
-      description="Add a stay that was booked before opening on Marketplace so those rooms aren't sold twice."
-    >
-      <div className="flex flex-col gap-4 border-t border-line pt-4">
-        <div>
-          <label htmlFor={`${id}-guest`} className={modalLabelClasses}>
-            Guest name
-          </label>
-          <input
-            id={`${id}-guest`}
-            type="text"
-            value={guest}
-            onChange={(e) => setGuest(e.target.value)}
-            placeholder="e.g. Kemi Ajayi"
-            className={modalFieldClasses}
-          />
-        </div>
-        <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_140px]">
-          <div>
-            <p className={modalLabelClasses}>Room type</p>
-            <SelectMenu
-              floating
-              label="Room type"
-              value={typeId}
-              onChange={setTypeId}
-              options={roomTypes.map((type) => ({
-                value: type.id,
-                label: type.name,
-              }))}
-              className="[&>button]:h-10"
-            />
-          </div>
-          <div>
-            <label htmlFor={`${id}-rooms`} className={modalLabelClasses}>
-              Rooms
-            </label>
-            <input
-              id={`${id}-rooms`}
-              type="number"
-              min={1}
-              value={rooms}
-              onChange={(e) =>
-                setRooms(Math.max(1, Math.floor(Number(e.target.value)) || 1))
-              }
-              className={modalFieldClasses}
-            />
-          </div>
-        </div>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <DateField
-            label="Check-in"
-            value={checkIn}
-            floating
-            onChange={(value) => {
-              setCheckIn(value);
-              if (checkOut && checkOut <= value) setCheckOut(null);
-            }}
-            className="sm:w-full"
-          />
-          <DateField
-            label="Check-out"
-            value={checkOut}
-            rangeStart={checkIn}
-            minDate={checkIn ? addDays(checkIn, 1) : null}
-            floating
-            onChange={setCheckOut}
-            className="sm:w-full"
-          />
-        </div>
-        {shortage && roomType ? (
-          <p className="rounded-lg bg-[#fef3e6] px-3.5 py-3 text-xs font-semibold text-[#b25e09]">
-            Only {roomLabel(shortage.free, roomType.name)}{" "}
-            {shortage.free === 1 ? "is" : "are"} free on the night of{" "}
-            {formatDayKey(shortage.night)}.
-          </p>
-        ) : ready && roomType && inKey && outKey ? (
-          <p className="flex items-center gap-2 rounded-lg bg-brand-50 px-3.5 py-3 text-xs font-semibold text-brand-700">
-            <CalendarDays className="size-4 shrink-0" strokeWidth={1.75} />
-            {roomLabel(rooms, roomType.name)} will be held for {nights}{" "}
-            {nights === 1 ? "night" : "nights"},{" "}
-            {formatStayRange(inKey, outKey)}.
-          </p>
-        ) : null}
-      </div>
-      <ModalFooter>
-        <ModalButton tone="secondary" onClick={onClose} disabled={pending}>
-          Cancel
-        </ModalButton>
-        <ModalButton pending={pending} disabled={!ready} onClick={save}>
-          Save booking
-        </ModalButton>
-      </ModalFooter>
-    </Modal>
-  );
-}
-
 type ConfirmCalendarModalProps = {
-  propertyId: string;
-  propertyName: string;
   bookings: number;
   blocks: number;
+  openingCalendar: SetupRecords["openingCalendar"];
   onClose: () => void;
   onReviewReservations: () => void;
   onReviewBlocks: () => void;
-  onRecordBooking: () => void;
   onBlockDates: () => void;
 };
 
+function FieldMessage({ message }: { message?: string }) {
+  return message ? <p className="mt-1 text-xs text-danger">{message}</p> : null;
+}
+
 export function ConfirmCalendarModal({
-  propertyId,
-  propertyName,
   bookings,
   blocks,
+  openingCalendar,
   onClose,
   onReviewReservations,
   onReviewBlocks,
-  onRecordBooking,
   onBlockDates,
 }: ConfirmCalendarModalProps) {
+  const { propertyId, property } = useWorkspace();
+  const queryClient = useQueryClient();
   const [checked, setChecked] = useState(false);
-  const [pending, startTransition] = useTransition();
+  const [openingDate, setOpeningDate] = useState(
+    dateKey(openingCalendar?.openingDate) ?? "",
+  );
+  const [closingDate, setClosingDate] = useState(
+    dateKey(openingCalendar?.closingDate) ?? "",
+  );
+  const [note, setNote] = useState(openingCalendar?.note ?? "");
   const empty = bookings === 0 && blocks === 0;
 
-  const confirm = () =>
-    startTransition(async () => {
-      await wait(800);
-      confirmCalendar(propertyId, {
-        by: currentUser.name,
-        at: new Date().toISOString(),
-      });
+  const mutation = useMutation({
+    mutationFn: () =>
+      setupApi.confirmOpeningCalendar(propertyId, {
+        openingDate,
+        closingDate: closingDate || null,
+        note: note.trim() || undefined,
+        confirm: true,
+      }),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: setupKeys.records(propertyId),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: setupKeys.readiness(propertyId),
+        }),
+      ]);
       toast({
         title: "Opening calendar confirmed",
         description: "The calendar check for Marketplace setup is complete.",
       });
       onClose();
-    });
+    },
+  });
+  const pending = mutation.isPending;
 
   const linkClasses = cn(
     "mt-2 w-fit rounded text-xs font-semibold text-brand-600 hover:text-brand-700",
@@ -249,8 +93,9 @@ export function ConfirmCalendarModal({
       size="lg"
       icon={<ModalIcon icon={CalendarDays} />}
       title="Confirm opening calendar"
-      description={`Review any existing stays and unavailable dates for ${propertyName}.`}
+      description={`Review any existing stays and unavailable dates for ${property.name}.`}
     >
+      <FormAlert error={mutation.error} className="mb-4" />
       <p className="text-xs font-semibold text-ink">
         Current and upcoming records across all dates
       </p>
@@ -265,13 +110,15 @@ export function ConfirmCalendarModal({
               ? "Reservations already confirmed"
               : "No existing bookings recorded"}
           </p>
-          <button
-            type="button"
-            onClick={bookings ? onReviewReservations : onRecordBooking}
-            className={linkClasses}
-          >
-            {bookings ? "Review reservations" : "Record existing booking"}
-          </button>
+          {bookings ? (
+            <button
+              type="button"
+              onClick={onReviewReservations}
+              className={linkClasses}
+            >
+              Review reservations
+            </button>
+          ) : null}
         </div>
         <div className="flex flex-col rounded-lg border border-line bg-canvas/60 p-3.5">
           <p className="text-2xl leading-none font-bold text-ink">{blocks}</p>
@@ -290,6 +137,51 @@ export function ConfirmCalendarModal({
           >
             {blocks ? "Review date blocks" : "Block dates"}
           </button>
+        </div>
+      </div>
+
+      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+        <div>
+          <label htmlFor="opening-date" className={modalLabelClasses}>
+            Opening date <span className="text-danger">*</span>
+          </label>
+          <input
+            id="opening-date"
+            type="date"
+            required
+            value={openingDate}
+            aria-invalid={Boolean(fieldError(mutation.error, "openingDate"))}
+            onChange={(event) => setOpeningDate(event.target.value)}
+            className={modalFieldClasses}
+          />
+          <FieldMessage message={fieldError(mutation.error, "openingDate")} />
+        </div>
+        <div>
+          <label htmlFor="closing-date" className={modalLabelClasses}>
+            Closing date
+          </label>
+          <input
+            id="closing-date"
+            type="date"
+            value={closingDate}
+            aria-invalid={Boolean(fieldError(mutation.error, "closingDate"))}
+            onChange={(event) => setClosingDate(event.target.value)}
+            className={modalFieldClasses}
+          />
+          <FieldMessage message={fieldError(mutation.error, "closingDate")} />
+        </div>
+        <div className="sm:col-span-2">
+          <label htmlFor="opening-note" className={modalLabelClasses}>
+            Note
+          </label>
+          <input
+            id="opening-note"
+            value={note}
+            aria-invalid={Boolean(fieldError(mutation.error, "note"))}
+            onChange={(event) => setNote(event.target.value)}
+            className={modalFieldClasses}
+          />
+          <FieldMessage message={fieldError(mutation.error, "note")} />
         </div>
       </div>
 
@@ -332,7 +224,11 @@ export function ConfirmCalendarModal({
         <ModalButton tone="secondary" onClick={onClose} disabled={pending}>
           Cancel
         </ModalButton>
-        <ModalButton pending={pending} disabled={!checked} onClick={confirm}>
+        <ModalButton
+          pending={pending}
+          disabled={!checked || !openingDate}
+          onClick={() => mutation.mutate()}
+        >
           Confirm calendar
         </ModalButton>
       </ModalFooter>

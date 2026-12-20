@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { useQuery } from "@tanstack/react-query";
 import {
   Bell,
   Building2,
@@ -12,66 +12,28 @@ import {
 } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
 import { Menu, menuItemClasses } from "@/components/ui/menu";
-import {
-  useDashboardComplete,
-  useDashboardPersona,
-} from "@/lib/dashboard/dashboard-preview-store";
-import { usePublication } from "@/lib/dashboard/publication-store";
-import { modelPropertyNames } from "@/lib/data/unit-records";
-import { useDeskPreview } from "@/lib/front-desk/front-desk-store";
-import { useNotifications } from "@/lib/notifications/notification-store";
-import { useInventoryModel } from "@/lib/rooms/unit-store";
-import { useAccount } from "@/lib/settings/settings-store";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { notificationKeys, notificationsApi } from "@/lib/api/notifications";
+import { describeRoles, propertyHref } from "@/lib/api/workspace";
 import { cn } from "@/lib/utils/cn";
 import { NotificationsPanel } from "./notifications-panel";
 
-export type PropertySummary = {
-  id: string;
-  name: string;
-  isPublished: boolean;
-  role: string;
-};
+const UNREAD_POLL_MS = 60_000;
 
-type TopbarProps = {
-  property: PropertySummary;
-  properties: PropertySummary[];
-  onOpenNav: () => void;
-};
-
-export function Topbar({ property, properties, onOpenNav }: TopbarProps) {
+export function Topbar({ onOpenNav }: { onOpenNav: () => void }) {
   const [notificationsOpen, setNotificationsOpen] = useState(false);
-  const unread = useNotifications(property.id).filter(
-    (item) => !item.read,
-  ).length;
-  const { finalChecks } = usePublication(property.id);
-  const account = useAccount();
-  const persona = useDashboardPersona();
-  const desk = useDeskPreview();
-  const onDesk = usePathname().includes("/front-desk");
-  const name = (onDesk ? null : persona?.name) ?? account.name;
-  const roleLabel = onDesk
-    ? desk.role === "manager"
-      ? "Property Manager"
-      : "Front Desk"
-    : (persona?.role ?? property.role);
-  const model = useInventoryModel();
-  const previewName = onDesk
-    ? desk.type === "shortlet"
-      ? "Lekki Seaview Apartments"
-      : null
-    : model === "hotel"
-      ? null
-      : modelPropertyNames[model];
-  const propertyName = previewName ?? property.name;
-  const dashboardComplete = useDashboardComplete(
-    property.id,
-    property.isPublished,
-  );
-  const published =
-    onDesk ||
-    Boolean(previewName) ||
-    dashboardComplete ||
-    finalChecks === "passed";
+  const { property, properties, propertyId, routeKey, actor, roles, email } =
+    useWorkspace();
+  const displayName = actor.name ?? email;
+
+  const unreadQuery = useQuery({
+    queryKey: notificationKeys.unread(propertyId),
+    queryFn: () =>
+      notificationsApi.list(propertyId, { unreadOnly: true, pageSize: 1 }),
+    refetchInterval: UNREAD_POLL_MS,
+  });
+  const unread = unreadQuery.data?.pagination.total ?? 0;
+  const published = property.publicationStatus === "PUBLISHED";
 
   return (
     <header className="sticky top-0 z-20 flex h-[56px] shrink-0 items-center justify-between gap-4 bg-surface px-4 shadow-[0_1px_0_#f2f2f2] sm:px-6">
@@ -87,7 +49,7 @@ export function Topbar({ property, properties, onOpenNav }: TopbarProps) {
 
         <Menu
           className="min-w-0"
-          triggerLabel={`Current property: ${propertyName}`}
+          triggerLabel={`Current property: ${property.name}`}
           triggerClassName="flex h-[42px] w-full min-w-0 items-center justify-between gap-3 sm:gap-6 rounded-lg border border-line bg-surface px-3 text-sm text-ink transition-colors hover:border-line-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30 sm:min-w-[266px]"
           trigger={
             <>
@@ -96,7 +58,7 @@ export function Topbar({ property, properties, onOpenNav }: TopbarProps) {
                   className="size-4 shrink-0 text-ink-muted"
                   strokeWidth={1.75}
                 />
-                <span className="truncate font-semibold">{propertyName}</span>
+                <span className="truncate font-semibold">{property.name}</span>
               </span>
               <ChevronDown className="size-4 shrink-0 text-ink-muted" />
             </>
@@ -105,22 +67,23 @@ export function Topbar({ property, properties, onOpenNav }: TopbarProps) {
         >
           {(close) => (
             <>
-              {properties.map((item) => (
-                <Link
-                  key={item.id}
-                  href={`/properties/${item.id}/reservations`}
-                  role="menuitem"
-                  onClick={close}
-                  className={menuItemClasses}
-                >
-                  <span className="flex-1 truncate">
-                    {item.id === property.id ? propertyName : item.name}
-                  </span>
-                  {item.id === property.id ? (
-                    <Check className="size-4 text-brand-500" />
-                  ) : null}
-                </Link>
-              ))}
+              {properties.map((item) => {
+                const current = item.propertyId === propertyId;
+                return (
+                  <Link
+                    key={item.propertyId}
+                    href={propertyHref(item)}
+                    role="menuitem"
+                    onClick={close}
+                    className={menuItemClasses}
+                  >
+                    <span className="flex-1 truncate">{item.propertyName}</span>
+                    {current ? (
+                      <Check className="size-4 text-brand-500" />
+                    ) : null}
+                  </Link>
+                );
+              })}
               <div className="my-1 h-px bg-line" />
               <Link
                 href="/properties"
@@ -165,18 +128,20 @@ export function Topbar({ property, properties, onOpenNav }: TopbarProps) {
         </button>
 
         <div className="flex items-center gap-2.5">
-          <Avatar name={name} className="size-8 text-xs" />
+          <Avatar name={displayName} className="size-8 text-xs" />
           <div className="hidden sm:block">
             <p className="text-sm leading-tight font-semibold text-ink">
-              {name}
+              {displayName}
             </p>
-            <p className="text-xs leading-tight text-ink-subtle">{roleLabel}</p>
+            <p className="text-xs leading-tight text-ink-subtle">
+              {describeRoles(roles)}
+            </p>
           </div>
         </div>
       </div>
       {notificationsOpen ? (
         <NotificationsPanel
-          propertyId={property.id}
+          propertyId={routeKey}
           onClose={() => setNotificationsOpen(false)}
         />
       ) : null}

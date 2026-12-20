@@ -7,175 +7,130 @@ import {
   CalendarCheck,
   CalendarDays,
   ChevronLeft,
-  ChevronRight,
   Clock,
   Ellipsis,
   LogOut,
   Search,
   SlidersHorizontal,
-  TriangleAlert,
   Users,
   Wallet,
-  X,
 } from "lucide-react";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { LoadError } from "@/components/ui/load-error";
 import { Menu, menuItemClasses } from "@/components/ui/menu";
 import { PageSpinner } from "@/components/ui/page-spinner";
-import { fullDay, naira, shiftKey } from "@/lib/data/front-desk";
+import type { DeskStayRow } from "@/lib/api/front-desk";
+import { humanize } from "@/lib/api/labels";
 import {
-  balanceOf,
-  departureCounts,
-  departureStatus,
-  departureStatusOptions,
-  expectedCell,
-  paymentStatusOptions,
-  roomsLabel,
-  type Departure,
-  type DepartureStatus,
-} from "@/lib/data/front-desk-departures";
-import {
-  retryDepartures,
-  useDepartureData,
-  useDeparturePreview,
-  findDeparture,
-} from "@/lib/front-desk/departures-store";
-import { useToday } from "@/lib/rooms/registration-store";
+  clock,
+  fullDay,
+  groupByReservation,
+  roomsOf,
+  type ReservationGroup,
+} from "@/lib/front-desk/format";
+import { useDayList, useDeskOverview } from "@/lib/front-desk/queries";
 import { cn } from "@/lib/utils/cn";
-import { Spinner } from "./arrival-readiness";
-import { ChangeRoomFlow, type ChangeRoomStep } from "./change-room";
+import { ChangeRoomFlow } from "./change-room";
 import { CheckOutFlow, type CheckOutMode } from "./check-out";
 import { ExtendStayFlow, LateCheckOutFlow } from "./stay-flows";
 import {
   ArrowButton,
   ArrowLink,
   Breadcrumb,
-  Callout,
   DataTable,
   DatePicker,
-  DeskPreviewBar,
   EmptyState,
   Kpi,
+  Pagination,
   Pill,
+  SearchField,
+  StatusPill,
   deskHrefs,
   focusRing,
   primaryAction,
   secondaryAction,
   textLink,
-  type Tone,
 } from "./front-desk-parts";
 
-type Filters = {
-  status: string;
-  payment: string;
-  roomType: string;
-  source: string;
-};
+type Filters = { status: string; offer: string };
 
-const emptyFilters: Filters = {
-  status: "",
-  payment: "",
-  roomType: "",
-  source: "",
-};
+const emptyFilters: Filters = { status: "", offer: "" };
 
 const pageSize = 6;
 
-const statusTones: Record<DepartureStatus, Tone> = {
-  pending: "amber",
-  overdue: "red",
-  partial: "blue",
-  "checked-out": "green",
-  unconfirmed: "amber",
-};
-
-type Modal = { reference: string; mode: CheckOutMode } | null;
+type Modal = { rows: DeskStayRow[]; mode: CheckOutMode } | null;
 
 type Flow =
   | null
-  | { kind: "late"; reference: string }
-  | { kind: "extend"; reference: string }
-  | { kind: "change"; reference: string; initial: ChangeRoomStep };
+  | { kind: "late"; stayId: string }
+  | { kind: "extend"; stayId: string }
+  | {
+      kind: "change";
+      stayId: string;
+      preselect?: { spaceId: string; identifier: string };
+    };
 
-export function DeparturesPage({
-  propertyId,
-  review,
-}: {
-  propertyId: string;
-  review: boolean;
-}) {
-  const today = useToday();
-  const preview = useDeparturePreview();
-  if (!today) return <PageSpinner />;
-  return (
-    <DeparturesView
-      key={preview.scenario}
-      propertyId={propertyId}
-      today={today}
-      review={review}
-      initialDate={
-        preview.scenario.startsWith("group") ? shiftKey(today, 3) : today
-      }
-    />
-  );
+function groupStatus(group: ReservationGroup) {
+  const out = group.rows.filter((row) => row.status === "CHECKED_OUT").length;
+  if (out === group.rows.length) return "CHECKED_OUT";
+  if (out > 0) return "PARTIAL";
+  return group.rows[0].status;
 }
 
-function DeparturesView({
-  propertyId,
-  today,
-  review,
-  initialDate,
-}: {
-  propertyId: string;
-  today: string;
-  review: boolean;
-  initialDate: string;
-}) {
-  const preview = useDeparturePreview();
-  const hrefs = deskHrefs(propertyId);
-  const [date, setDate] = useState(initialDate);
-  const [overdueView, setOverdueView] = useState(
-    review && initialDate === today,
-  );
+export function DeparturesPage() {
+  const overview = useDeskOverview();
+  if (overview.error && !overview.data) {
+    return (
+      <LoadError
+        error={overview.error}
+        onRetry={() => overview.refetch()}
+        retrying={overview.isFetching}
+      />
+    );
+  }
+  if (!overview.data) return <PageSpinner />;
+  return <DeparturesView today={overview.data.date} />;
+}
+
+function DeparturesView({ today }: { today: string }) {
+  const { routeKey, property, can } = useWorkspace();
+  const hrefs = deskHrefs(routeKey);
+  const router = useRouter();
+  const [date, setDate] = useState(today);
   const [search, setSearch] = useState("");
   const [filters, setFilters] = useState<Filters>(emptyFilters);
   const [page, setPage] = useState(1);
   const [modal, setModal] = useState<Modal>(null);
   const [flow, setFlow] = useState<Flow>(null);
-  const [retrying, setRetrying] = useState(false);
-  const router = useRouter();
-  const data = useDepartureData(date, today);
-  if (!data) return <PageSpinner />;
+  const list = useDayList("departures", date);
 
-  const failed = preview.scenario === "load-error";
+  const shortlet = property.propertyKind === "SHORTLET";
+  const Word = shortlet ? "Unit" : "Room";
+  const desk = can("frontdesk.write");
   const isToday = date === today;
-  const flowStay = flow ? findDeparture(data, flow.reference) : null;
-  const counts = departureCounts(data.departures);
-  const openUnresolved = data.unresolved.filter(
-    (item) => departureStatus(item) !== "checked-out",
-  );
-  const showOverdue = overdueView && isToday;
-  const all = showOverdue ? data.unresolved : data.departures;
-  const stayHref = (reference: string) =>
-    hrefs.stay(reference, isToday ? undefined : date, "departures");
+  const failed = list.error;
+  const all = list.data ? groupByReservation(list.data) : [];
+  const stays = list.data ?? [];
+  const checkedOut = stays.filter((row) => row.status === "CHECKED_OUT").length;
+  const statuses = [...new Set(all.map(groupStatus))];
+  const offers = [...new Set(stays.map((row) => row.offerName))].sort();
+  const stayHref = (stayId: string) => hrefs.stay(stayId, "departures");
 
   const query = search.trim().toLowerCase();
-  const rows = all.filter((departure) => {
+  const rows = all.filter((group) => {
     if (
       query &&
-      ![departure.guest, departure.reference, roomsLabel(departure)].some(
+      ![group.guestName, group.reference, roomsOf(group.rows).join(" ")].some(
         (value) => value.toLowerCase().includes(query),
       )
     )
       return false;
-    if (filters.status && departureStatus(departure) !== filters.status)
-      return false;
-    if (filters.payment === "paid" && balanceOf(departure) > 0) return false;
-    if (filters.payment === "due" && balanceOf(departure) === 0) return false;
+    if (filters.status && groupStatus(group) !== filters.status) return false;
     if (
-      filters.roomType &&
-      !departure.rooms.some((room) => room.typeName === filters.roomType)
+      filters.offer &&
+      !group.rows.some((row) => row.offerName === filters.offer)
     )
       return false;
-    if (filters.source && departure.source !== filters.source) return false;
     return true;
   });
 
@@ -194,35 +149,19 @@ function DeparturesView({
     setPage(1);
   };
 
-  const action = (departure: Departure) => {
-    const status = departureStatus(departure);
-    if (status === "checked-out") {
+  const action = (group: ReservationGroup) => {
+    const status = groupStatus(group);
+    const open = group.rows.some((row) => row.status === "CHECKED_IN");
+    if (!open || !desk) {
       return (
-        <ArrowLink href={stayHref(departure.reference)}>View stay</ArrowLink>
-      );
-    }
-    if (status === "unconfirmed") {
-      return (
-        <ArrowButton
-          onClick={() =>
-            setModal({ reference: departure.reference, mode: "status" })
-          }
-        >
-          Check status
-        </ArrowButton>
+        <ArrowLink href={stayHref(group.rows[0].stayId)}>View stay</ArrowLink>
       );
     }
     return (
       <ArrowButton
-        onClick={() =>
-          setModal({ reference: departure.reference, mode: "check-out" })
-        }
+        onClick={() => setModal({ rows: group.rows, mode: "check-out" })}
       >
-        {showOverdue
-          ? "Review stay"
-          : status === "partial"
-            ? "Continue check-out"
-            : "Check out"}
+        {status === "PARTIAL" ? "Continue check-out" : "Check out"}
       </ArrowButton>
     );
   };
@@ -230,9 +169,8 @@ function DeparturesView({
   const head = [
     "Guest",
     "Reservation",
-    "Room",
+    Word,
     "Expected check-out",
-    "Balance due",
     "Status",
     "Action",
     <span key="menu" className="sr-only">
@@ -240,74 +178,56 @@ function DeparturesView({
     </span>,
   ];
 
-  const tableRows = visible.map((departure) => {
-    const status = departureStatus(departure);
-    const balance = balanceOf(departure);
-    const done = departure.rooms.filter((room) => room.checkedOut).length;
+  const tableRows = visible.map((group) => {
+    const status = groupStatus(group);
+    const done = group.rows.filter(
+      (row) => row.status === "CHECKED_OUT",
+    ).length;
+    const lead = group.rows[0];
     return {
-      key: departure.reference,
+      key: group.reservationId,
       cells: [
         <span key="g" className="font-semibold whitespace-nowrap">
-          {departure.guest}
+          {group.guestName}
         </span>,
         <Link
           key="r"
-          href={hrefs.reservation(departure.reference)}
+          href={hrefs.reservation(group.reservationId)}
           className={cn(
             "rounded text-brand-500 hover:text-brand-700 hover:underline",
             focusRing,
           )}
         >
-          {departure.reference}
+          {group.reference}
         </Link>,
         <span key="room" className="whitespace-nowrap">
-          {roomsLabel(departure)}
+          {roomsOf(group.rows).join(", ") || "—"}
         </span>,
         <span key="t" className="whitespace-nowrap">
-          {expectedCell(departure, date)}
+          {clock(lead.expectedCheckOutTime ?? property.checkOutTime)}
         </span>,
-        <span
-          key="b"
-          className={cn(
-            "whitespace-nowrap",
-            balance > 0 && "font-semibold text-[#b25e09]",
-          )}
-        >
-          {naira(balance)}
-        </span>,
-        <Pill key="s" tone={statusTones[status]}>
-          {status === "partial"
-            ? `${done} of ${departure.rooms.length} checked out`
-            : departureStatusOptions.find((o) => o.value === status)?.label}
-        </Pill>,
-        action(departure),
+        status === "PARTIAL" ? (
+          <Pill key="s" tone="blue">
+            {done} of {group.rows.length} checked out
+          </Pill>
+        ) : (
+          <StatusPill key="s" status={status} />
+        ),
+        action(group),
         <RowMenu
           key="m"
-          departure={departure}
-          stayHref={stayHref(departure.reference)}
-          onLate={() =>
-            setFlow({ kind: "late", reference: departure.reference })
-          }
-          onExtend={() =>
-            setFlow({ kind: "extend", reference: departure.reference })
-          }
-          onCheckOut={() =>
-            setModal({ reference: departure.reference, mode: "check-out" })
-          }
-          onPayment={() =>
-            setModal({ reference: departure.reference, mode: "payment" })
-          }
+          group={group}
+          desk={desk}
+          canPay={can("payments.record")}
+          stayHref={stayHref(lead.stayId)}
+          onLate={(stayId) => setFlow({ kind: "late", stayId })}
+          onExtend={(stayId) => setFlow({ kind: "extend", stayId })}
+          onCheckOut={() => setModal({ rows: group.rows, mode: "check-out" })}
+          onPayment={() => setModal({ rows: group.rows, mode: "payment" })}
         />,
       ],
     };
   });
-
-  const roomTypes = [
-    ...new Set(
-      all.flatMap((departure) => departure.rooms.map((room) => room.typeName)),
-    ),
-  ].sort();
-  const sources = [...new Set(all.map((departure) => departure.source))].sort();
 
   return (
     <div className="flex flex-1 flex-col px-4 pt-5 pb-28 sm:px-6">
@@ -331,104 +251,53 @@ function DeparturesView({
           value={date}
           onChange={(value) => {
             setDate(value);
-            setOverdueView(false);
             setPage(1);
           }}
         />
       </div>
 
-      <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         <Kpi
           icon={Users}
           tone="blue"
           label="Expected departures"
-          value={failed ? "—" : String(counts.expected)}
+          value={list.data ? String(all.length) : "—"}
         />
         <Kpi
           icon={LogOut}
           tone="green"
           label="Checked out"
-          value={failed ? "—" : String(counts.checkedOut)}
+          value={list.data ? String(checkedOut) : "—"}
         />
         <Kpi
           icon={Clock}
           tone="amber"
           label="Pending check-out"
-          value={failed ? "—" : String(counts.pending)}
-        />
-        <Kpi
-          icon={Wallet}
-          tone="amber"
-          label="Outstanding balances"
-          value={failed ? "—" : naira(counts.outstanding)}
-          caption={
-            failed
-              ? undefined
-              : `Across ${counts.owing} departing reservation${
-                  counts.owing === 1 ? "" : "s"
-                }`
-          }
+          value={list.data ? String(stays.length - checkedOut) : "—"}
         />
       </div>
 
       <section className="mt-4 flex min-w-0 flex-col rounded-xl border border-line bg-surface px-4 py-4 sm:px-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-lg font-bold text-ink">
-            {showOverdue
-              ? "Overdue departures"
-              : isToday
-                ? "Today’s departures"
-                : `Departures on ${fullDay(date)}`}
+            {isToday ? "Today’s departures" : `Departures on ${fullDay(date)}`}
           </h2>
-          {showOverdue ? (
-            <button
-              type="button"
-              onClick={() => {
-                setOverdueView(false);
-                clearAll();
-              }}
-              className={cn(textLink, "text-xs")}
-            >
-              Back to today&apos;s departures
-            </button>
-          ) : null}
         </div>
 
         <div className="mt-3 flex items-center gap-3">
-          <label className="relative block min-w-0 flex-1">
-            <span className="sr-only">Search guest, reference or room</span>
-            <Search
-              className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-muted"
-              aria-hidden="true"
-            />
-            <input
-              value={search}
-              onChange={(event) => {
-                setSearch(event.target.value);
-                setPage(1);
-              }}
-              placeholder="Search guest, reference or room"
-              className="h-10 w-full rounded-lg border border-line bg-surface pr-9 pl-9 text-[13px] text-ink outline-none placeholder:text-ink-placeholder hover:border-line-strong focus:border-brand-500"
-            />
-            {search ? (
-              <button
-                type="button"
-                aria-label="Clear search"
-                onClick={() => setSearch("")}
-                className={cn(
-                  "absolute top-1/2 right-2 flex size-6 -translate-y-1/2 items-center justify-center rounded text-ink-muted hover:bg-canvas",
-                  focusRing,
-                )}
-              >
-                <X className="size-4" />
-              </button>
-            ) : null}
-          </label>
+          <SearchField
+            value={search}
+            onChange={(value) => {
+              setSearch(value);
+              setPage(1);
+            }}
+            placeholder={`Search guest, reference or ${Word.toLowerCase()}`}
+          />
           <FilterMenu
             filters={filters}
             count={activeCount}
-            roomTypes={roomTypes}
-            sources={sources}
+            statuses={statuses}
+            offers={offers}
             onApply={(next) => {
               setFilters(next);
               setPage(1);
@@ -440,54 +309,16 @@ function DeparturesView({
           />
         </div>
 
-        {!failed && isToday && !showOverdue && openUnresolved.length > 0 ? (
-          <Callout
-            tone="info"
-            className="mt-3 py-2"
-            title={`${openUnresolved.length} unresolved departure${
-              openUnresolved.length === 1 ? "" : "s"
-            } from yesterday`}
-            action={
-              <ArrowButton
-                onClick={() => {
-                  setOverdueView(true);
-                  clearAll();
-                }}
-                className="text-xs"
-              >
-                {openUnresolved.length === 1
-                  ? "Review overdue departure"
-                  : "Review overdue departures"}
-              </ArrowButton>
-            }
-          />
-        ) : null}
-
         <div className="mt-3">
           {failed ? (
-            <EmptyState
-              icon={TriangleAlert}
-              tone="red"
-              title="Unable to load departures"
-              description="Something went wrong. Please try again."
-              action={
-                <button
-                  type="button"
-                  disabled={retrying}
-                  aria-busy={retrying || undefined}
-                  onClick={() => {
-                    setRetrying(true);
-                    setTimeout(() => {
-                      setRetrying(false);
-                      retryDepartures();
-                    }, 900);
-                  }}
-                  className={cn(primaryAction, "min-w-[110px]")}
-                >
-                  {retrying ? <Spinner /> : "Try again"}
-                </button>
-              }
+            <LoadError
+              error={failed}
+              onRetry={() => list.refetch()}
+              retrying={list.isFetching}
+              className="py-12"
             />
+          ) : !list.data ? (
+            <PageSpinner />
           ) : all.length === 0 ? (
             <EmptyState
               icon={CalendarCheck}
@@ -510,7 +341,7 @@ function DeparturesView({
               }
             />
           ) : (
-            <DataTable head={head} rows={tableRows} minWidth={900} />
+            <DataTable head={head} rows={tableRows} minWidth={860} />
           )}
         </div>
 
@@ -533,136 +364,69 @@ function DeparturesView({
 
       {modal ? (
         <CheckOutFlow
-          key={`${modal.reference}-${modal.mode}`}
-          date={date}
-          today={today}
-          data={data}
-          reference={modal.reference}
+          key={`${modal.rows[0].stayId}-${modal.mode}`}
+          rows={modal.rows}
           mode={modal.mode}
-          stayHref={stayHref(modal.reference)}
+          standalone={modal.mode === "payment"}
           onClose={() => setModal(null)}
         />
       ) : null}
-      {flow && flowStay && flow.kind === "late" ? (
+      {flow?.kind === "late" ? (
         <LateCheckOutFlow
-          date={date}
-          today={today}
-          stay={flowStay}
+          stayId={flow.stayId}
           onClose={() => setFlow(null)}
           onBackToDepartures={() => setFlow(null)}
-          onViewStay={() => router.push(stayHref(flow.reference))}
+          onViewStay={() => router.push(stayHref(flow.stayId))}
         />
       ) : null}
-      {flow && flowStay && flow.kind === "extend" ? (
+      {flow?.kind === "extend" ? (
         <ExtendStayFlow
-          date={date}
-          today={today}
-          data={data}
-          stay={flowStay}
+          stayId={flow.stayId}
           onClose={() => setFlow(null)}
           onBackToDepartures={() => setFlow(null)}
-          onViewStay={() => router.push(stayHref(flow.reference))}
-          onReviewRoomChange={(roomId, to) =>
-            setFlow({
-              kind: "change",
-              reference: flow.reference,
-              initial: { kind: "confirm", roomId, to },
-            })
+          onViewStay={() => router.push(stayHref(flow.stayId))}
+          onReviewRoomChange={(preselect) =>
+            setFlow({ kind: "change", stayId: flow.stayId, preselect })
           }
         />
       ) : null}
-      {flow && flowStay && flow.kind === "change" ? (
+      {flow?.kind === "change" ? (
         <ChangeRoomFlow
-          date={date}
-          today={today}
-          data={data}
-          reference={flow.reference}
-          initial={flow.initial}
-          inHouseHref={hrefs.inHouse}
+          stayId={flow.stayId}
+          preselect={flow.preselect}
           onClose={() => setFlow(null)}
         />
       ) : null}
-      <DeskPreviewBar page="departures" />
     </div>
   );
 }
 
-function Pagination({
-  page,
-  pages,
-  onChange,
-}: {
-  page: number;
-  pages: number;
-  onChange: (page: number) => void;
-}) {
-  const button = (active: boolean) =>
-    cn(
-      "flex size-8 items-center justify-center rounded-md border text-[13px] font-semibold transition-colors disabled:opacity-40",
-      active
-        ? "border-brand-500 bg-brand-500 text-white"
-        : "border-line bg-surface text-ink hover:bg-canvas",
-      focusRing,
-    );
-  return (
-    <nav aria-label="Pagination" className="flex items-center gap-1.5">
-      <button
-        type="button"
-        aria-label="Previous page"
-        disabled={page === 1}
-        onClick={() => onChange(page - 1)}
-        className={button(false)}
-      >
-        <ChevronLeft className="size-4" />
-      </button>
-      {Array.from({ length: pages }, (_, i) => i + 1).map((number) => (
-        <button
-          key={number}
-          type="button"
-          aria-current={number === page ? "page" : undefined}
-          onClick={() => onChange(number)}
-          className={button(number === page)}
-        >
-          {number}
-        </button>
-      ))}
-      <button
-        type="button"
-        aria-label="Next page"
-        disabled={page === pages}
-        onClick={() => onChange(page + 1)}
-        className={button(false)}
-      >
-        <ChevronRight className="size-4" />
-      </button>
-    </nav>
-  );
-}
-
 function RowMenu({
-  departure,
+  group,
+  desk,
+  canPay,
   stayHref,
   onLate,
   onExtend,
   onCheckOut,
   onPayment,
 }: {
-  departure: Departure;
+  group: ReservationGroup;
+  desk: boolean;
+  canPay: boolean;
   stayHref: string;
-  onLate: () => void;
-  onExtend: () => void;
+  onLate: (stayId: string) => void;
+  onExtend: (stayId: string) => void;
   onCheckOut: () => void;
   onPayment: () => void;
 }) {
-  const status = departureStatus(departure);
-  const open = status !== "checked-out" && status !== "unconfirmed";
-  const balance = balanceOf(departure);
+  const live = group.rows.find((row) => row.status === "CHECKED_IN");
   const icon = "size-4 text-ink-muted";
   return (
     <Menu
       align="end"
       floating
-      triggerLabel={`More actions for ${departure.guest}`}
+      triggerLabel={`More actions for ${group.guestName}`}
       triggerClassName={cn(
         "flex size-8 items-center justify-center rounded-md text-ink hover:bg-canvas",
         focusRing,
@@ -672,7 +436,7 @@ function RowMenu({
     >
       {(close) => (
         <>
-          {open ? (
+          {live && desk ? (
             <button
               type="button"
               role="menuitem"
@@ -696,7 +460,7 @@ function RowMenu({
               View stay
             </Link>
           )}
-          {balance > 0 ? (
+          {canPay ? (
             <button
               type="button"
               role="menuitem"
@@ -710,14 +474,14 @@ function RowMenu({
               Record payment
             </button>
           ) : null}
-          {open ? (
+          {live && desk ? (
             <>
               <button
                 type="button"
                 role="menuitem"
                 onClick={() => {
                   close();
-                  onLate();
+                  onLate(live.stayId);
                 }}
                 className={cn(menuItemClasses, "text-[13px]")}
               >
@@ -729,7 +493,7 @@ function RowMenu({
                 role="menuitem"
                 onClick={() => {
                   close();
-                  onExtend();
+                  onExtend(live.stayId);
                 }}
                 className={cn(menuItemClasses, "text-[13px]")}
               >
@@ -751,15 +515,15 @@ function RowMenu({
 function FilterMenu({
   filters,
   count,
-  roomTypes,
-  sources,
+  statuses,
+  offers,
   onApply,
   onReset,
 }: {
   filters: Filters;
   count: number;
-  roomTypes: string[];
-  sources: string[];
+  statuses: string[];
+  offers: string[];
   onApply: (filters: Filters) => void;
   onReset: () => void;
 }) {
@@ -826,25 +590,19 @@ function FilterMenu({
               "status",
               "Departure status",
               "All statuses",
-              departureStatusOptions,
+              statuses.map((status) => ({
+                value: status,
+                label:
+                  status === "PARTIAL"
+                    ? "Partially checked out"
+                    : humanize(status),
+              })),
             )}
             {select(
-              "payment",
-              "Payment status",
-              "All payment statuses",
-              paymentStatusOptions,
-            )}
-            {select(
-              "roomType",
+              "offer",
               "Room type",
               "All room types",
-              roomTypes.map((type) => ({ value: type, label: type })),
-            )}
-            {select(
-              "source",
-              "Booking source",
-              "All booking sources",
-              sources.map((source) => ({ value: source, label: source })),
+              offers.map((offer) => ({ value: offer, label: offer })),
             )}
           </div>
           <div className="mt-5 flex items-center justify-between gap-2">

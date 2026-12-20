@@ -1,28 +1,50 @@
 "use client";
 
-import { useState, useTransition, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, LoaderCircle } from "lucide-react";
+import { FormAlert } from "@/components/ui/form-alert";
 import { Modal, ModalButton, ModalFooter } from "@/components/ui/modal";
-import { dateTimeLabel, dayLabel } from "@/lib/settings/format";
-import {
-  changePassword,
-  signOutSessions,
-  useAccount,
-} from "@/lib/settings/settings-store";
+import { authApi, authKeys, type StaffSession } from "@/lib/api/auth";
+import { fieldError } from "@/lib/api/errors";
+import { useSignOut } from "@/lib/api/use-session";
+import { dateTimeLabel } from "@/lib/settings/format";
 import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
-import { wait } from "@/lib/utils/wait";
 import { focusRing } from "../maintenance/maintenance-parts";
 import { primaryButton } from "../rooms/room-parts";
 import {
   CardHeading,
   Notice,
   Pill,
+  QueryState,
   SettingsCard,
   SettingsPage,
   fieldInput,
   fieldLabel,
 } from "./settings-parts";
+
+function deviceLabel(session: StaffSession) {
+  const agent = session.userAgent ?? "";
+  const browser =
+    [
+      [/Edg\//, "Edge"],
+      [/OPR\/|Opera/, "Opera"],
+      [/Firefox\//, "Firefox"],
+      [/Chrome\//, "Chrome"],
+      [/Safari\//, "Safari"],
+    ].find(([pattern]) => (pattern as RegExp).test(agent))?.[1] ?? null;
+  const system =
+    [
+      [/iPhone|iPad/, "iOS"],
+      [/Android/, "Android"],
+      [/Windows/, "Windows"],
+      [/Mac OS X|Macintosh/, "macOS"],
+      [/Linux/, "Linux"],
+    ].find(([pattern]) => (pattern as RegExp).test(agent))?.[1] ?? null;
+  const device = [browser, system].filter(Boolean).join(" on ");
+  return device || agent || session.scope;
+}
 
 function Table({
   headings,
@@ -60,40 +82,39 @@ function Table({
 const cell = "px-3 py-3.5 text-ink";
 
 function PasswordModal({ onClose }: { onClose: () => void }) {
+  const signOut = useSignOut();
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [confirm, setConfirm] = useState("");
-  const [pending, startTransition] = useTransition();
-  const mismatch = confirm.length > 0 && next !== confirm;
-
-  const submit = () =>
-    startTransition(async () => {
-      await wait(900);
-      changePassword();
-      toast({
-        title: "Password changed",
-        description: "Your StayCity sign-in password has been updated.",
-      });
-      onClose();
-    });
+  const change = useMutation({
+    mutationFn: () => authApi.changePassword(current, next),
+    onSuccess: (result) => {
+      toast({ title: "Password changed", description: result.message });
+      signOut.mutate();
+    },
+  });
+  const pending = change.isPending || signOut.isPending || change.isSuccess;
 
   const fields: {
     label: string;
     value: string;
     set: (value: string) => void;
     autoComplete: string;
+    path?: string;
   }[] = [
     {
       label: "Current password",
       value: current,
       set: setCurrent,
       autoComplete: "current-password",
+      path: "currentPassword",
     },
     {
       label: "New password",
       value: next,
       set: setNext,
       autoComplete: "new-password",
+      path: "newPassword",
     },
     {
       label: "Confirm new password",
@@ -120,29 +141,34 @@ function PasswordModal({ onClose }: { onClose: () => void }) {
               value={field.value}
               autoComplete={field.autoComplete}
               disabled={pending}
+              required
               onChange={(event) => field.set(event.target.value)}
               className={fieldInput}
             />
+            {field.path && fieldError(change.error, field.path) ? (
+              <span
+                role="alert"
+                className="mt-1.5 block text-xs font-medium text-danger"
+              >
+                {fieldError(change.error, field.path)}
+              </span>
+            ) : null}
           </label>
         ))}
       </div>
-      {mismatch ? (
-        <p role="alert" className="mt-1.5 text-xs font-medium text-danger">
-          New passwords do not match.
-        </p>
-      ) : null}
+      <FormAlert error={change.error} className="mt-4" />
       <p className="mt-4 mb-6 text-xs text-ink-muted">
-        Follow the current account password requirements. Additional
-        verification may be required by the existing identity service.
+        Changing your password signs you out of every session, including this
+        one. Sign in again with the new password.
       </p>
       <ModalFooter>
         <ModalButton tone="secondary" onClick={onClose} disabled={pending}>
           Cancel
         </ModalButton>
         <ModalButton
-          onClick={submit}
+          onClick={() => change.mutate()}
           pending={pending}
-          disabled={!current || !next || !confirm || mismatch}
+          disabled={!current || !next || next !== confirm}
         >
           Change password
         </ModalButton>
@@ -151,42 +177,42 @@ function PasswordModal({ onClose }: { onClose: () => void }) {
   );
 }
 
-function SignOutModal({
-  ids,
-  onClose,
-}: {
-  ids: string[];
-  onClose: () => void;
-}) {
-  const [pending, startTransition] = useTransition();
-  const submit = () =>
-    startTransition(async () => {
-      await wait(900);
-      signOutSessions(ids);
+function SignOutModal({ onClose }: { onClose: () => void }) {
+  const queryClient = useQueryClient();
+  const revoke = useMutation({
+    mutationFn: authApi.revokeOtherSessions,
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: authKeys.sessions });
       toast({
         title: "Other sessions signed out",
         description: "Your current session stays active.",
       });
       onClose();
-    });
+    },
+  });
 
   return (
     <Modal
       title="Sign out other sessions?"
       description="This signs your account out of its other supported active sessions."
       onClose={onClose}
-      busy={pending}
+      busy={revoke.isPending}
       size="lg"
     >
-      <Notice title="Your current session stays active" className="mb-16">
+      <Notice title="Your current session stays active" className="mb-6">
         This affects your own account across properties. It does not remove any
         property assignment or sign out other staff members.
       </Notice>
+      <FormAlert error={revoke.error} className="mb-10" />
       <ModalFooter>
-        <ModalButton tone="secondary" onClick={onClose} disabled={pending}>
+        <ModalButton
+          tone="secondary"
+          onClick={onClose}
+          disabled={revoke.isPending}
+        >
           Cancel
         </ModalButton>
-        <ModalButton onClick={submit} pending={pending}>
+        <ModalButton onClick={() => revoke.mutate()} pending={revoke.isPending}>
           Sign out other sessions
         </ModalButton>
       </ModalFooter>
@@ -199,29 +225,33 @@ const textButton = cn(
   focusRing,
 );
 
-export function SecurityAccess({ propertyId }: { propertyId: string }) {
-  const account = useAccount();
+export function SecurityAccess() {
+  const queryClient = useQueryClient();
+  const signOutSelf = useSignOut();
   const [modal, setModal] = useState<"password" | "sign-out" | null>(null);
-  const [signingOut, setSigningOut] = useState<string | null>(null);
-  const [, startTransition] = useTransition();
-  const others = account.sessions.filter((session) => !session.current);
-
-  const signOut = (id: string) => {
-    setSigningOut(id);
-    startTransition(async () => {
-      await wait(800);
-      signOutSessions([id]);
-      setSigningOut(null);
+  const sessionsQuery = useQuery({
+    queryKey: authKeys.sessions,
+    queryFn: authApi.sessions,
+  });
+  const revoke = useMutation({
+    mutationFn: authApi.revokeSession,
+    onSuccess: (result) => {
+      if (result.wasCurrentSession) {
+        signOutSelf.mutate();
+        return;
+      }
+      void queryClient.invalidateQueries({ queryKey: authKeys.sessions });
       toast({
         title: "Session signed out",
         description: "That device has been signed out of your account.",
       });
-    });
-  };
+    },
+  });
+  const sessions = sessionsQuery.data?.sessions ?? [];
+  const others = sessions.filter((session) => !session.current);
 
   return (
     <SettingsPage
-      propertyId={propertyId}
       crumb="Security"
       title="Security"
       description="Protect your own account and review supported security information."
@@ -232,9 +262,6 @@ export function SecurityAccess({ propertyId }: { propertyId: string }) {
             title="Password"
             description="Your password is used by your StayCity sign-in identity."
           />
-          <p className="mt-2 text-[13px] font-semibold text-ink">
-            Last password change: {dayLabel(account.passwordChangedAt)}
-          </p>
         </div>
         <button
           type="button"
@@ -250,89 +277,93 @@ export function SecurityAccess({ propertyId }: { propertyId: string }) {
           title="Active sessions"
           description="Manage devices currently signed in to your account."
         />
-        <Table headings={["Session", "Last active", "Status", "Action"]}>
-          {account.sessions.map((session) => (
-            <tr key={session.id} className="border-b border-line">
-              <th scope="row" className={cn(cell, "font-semibold")}>
-                {session.device}
-              </th>
-              <td className={cell}>{dateTimeLabel(session.lastActive)}</td>
-              <td className={cell}>
-                {session.current ? (
-                  <Pill tone="green">Current session</Pill>
-                ) : (
-                  <Pill tone="blue">Active</Pill>
-                )}
-              </td>
-              <td className={cell}>
-                {session.current ? (
-                  "Current"
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => signOut(session.id)}
-                    disabled={signingOut === session.id}
-                    aria-label={`Sign out ${session.device}`}
-                    className={cn(textButton, "text-[13px] font-medium")}
-                  >
-                    {signingOut === session.id ? (
-                      <LoaderCircle
-                        className="size-4 animate-spin"
-                        aria-label="Loading"
-                      />
-                    ) : (
-                      "Sign out"
-                    )}
-                  </button>
-                )}
-              </td>
-            </tr>
-          ))}
-        </Table>
-        {others.length > 0 ? (
-          <button
-            type="button"
-            onClick={() => setModal("sign-out")}
-            className={cn(textButton, "mt-4")}
-          >
-            Sign out of other sessions
-            <ChevronRight
-              className="size-3.5"
-              strokeWidth={2.5}
-              aria-hidden="true"
-            />
-          </button>
-        ) : null}
-      </SettingsCard>
-
-      <SettingsCard className="mt-3">
-        <CardHeading
-          title="Recent account security events"
-          description="Only your own security events. Property access activity belongs in Staff."
-        />
-        <Table headings={["Activity", "Date and time", "Result"]}>
-          {account.events.map((event) => (
-            <tr key={event.id} className="border-b border-line last:border-b-0">
-              <th scope="row" className={cn(cell, "font-semibold")}>
-                {event.activity}
-              </th>
-              <td className={cell}>{dateTimeLabel(event.at)}</td>
-              <td className={cell}>
-                <Pill tone="green">{event.result}</Pill>
-              </td>
-            </tr>
-          ))}
-        </Table>
+        {!sessionsQuery.data ? (
+          <QueryState query={sessionsQuery} />
+        ) : (
+          <>
+            <FormAlert error={revoke.error} className="mt-3" />
+            <Table
+              headings={[
+                "Session",
+                "Last active",
+                "Expires",
+                "Status",
+                "Action",
+              ]}
+            >
+              {sessions.map((session) => {
+                const signingOut =
+                  revoke.isPending && revoke.variables === session.id;
+                return (
+                  <tr key={session.id} className="border-b border-line">
+                    <th scope="row" className={cn(cell, "font-semibold")}>
+                      {deviceLabel(session)}
+                      {session.ipAddress ? (
+                        <span className="mt-0.5 block text-xs font-normal text-ink-muted">
+                          {session.ipAddress}
+                        </span>
+                      ) : null}
+                    </th>
+                    <td className={cell}>
+                      {dateTimeLabel(session.lastActiveAt)}
+                    </td>
+                    <td className={cell}>{dateTimeLabel(session.expiresAt)}</td>
+                    <td className={cell}>
+                      {session.current ? (
+                        <Pill tone="green">Current session</Pill>
+                      ) : (
+                        <Pill tone="blue">Active</Pill>
+                      )}
+                    </td>
+                    <td className={cell}>
+                      {session.current ? (
+                        "Current"
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => revoke.mutate(session.id)}
+                          disabled={revoke.isPending}
+                          aria-label={`Sign out ${deviceLabel(session)}`}
+                          className={cn(textButton, "text-[13px] font-medium")}
+                        >
+                          {signingOut ? (
+                            <LoaderCircle
+                              className="size-4 animate-spin"
+                              aria-label="Loading"
+                            />
+                          ) : (
+                            "Sign out"
+                          )}
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </Table>
+            {others.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setModal("sign-out")}
+                className={cn(textButton, "mt-4")}
+              >
+                Sign out of other sessions
+                <ChevronRight
+                  className="size-3.5"
+                  strokeWidth={2.5}
+                  aria-hidden="true"
+                />
+              </button>
+            ) : null}
+          </>
+        )}
       </SettingsCard>
 
       {modal === "password" ? (
         <PasswordModal onClose={() => setModal(null)} />
       ) : null}
       {modal === "sign-out" ? (
-        <SignOutModal
-          ids={others.map((session) => session.id)}
-          onClose={() => setModal(null)}
-        />
+        <SignOutModal onClose={() => setModal(null)} />
       ) : null}
     </SettingsPage>
   );

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Ban,
   CheckCircle2,
@@ -21,33 +21,37 @@ import {
   Users,
   UserX,
 } from "lucide-react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { buttonClasses } from "@/components/ui/button";
+import { LoadError } from "@/components/ui/load-error";
+import { PageSpinner } from "@/components/ui/page-spinner";
 import { StaffPageFrame } from "@/components/staff/staff-page-frame";
 import {
+  InvitationSentDialog,
+  StaffActionDialog,
+  staffActionToast,
+  type StaffActionKind,
+} from "@/components/staff/staff-actions";
+import {
   formatStaffDateTime,
-  StaffDialogShell,
   StaffEmptyState,
   StaffRoleBadge,
   StaffStatusBadge,
 } from "@/components/staff/staff-ui";
-import { useStaff } from "@/components/staff/use-staff";
+import { useStaffRoles } from "@/components/staff/use-staff";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
 import {
-  createStaffActivity,
-  saveStaff,
-  type StaffMember,
-  type StaffStatus,
-} from "@/lib/data/staff";
-import { getProperty } from "@/lib/data/properties";
+  pageSizeOf,
+  staffApi,
+  staffKeys,
+  type GrantStatus,
+  type StaffGrant,
+  type StaffQuery,
+} from "@/lib/api/staff";
+import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
 import { cn } from "@/lib/utils/cn";
 
-type StaffTab = "all" | StaffStatus;
-type DialogKind =
-  | "suspend"
-  | "reactivate"
-  | "remove"
-  | "resend"
-  | "cancel-invite"
-  | "success";
+type StaffTab = "all" | GrantStatus;
 
 const PAGE_SIZE = 6;
 
@@ -60,7 +64,7 @@ function SummaryCard({
 }: {
   label: string;
   detail: string;
-  value: number;
+  value?: number;
   icon: typeof Users;
   iconClassName: string;
 }) {
@@ -76,118 +80,91 @@ function SummaryCard({
       </span>
       <div className="min-w-0">
         <p className="text-[11px] font-medium text-ink">{label}</p>
-        <p className="text-lg leading-5 font-bold text-ink">{value}</p>
+        <p className="text-lg leading-5 font-bold text-ink">{value ?? "—"}</p>
         <p className="truncate text-[10px] text-ink-subtle">{detail}</p>
       </div>
     </article>
   );
 }
 
-export function StaffManagement({ propertyId }: { propertyId: string }) {
-  const staff = useStaff(propertyId);
-  const property = getProperty(propertyId);
-  const propertyName = property?.name ?? "this property";
+export function StaffManagement() {
+  const { propertyId, routeKey, can } = useWorkspace();
+  const canWrite = can("staff.write");
 
   const [tab, setTab] = useState<StaffTab>("all");
   const [query, setQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"all" | StaffStatus>("all");
+  const search = useDebouncedValue(query.trim());
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [page, setPage] = useState(1);
-  const filterKey = `${tab}|${query}|${statusFilter}`;
+  const filterKey = `${tab}|${search}`;
   const [pageFilterKey, setPageFilterKey] = useState(filterKey);
   if (pageFilterKey !== filterKey) {
     setPageFilterKey(filterKey);
     setPage(1);
   }
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
-  const [dialogKind, setDialogKind] = useState<DialogKind | null>(null);
-  const [dialogStaffId, setDialogStaffId] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<{
+    kind: StaffActionKind;
+    member: StaffGrant;
+  } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
-  const inviteHref = `/properties/${propertyId}/staff/invite`;
+  const inviteHref = `/properties/${routeKey}/staff/invite`;
 
-  const counts = useMemo(() => {
-    const active = staff.filter((member) => member.status === "Active").length;
-    const pending = staff.filter((member) => member.status === "Pending").length;
-    const suspended = staff.filter(
-      (member) => member.status === "Suspended",
-    ).length;
-    return {
-      total: staff.length,
-      active,
-      pending,
-      suspended,
-    };
-  }, [staff]);
+  const listQuery: StaffQuery = {
+    page,
+    pageSize: PAGE_SIZE,
+    search: search || undefined,
+    status: tab === "all" ? undefined : tab,
+  };
+  const staffQuery = useQuery({
+    queryKey: staffKeys.list(propertyId, listQuery),
+    queryFn: () => staffApi.list(propertyId, listQuery),
+    placeholderData: keepPreviousData,
+  });
+  const coverageQuery = useQuery({
+    queryKey: staffKeys.coverage(propertyId),
+    queryFn: () => staffApi.coverage(propertyId),
+  });
+  const rolesQuery = useStaffRoles();
 
-  const filtered = useMemo(() => {
-    const searchTerm = query.trim().toLowerCase();
-    return staff.filter((member) => {
-      const matchesTab = tab === "all" || member.status === tab;
-      const matchesStatus =
-        statusFilter === "all" || member.status === statusFilter;
-      const matchesQuery =
-        !searchTerm ||
-        member.fullName.toLowerCase().includes(searchTerm) ||
-        member.email.toLowerCase().includes(searchTerm);
-      return matchesTab && matchesStatus && matchesQuery;
-    });
-  }, [query, staff, statusFilter, tab]);
-
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const summary = staffQuery.data?.summary;
+  const items = staffQuery.data?.items ?? [];
+  const pagination = staffQuery.data?.pagination;
+  const pageSize = pagination ? pageSizeOf(pagination, PAGE_SIZE) : PAGE_SIZE;
+  const total = pagination?.total ?? items.length;
+  const totalPages = Math.max(1, pagination?.totalPages ?? 1);
   const currentPage = Math.min(page, totalPages);
-  const pageItems = filtered.slice(
-    (currentPage - 1) * PAGE_SIZE,
-    currentPage * PAGE_SIZE,
-  );
 
-  const dialogStaff =
-    staff.find((member) => member.id === dialogStaffId) ?? null;
-
-  const openDialog = (kind: DialogKind, member: StaffMember) => {
+  const openDialog = (kind: StaffActionKind, member: StaffGrant) => {
     setOpenMenuId(null);
-    setDialogStaffId(member.id);
-    setDialogKind(kind);
+    setDialog({ kind, member });
   };
 
   const closeDialog = () => {
-    setDialogKind(null);
-    setDialogStaffId(null);
+    setDialog(null);
     setSuccessMessage(null);
   };
 
-  const updateMember = (
-    memberId: string,
-    updater: (member: StaffMember) => StaffMember,
-  ) => {
-    saveStaff(
-      propertyId,
-      staff.map((member) =>
-        member.id === memberId ? updater(member) : member,
-      ),
-    );
-  };
-
-  const removeMember = (memberId: string) => {
-    saveStaff(
-      propertyId,
-      staff.filter((member) => member.id !== memberId),
-    );
+  const onCompleted = (kind: StaffActionKind, member: StaffGrant) => {
+    setDialog(null);
+    if (kind === "resend") setSuccessMessage(staffActionToast(kind, member));
+    else setToast(staffActionToast(kind, member));
   };
 
   useEffect(() => {
-    if (!dialogKind && !openMenuId && !filtersOpen) return;
+    if (!dialog && !successMessage && !openMenuId && !filtersOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        closeDialog();
+        setSuccessMessage(null);
         setOpenMenuId(null);
         setFiltersOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [dialogKind, filtersOpen, openMenuId]);
+  }, [dialog, successMessage, filtersOpen, openMenuId]);
 
   useEffect(() => {
     if (!toast) return;
@@ -195,34 +172,55 @@ export function StaffManagement({ propertyId }: { propertyId: string }) {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  const tabs: { id: StaffTab; label: string; count: number }[] = [
-    { id: "all", label: "All Staff", count: counts.total },
-    { id: "Active", label: "Active", count: counts.active },
-    { id: "Pending", label: "Pending Invitation", count: counts.pending },
-    { id: "Suspended", label: "Suspended", count: counts.suspended },
+  const tabs: { id: StaffTab; label: string; count?: number }[] = [
+    { id: "all", label: "All Staff", count: summary?.totalStaff },
+    { id: "ACTIVE", label: "Active", count: summary?.activeStaff },
+    {
+      id: "PENDING",
+      label: "Pending Invitation",
+      count: summary?.pendingInvitations,
+    },
+    { id: "SUSPENDED", label: "Suspended", count: summary?.suspendedStaff },
   ];
 
-  const hasActiveFilters = statusFilter !== "all";
-  const isSearching = query.trim().length > 0;
-  const showEmptyTeam = staff.length === 0;
-  const showNoResults = !showEmptyTeam && filtered.length === 0;
+  const hasActiveFilters = tab !== "all";
+  const isSearching = search.length > 0;
+  const showEmptyTeam =
+    !hasActiveFilters && !isSearching && staffQuery.isSuccess && total === 0;
+  const showNoResults = !showEmptyTeam && staffQuery.isSuccess && total === 0;
+
+  const uncoveredRoles =
+    coverageQuery.data?.available && rolesQuery.data
+      ? rolesQuery.data.items.filter(
+          (role) => !(coverageQuery.data.roles ?? []).includes(role.id),
+        )
+      : [];
+  const coverageNotice = coverageQuery.data
+    ? coverageQuery.data.available
+      ? typeof coverageQuery.data.emptyState === "string"
+        ? coverageQuery.data.emptyState
+        : (coverageQuery.data.emptyState?.message ?? null)
+      : (coverageQuery.data.message ?? null)
+    : null;
 
   return (
     <StaffPageFrame
       title="Staff Management"
       description="Manage your team and their access to this property."
       actions={
-        <Link
-          href={inviteHref}
-          className={buttonClasses({
-            size: "sm",
-            className:
-              "h-10 rounded-lg px-4 text-[13px] font-semibold focus-visible:ring-4 focus-visible:ring-brand-500/25",
-          })}
-        >
-          <Plus className="size-4" aria-hidden="true" />
-          Invite Staff
-        </Link>
+        canWrite ? (
+          <Link
+            href={inviteHref}
+            className={buttonClasses({
+              size: "sm",
+              className:
+                "h-10 rounded-lg px-4 text-[13px] font-semibold focus-visible:ring-4 focus-visible:ring-brand-500/25",
+            })}
+          >
+            <Plus className="size-4" aria-hidden="true" />
+            Invite Staff
+          </Link>
+        ) : undefined
       }
     >
       <section
@@ -232,32 +230,47 @@ export function StaffManagement({ propertyId }: { propertyId: string }) {
         <SummaryCard
           label="Total Staff"
           detail="Team members"
-          value={counts.total}
+          value={summary?.totalStaff}
           icon={Users}
           iconClassName="bg-brand-50 text-brand-600"
         />
         <SummaryCard
           label="Active"
           detail="Access enabled"
-          value={counts.active}
+          value={summary?.activeStaff}
           icon={CheckCircle2}
           iconClassName="bg-success-50 text-success"
         />
         <SummaryCard
           label="Pending Invitations"
           detail="Awaiting acceptance"
-          value={counts.pending}
+          value={summary?.pendingInvitations}
           icon={Clock3}
           iconClassName="bg-amber-50 text-amber-700"
         />
         <SummaryCard
           label="Suspended"
           detail="Access disabled"
-          value={counts.suspended}
+          value={summary?.suspendedStaff}
           icon={Ban}
           iconClassName="bg-purple-50 text-purple-700"
         />
       </section>
+
+      {coverageNotice || uncoveredRoles.length ? (
+        <section
+          role="status"
+          className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-800"
+        >
+          {coverageNotice ? <p>{coverageNotice}</p> : null}
+          {uncoveredRoles.length ? (
+            <p>
+              No active staff currently cover:{" "}
+              {uncoveredRoles.map((role) => role.label).join(", ")}.
+            </p>
+          ) : null}
+        </section>
+      ) : null}
 
       <section className="overflow-hidden rounded-xl border border-line bg-surface">
         <div className="flex flex-col gap-3 border-b border-line px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
@@ -299,21 +312,21 @@ export function StaffManagement({ propertyId }: { propertyId: string }) {
                   {(
                     [
                       ["all", "All statuses"],
-                      ["Active", "Active"],
-                      ["Pending", "Pending"],
-                      ["Suspended", "Suspended"],
+                      ["ACTIVE", "Active"],
+                      ["PENDING", "Pending"],
+                      ["SUSPENDED", "Suspended"],
                     ] as const
                   ).map(([value, label]) => (
                     <button
                       key={value}
                       type="button"
                       onClick={() => {
-                        setStatusFilter(value);
+                        setTab(value);
                         setFiltersOpen(false);
                       }}
                       className={cn(
                         "flex w-full rounded-md px-2.5 py-2 text-left text-xs hover:bg-canvas",
-                        statusFilter === value
+                        tab === value
                           ? "font-semibold text-brand-600"
                           : "text-ink",
                       )}
@@ -340,26 +353,37 @@ export function StaffManagement({ propertyId }: { propertyId: string }) {
                   : "border-transparent text-ink-muted hover:text-ink",
               )}
             >
-              {item.label} ({item.count})
+              {item.label}
+              {item.count === undefined ? "" : ` (${item.count})`}
             </button>
           ))}
         </div>
 
-        {showEmptyTeam ? (
+        {staffQuery.isPending ? (
+          <PageSpinner />
+        ) : staffQuery.isError ? (
+          <LoadError
+            error={staffQuery.error}
+            onRetry={() => staffQuery.refetch()}
+            retrying={staffQuery.isFetching}
+          />
+        ) : showEmptyTeam ? (
           <StaffEmptyState
             title="No staff members yet"
             description="You haven't added any team members to this property. Invite staff to give them access to the responsibilities they need."
           >
-            <Link
-              href={inviteHref}
-              className={buttonClasses({
-                size: "sm",
-                className: "h-10 rounded-lg px-4 text-[13px] font-semibold",
-              })}
-            >
-              <Plus className="size-4" aria-hidden="true" />
-              Invite Staff
-            </Link>
+            {canWrite ? (
+              <Link
+                href={inviteHref}
+                className={buttonClasses({
+                  size: "sm",
+                  className: "h-10 rounded-lg px-4 text-[13px] font-semibold",
+                })}
+              >
+                <Plus className="size-4" aria-hidden="true" />
+                Invite Staff
+              </Link>
+            ) : null}
           </StaffEmptyState>
         ) : showNoResults ? (
           <StaffEmptyState
@@ -374,7 +398,6 @@ export function StaffManagement({ propertyId }: { propertyId: string }) {
               type="button"
               onClick={() => {
                 setQuery("");
-                setStatusFilter("all");
                 setTab("all");
               }}
               className={buttonClasses({
@@ -392,18 +415,25 @@ export function StaffManagement({ propertyId }: { propertyId: string }) {
                 <thead>
                   <tr className="border-b border-line bg-canvas/60 text-left text-[11px] font-semibold text-ink-muted">
                     <th className="px-4 py-3 font-semibold">Staff Member</th>
-                    <th className="px-4 py-3 font-semibold">Assigned Role(s)</th>
+                    <th className="px-4 py-3 font-semibold">
+                      Assigned Role(s)
+                    </th>
                     <th className="px-4 py-3 font-semibold">Date Added</th>
                     <th className="px-4 py-3 font-semibold">Status</th>
-                    <th className="px-4 py-3 text-right font-semibold">Action</th>
+                    <th className="px-4 py-3 text-right font-semibold">
+                      Action
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
-                  {pageItems.map((member) => (
-                    <tr key={member.id} className="border-b border-line last:border-b-0">
+                  {items.map((member) => (
+                    <tr
+                      key={member.id}
+                      className="border-b border-line last:border-b-0"
+                    >
                       <td className="px-4 py-3">
                         <Link
-                          href={`/properties/${propertyId}/staff/${member.id}`}
+                          href={`/properties/${routeKey}/staff/${member.id}`}
                           className="block min-w-0 hover:opacity-80"
                         >
                           <span className="block text-sm font-semibold text-ink">
@@ -428,7 +458,7 @@ export function StaffManagement({ propertyId }: { propertyId: string }) {
                         </div>
                       </td>
                       <td className="px-4 py-3 text-xs text-ink-muted">
-                        {formatStaffDateTime(member.invitedAt)}
+                        {formatStaffDateTime(member.date)}
                       </td>
                       <td className="px-4 py-3">
                         <StaffStatusBadge status={member.status} />
@@ -449,85 +479,120 @@ export function StaffManagement({ propertyId }: { propertyId: string }) {
                         </button>
                         {openMenuId === member.id ? (
                           <div className="absolute top-10 right-3 z-20 w-52 rounded-lg border border-line bg-surface p-1 shadow-lg">
-                            {member.status === "Pending" ? (
+                            {member.status === "PENDING" ? (
                               <>
                                 <Link
-                                  href={`/properties/${propertyId}/staff/${member.id}`}
+                                  href={`/properties/${routeKey}/staff/${member.id}`}
                                   className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-ink hover:bg-canvas"
                                   onClick={() => setOpenMenuId(null)}
                                 >
-                                  <Eye className="size-3.5" aria-hidden="true" />
+                                  <Eye
+                                    className="size-3.5"
+                                    aria-hidden="true"
+                                  />
                                   View invitation
                                 </Link>
-                                <button
-                                  type="button"
-                                  onClick={() => openDialog("resend", member)}
-                                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-ink hover:bg-canvas"
-                                >
-                                  <Send className="size-3.5" aria-hidden="true" />
-                                  Resend invitation
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    openDialog("cancel-invite", member)
-                                  }
-                                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-danger hover:bg-danger/5"
-                                >
-                                  <Trash2 className="size-3.5" aria-hidden="true" />
-                                  Cancel invitation
-                                </button>
+                                {canWrite ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        openDialog("resend", member)
+                                      }
+                                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-ink hover:bg-canvas"
+                                    >
+                                      <Send
+                                        className="size-3.5"
+                                        aria-hidden="true"
+                                      />
+                                      Resend invitation
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        openDialog("cancel-invite", member)
+                                      }
+                                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-danger hover:bg-danger/5"
+                                    >
+                                      <Trash2
+                                        className="size-3.5"
+                                        aria-hidden="true"
+                                      />
+                                      Cancel invitation
+                                    </button>
+                                  </>
+                                ) : null}
                               </>
                             ) : (
                               <>
                                 <Link
-                                  href={`/properties/${propertyId}/staff/${member.id}`}
+                                  href={`/properties/${routeKey}/staff/${member.id}`}
                                   className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-ink hover:bg-canvas"
                                   onClick={() => setOpenMenuId(null)}
                                 >
-                                  <Eye className="size-3.5" aria-hidden="true" />
+                                  <Eye
+                                    className="size-3.5"
+                                    aria-hidden="true"
+                                  />
                                   View details
                                 </Link>
-                                <Link
-                                  href={`/properties/${propertyId}/staff/${member.id}/edit`}
-                                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-ink hover:bg-canvas"
-                                  onClick={() => setOpenMenuId(null)}
-                                >
-                                  <Pencil className="size-3.5" aria-hidden="true" />
-                                  Edit staff access
-                                </Link>
-                                {member.status === "Active" ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => openDialog("suspend", member)}
-                                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-amber-700 hover:bg-amber-50"
-                                  >
-                                    <Ban className="size-3.5" aria-hidden="true" />
-                                    Suspend access
-                                  </button>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      openDialog("reactivate", member)
-                                    }
-                                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-success hover:bg-success-50"
-                                  >
-                                    <RefreshCw
-                                      className="size-3.5"
-                                      aria-hidden="true"
-                                    />
-                                    Reactivate access
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => openDialog("remove", member)}
-                                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-danger hover:bg-danger/5"
-                                >
-                                  <UserX className="size-3.5" aria-hidden="true" />
-                                  Remove access
-                                </button>
+                                {canWrite ? (
+                                  <>
+                                    <Link
+                                      href={`/properties/${routeKey}/staff/${member.id}/edit`}
+                                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-ink hover:bg-canvas"
+                                      onClick={() => setOpenMenuId(null)}
+                                    >
+                                      <Pencil
+                                        className="size-3.5"
+                                        aria-hidden="true"
+                                      />
+                                      Edit staff access
+                                    </Link>
+                                    {member.status === "ACTIVE" ? (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          openDialog("suspend", member)
+                                        }
+                                        className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-amber-700 hover:bg-amber-50"
+                                      >
+                                        <Ban
+                                          className="size-3.5"
+                                          aria-hidden="true"
+                                        />
+                                        Suspend access
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          openDialog("reactivate", member)
+                                        }
+                                        className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-success hover:bg-success-50"
+                                      >
+                                        <RefreshCw
+                                          className="size-3.5"
+                                          aria-hidden="true"
+                                        />
+                                        Reactivate access
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        openDialog("remove", member)
+                                      }
+                                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-danger hover:bg-danger/5"
+                                    >
+                                      <UserX
+                                        className="size-3.5"
+                                        aria-hidden="true"
+                                      />
+                                      Remove access
+                                    </button>
+                                  </>
+                                ) : null}
                               </>
                             )}
                           </div>
@@ -541,10 +606,10 @@ export function StaffManagement({ propertyId }: { propertyId: string }) {
 
             <div className="flex flex-col gap-3 border-t border-line px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
               <p className="text-[11px] text-ink-muted">
-                Show {(currentPage - 1) * PAGE_SIZE + 1} to{" "}
-                {Math.min(currentPage * PAGE_SIZE, filtered.length)} of{" "}
-                {filtered.length} Staff member
-                {filtered.length === 1 ? "" : "s"}
+                Show {(currentPage - 1) * pageSize + 1} to{" "}
+                {Math.min((currentPage - 1) * pageSize + items.length, total)}{" "}
+                of {total} Staff member
+                {total === 1 ? "" : "s"}
               </p>
               <div className="flex items-center gap-1">
                 <button
@@ -590,201 +655,18 @@ export function StaffManagement({ propertyId }: { propertyId: string }) {
         )}
       </section>
 
-      {dialogKind === "suspend" && dialogStaff ? (
-        <StaffDialogShell
-          title="Suspend staff access to this property?"
-          description={`${dialogStaff.fullName} will temporarily lose access to ${propertyName}. You can reactivate their access later.`}
+      {dialog ? (
+        <StaffActionDialog
+          key={`${dialog.kind}-${dialog.member.id}`}
+          kind={dialog.kind}
+          member={dialog.member}
           onClose={closeDialog}
-        >
-          <div className="mt-5 flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={closeDialog}
-              className="h-9 rounded-lg border border-line px-4 text-xs font-semibold text-ink hover:bg-canvas"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                updateMember(dialogStaff.id, (member) => ({
-                  ...member,
-                  status: "Suspended",
-                  activities: [
-                    createStaffActivity(
-                      "Access suspended",
-                      `Access to ${propertyName} was suspended.`,
-                    ),
-                    ...member.activities,
-                  ],
-                }));
-                setToast(`${dialogStaff.fullName}'s access was suspended.`);
-                closeDialog();
-              }}
-              className="h-9 rounded-lg bg-danger px-4 text-xs font-semibold text-white hover:bg-danger/90"
-            >
-              Suspend Access
-            </button>
-          </div>
-        </StaffDialogShell>
+          onCompleted={onCompleted}
+        />
       ) : null}
 
-      {dialogKind === "reactivate" && dialogStaff ? (
-        <StaffDialogShell
-          title="Reactivate staff access?"
-          description={`${dialogStaff.fullName} will regain access to ${propertyName} with their assigned roles.`}
-          onClose={closeDialog}
-        >
-          <div className="mt-5 flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={closeDialog}
-              className="h-9 rounded-lg border border-brand-500 px-4 text-xs font-semibold text-brand-600 hover:bg-brand-50"
-            >
-              Keep suspended
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                updateMember(dialogStaff.id, (member) => ({
-                  ...member,
-                  status: "Active",
-                  activities: [
-                    createStaffActivity(
-                      "Access reactivated",
-                      `Access to ${propertyName} was reactivated.`,
-                    ),
-                    ...member.activities,
-                  ],
-                }));
-                setToast(`${dialogStaff.fullName}'s access was reactivated.`);
-                closeDialog();
-              }}
-              className="h-9 rounded-lg bg-brand-500 px-4 text-xs font-semibold text-white hover:bg-brand-600"
-            >
-              Reactivate Access
-            </button>
-          </div>
-        </StaffDialogShell>
-      ) : null}
-
-      {dialogKind === "remove" && dialogStaff ? (
-        <StaffDialogShell
-          title="Remove staff access to this property?"
-          description={`This will remove ${dialogStaff.fullName}'s roles and access to ${propertyName}. They will no longer be able to manage this property.`}
-          onClose={closeDialog}
-        >
-          <div className="mt-5 flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={closeDialog}
-              className="h-9 rounded-lg border border-line px-4 text-xs font-semibold text-ink hover:bg-canvas"
-            >
-              Keep Access
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                removeMember(dialogStaff.id);
-                setToast(`${dialogStaff.fullName}'s access was removed.`);
-                closeDialog();
-              }}
-              className="h-9 rounded-lg bg-danger px-4 text-xs font-semibold text-white hover:bg-danger/90"
-            >
-              Remove Access
-            </button>
-          </div>
-        </StaffDialogShell>
-      ) : null}
-
-      {dialogKind === "resend" && dialogStaff ? (
-        <StaffDialogShell
-          title="Resend invitation?"
-          description={`We'll email a new invitation to ${dialogStaff.fullName} at ${dialogStaff.email}.`}
-          onClose={closeDialog}
-        >
-          <div className="mt-5 flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={closeDialog}
-              className="h-9 rounded-lg border border-line px-4 text-xs font-semibold text-ink hover:bg-canvas"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                updateMember(dialogStaff.id, (member) => ({
-                  ...member,
-                  activities: [
-                    createStaffActivity(
-                      "Invitation resent",
-                      `Invitation resent to ${member.email}.`,
-                    ),
-                    ...member.activities,
-                  ],
-                }));
-                setSuccessMessage(
-                  `An invitation has been emailed to ${dialogStaff.fullName} at ${dialogStaff.email}`,
-                );
-                setDialogKind("success");
-              }}
-              className="h-9 rounded-lg bg-brand-500 px-4 text-xs font-semibold text-white hover:bg-brand-600"
-            >
-              Resend Invitation
-            </button>
-          </div>
-        </StaffDialogShell>
-      ) : null}
-
-      {dialogKind === "cancel-invite" && dialogStaff ? (
-        <StaffDialogShell
-          title="Cancel invitation?"
-          description={`This will cancel the pending invitation for ${dialogStaff.fullName}. They will no longer be able to join ${propertyName}.`}
-          onClose={closeDialog}
-        >
-          <div className="mt-5 flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={closeDialog}
-              className="h-9 rounded-lg border border-line px-4 text-xs font-semibold text-ink hover:bg-canvas"
-            >
-              Keep Invitation
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                removeMember(dialogStaff.id);
-                setToast(`Invitation for ${dialogStaff.fullName} was cancelled.`);
-                closeDialog();
-              }}
-              className="h-9 rounded-lg bg-danger px-4 text-xs font-semibold text-white hover:bg-danger/90"
-            >
-              Cancel Invitation
-            </button>
-          </div>
-        </StaffDialogShell>
-      ) : null}
-
-      {dialogKind === "success" && successMessage ? (
-        <StaffDialogShell title="Invitation sent" onClose={closeDialog}>
-          <div className="mt-2 flex flex-col items-center text-center">
-            <span className="flex size-12 items-center justify-center rounded-full bg-brand-50 text-brand-600">
-              <CheckCircle2 className="size-6" aria-hidden="true" />
-            </span>
-            <p className="mt-3 text-sm font-bold text-ink">Invitation sent</p>
-            <p className="mt-1 text-xs leading-5 text-ink-muted">
-              {successMessage}
-            </p>
-            <button
-              type="button"
-              onClick={closeDialog}
-              className="mt-5 h-10 w-full rounded-lg bg-brand-500 text-sm font-semibold text-white hover:bg-brand-600"
-            >
-              Close
-            </button>
-          </div>
-        </StaffDialogShell>
+      {successMessage ? (
+        <InvitationSentDialog message={successMessage} onClose={closeDialog} />
       ) : null}
 
       {toast ? (

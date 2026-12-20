@@ -1,54 +1,49 @@
 "use client";
 
+import { useQuery } from "@tanstack/react-query";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { helpApi, helpKeys, supportApi, supportKeys } from "@/lib/api/settings";
 import {
-  featuredTopicIds,
-  getTopic,
-  type HelpTopic,
-} from "@/lib/help/help-content";
-import { sortByUpdate, useSupportRequests } from "@/lib/help/support-store";
-import { useAccount } from "@/lib/settings/settings-store";
-import { SettingsCard, SettingsLink } from "../settings/settings-parts";
+  QueryState,
+  SettingsCard,
+  SettingsLink,
+} from "../settings/settings-parts";
 import {
   CardHeader,
   HelpPage,
   HelpSearch,
   LinkTile,
   RequestsTable,
-  helpBase,
-  topicIcons,
+  topicIcon,
+  useHelpBase,
 } from "./help-parts";
 
-export function HelpOverview({
-  propertyId,
-  manager,
-}: {
-  propertyId: string;
-  manager: boolean;
-}) {
-  const base = helpBase(propertyId);
-  const { name } = useAccount();
-  const requests = sortByUpdate(useSupportRequests())
-    .filter(
-      (request) =>
-        request.scope === "Property" &&
-        request.propertyId === propertyId &&
-        (manager || request.submittedBy === name) &&
-        request.status !== "Resolved" &&
-        request.status !== "Closed",
-    )
+const closedStatuses = new Set(["Resolved", "Closed"]);
+const caseQuery = { page: 1, pageSize: 20 };
+
+export function HelpOverview() {
+  const { propertyId } = useWorkspace();
+  const base = useHelpBase();
+  const casesQuery = useQuery({
+    queryKey: supportKeys.cases(propertyId, caseQuery),
+    queryFn: () => supportApi.cases(propertyId, caseQuery),
+  });
+  const categoriesQuery = useQuery({
+    queryKey: helpKeys.categories(propertyId),
+    queryFn: () => helpApi.categories(propertyId),
+  });
+  const requests = (casesQuery.data?.items ?? [])
+    .filter((request) => !closedStatuses.has(request.status))
     .slice(0, 2);
-  const topics = featuredTopicIds
-    .map((id) => getTopic(id))
-    .filter((topic): topic is HelpTopic => topic !== null);
+  const categories = categoriesQuery.data;
 
   return (
     <HelpPage
-      propertyId={propertyId}
       title="Help & Support"
       description="Find guidance, contact StayCity and follow your open requests."
       tab="overview"
     >
-      <HelpSearch propertyId={propertyId} hero />
+      <HelpSearch hero />
 
       <div className="mt-3 grid gap-3 md:grid-cols-2">
         <SettingsCard className="flex min-h-[120px] flex-col">
@@ -79,8 +74,10 @@ export function HelpOverview({
             <SettingsLink href={`${base}/requests`}>View all</SettingsLink>
           }
         />
-        {requests.length ? (
-          <RequestsTable propertyId={propertyId} requests={requests} />
+        {!casesQuery.data ? (
+          <QueryState query={casesQuery} />
+        ) : requests.length ? (
+          <RequestsTable requests={requests} />
         ) : (
           <p className="mt-4 rounded-lg bg-[#f2f4f7] px-4 py-6 text-center text-[13px] text-ink-muted">
             You have no open support requests.
@@ -98,18 +95,30 @@ export function HelpOverview({
             </SettingsLink>
           }
         />
-        <ul className="mt-3 grid gap-2 md:grid-cols-2">
-          {topics.map((topic) => (
-            <li key={topic.id}>
-              <LinkTile
-                href={`${base}/centre?topic=${topic.id}`}
-                icon={topicIcons[topic.id]}
-                title={topic.label}
-                description={topic.description}
-              />
-            </li>
-          ))}
-        </ul>
+        {!categories ? (
+          <QueryState query={categoriesQuery} />
+        ) : !categories.available ? (
+          <p className="mt-4 rounded-lg bg-[#f2f4f7] px-4 py-6 text-center text-[13px] text-ink-muted">
+            {categories.message ?? "The Help Centre is unavailable."}
+          </p>
+        ) : categories.items.length ? (
+          <ul className="mt-3 grid gap-2 md:grid-cols-2">
+            {categories.items.slice(0, 4).map((topic) => (
+              <li key={topic.key}>
+                <LinkTile
+                  href={`${base}/centre?topic=${encodeURIComponent(topic.key)}`}
+                  icon={topicIcon(topic.key)}
+                  title={topic.title}
+                  description={topic.description}
+                />
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="mt-4 rounded-lg bg-[#f2f4f7] px-4 py-6 text-center text-[13px] text-ink-muted">
+            No help topics have been published yet.
+          </p>
+        )}
       </SettingsCard>
     </HelpPage>
   );

@@ -2,22 +2,18 @@
 
 import { useState, type ReactNode } from "react";
 import { Toaster } from "@/components/ui/toaster";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { Sidebar } from "./sidebar";
-import { Topbar, type PropertySummary } from "./topbar";
+import { Topbar } from "./topbar";
 
-type PmsShellProps = {
-  property: PropertySummary;
-  properties: PropertySummary[];
-  children: ReactNode;
-};
-
-export function PmsShell({ property, properties, children }: PmsShellProps) {
+export function PmsShell({ children }: { children: ReactNode }) {
   const [navOpen, setNavOpen] = useState(false);
+  const { routeKey } = useWorkspace();
 
   return (
     <div className="flex h-dvh overflow-hidden bg-canvas">
       <Sidebar
-        propertyId={property.id}
+        propertyId={routeKey}
         open={navOpen}
         onNavigate={() => setNavOpen(false)}
       />
@@ -31,11 +27,7 @@ export function PmsShell({ property, properties, children }: PmsShellProps) {
       ) : null}
 
       <div className="relative flex min-w-0 flex-1 flex-col overflow-y-auto">
-        <Topbar
-          property={property}
-          properties={properties}
-          onOpenNav={() => setNavOpen(true)}
-        />
+        <Topbar onOpenNav={() => setNavOpen(true)} />
         <main className="flex flex-1 flex-col">{children}</main>
       </div>
       <Toaster />

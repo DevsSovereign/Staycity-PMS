@@ -3,14 +3,17 @@
 import { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ChevronUp, LogOut, Search } from "lucide-react";
+import { ChevronUp, LogOut } from "lucide-react";
 import { Logo } from "@/components/brand/logo";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { useSignOut } from "@/lib/api/use-session";
 import {
   navFooterItems,
   navSections,
   type NavItem,
 } from "@/lib/navigation/pms-nav";
 import { cn } from "@/lib/utils/cn";
+import { GlobalSearch } from "./global-search";
 
 type SidebarProps = {
   propertyId: string;
@@ -20,6 +23,8 @@ type SidebarProps = {
 
 export function Sidebar({ propertyId, open, onNavigate }: SidebarProps) {
   const pathname = usePathname();
+  const { can } = useWorkspace();
+  const signOut = useSignOut();
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
 
   const toggleSection = (title: string) =>
@@ -27,6 +32,8 @@ export function Sidebar({ propertyId, open, onNavigate }: SidebarProps) {
 
   const itemClasses =
     "flex h-10 items-center gap-3 rounded-lg px-5 text-sm text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60";
+
+  const visible = (item: NavItem) => !item.permission || can(item.permission);
 
   const renderItem = ({ label, slug, icon: Icon }: NavItem) => {
     const href = `/properties/${propertyId}/${slug}`;
@@ -69,15 +76,7 @@ export function Sidebar({ propertyId, open, onNavigate }: SidebarProps) {
       </div>
 
       <div className="mt-5 px-4">
-        <label className="flex h-[42px] items-center gap-2 rounded-lg border border-white/60 px-3 focus-within:border-white">
-          <Search className="size-4 shrink-0" strokeWidth={1.75} />
-          <input
-            type="search"
-            placeholder="Search here..."
-            aria-label="Search"
-            className="w-full bg-transparent text-sm text-white outline-none placeholder:text-white/85"
-          />
-        </label>
+        <GlobalSearch onNavigate={onNavigate} />
       </div>
 
       <nav
@@ -86,6 +85,8 @@ export function Sidebar({ propertyId, open, onNavigate }: SidebarProps) {
       >
         {navSections.map((section) => {
           const isCollapsed = collapsed[section.title];
+          const items = section.items.filter(visible);
+          if (items.length === 0) return null;
 
           return (
             <div key={section.title} className="mt-5 first:mt-0">
@@ -106,7 +107,7 @@ export function Sidebar({ propertyId, open, onNavigate }: SidebarProps) {
               </button>
               {isCollapsed ? null : (
                 <ul className="mt-1 flex flex-col gap-1">
-                  {section.items.map(renderItem)}
+                  {items.map(renderItem)}
                 </ul>
               )}
             </div>
@@ -116,15 +117,20 @@ export function Sidebar({ propertyId, open, onNavigate }: SidebarProps) {
         <hr className="my-4 border-white/40" />
 
         <ul className="flex flex-col gap-1">
-          {navFooterItems.map(renderItem)}
+          {navFooterItems.filter(visible).map(renderItem)}
         </ul>
       </nav>
 
       <div className="px-4 pt-2 pb-4">
-        <Link href="/login" className={cn(itemClasses, "hover:bg-white/10")}>
+        <button
+          type="button"
+          onClick={() => signOut.mutate()}
+          disabled={signOut.isPending}
+          className={cn(itemClasses, "w-full hover:bg-white/10")}
+        >
           <LogOut className="size-[18px] shrink-0" strokeWidth={1.75} />
           Sign out
-        </Link>
+        </button>
       </div>
     </aside>
   );

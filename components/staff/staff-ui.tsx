@@ -2,8 +2,9 @@
 
 import type { ReactNode } from "react";
 import { Users, X } from "lucide-react";
-import type { StaffRoleId, StaffStatus } from "@/lib/data/staff";
-import { getStaffRole } from "@/lib/data/staff";
+import { useStaffRoleLabel } from "@/components/staff/use-staff";
+import type { AssignableRole, GrantStatus } from "@/lib/api/staff";
+import { humanize } from "@/lib/api/labels";
 import { cn } from "@/lib/utils/cn";
 
 export function formatStaffDate(value: string) {
@@ -31,21 +32,21 @@ export function formatStaffDateTime(value: string) {
   return `${day} · ${time}`;
 }
 
-export function staffStatusBadgeClass(status: StaffStatus) {
-  if (status === "Active") return "bg-success-50 text-success";
-  if (status === "Pending") return "bg-amber-50 text-amber-700";
+export function staffStatusBadgeClass(status: GrantStatus) {
+  if (status === "ACTIVE") return "bg-success-50 text-success";
+  if (status === "PENDING") return "bg-amber-50 text-amber-700";
   return "bg-canvas text-ink-muted";
 }
 
-export function staffRoleBadgeClass(roleId: StaffRoleId) {
-  if (roleId === "housekeeping" || roleId === "property-manager") {
+export function staffRoleBadgeClass(roleId: AssignableRole) {
+  if (roleId === "HOUSEKEEPING" || roleId === "PROPERTY_MANAGER") {
     return "bg-success-50 text-success";
   }
-  if (roleId === "finance") return "bg-purple-50 text-purple-700";
+  if (roleId === "ACCOUNTANT") return "bg-purple-50 text-purple-700";
   return "bg-brand-50 text-brand-700";
 }
 
-export function StaffStatusBadge({ status }: { status: StaffStatus }) {
+export function StaffStatusBadge({ status }: { status: GrantStatus }) {
   return (
     <span
       className={cn(
@@ -53,13 +54,13 @@ export function StaffStatusBadge({ status }: { status: StaffStatus }) {
         staffStatusBadgeClass(status),
       )}
     >
-      {status}
+      {humanize(status)}
     </span>
   );
 }
 
-export function StaffRoleBadge({ roleId }: { roleId: StaffRoleId }) {
-  const role = getStaffRole(roleId);
+export function StaffRoleBadge({ roleId }: { roleId: AssignableRole }) {
+  const roleLabel = useStaffRoleLabel();
   return (
     <span
       className={cn(
@@ -67,7 +68,7 @@ export function StaffRoleBadge({ roleId }: { roleId: StaffRoleId }) {
         staffRoleBadgeClass(roleId),
       )}
     >
-      {role?.label ?? roleId}
+      {roleLabel(roleId)}
     </span>
   );
 }

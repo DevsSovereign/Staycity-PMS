@@ -1,9 +1,11 @@
 "use client";
 
-import { nairaFormat, type RoomTypeAvailability } from "@/lib/data/room-types";
+import type { OfferOption } from "@/lib/api/reservations";
 import { cn } from "@/lib/utils/cn";
+import { formatMoney } from "../format";
 
-export type RoomOption = RoomTypeAvailability & {
+export type RoomOption = OfferOption & {
+  available: number | null;
   selectable: boolean;
   status: string;
 };
@@ -71,9 +73,11 @@ export function RoomTypeList({ options, value, onChange }: RoomTypeListProps) {
                 >
                   {option.name}
                 </span>
-                <span className="block text-xs text-ink-subtle">
-                  {option.bed} · Up to {option.maxGuests} guests per room
-                </span>
+                {option.maxGuests ? (
+                  <span className="block text-xs text-ink-subtle">
+                    Up to {option.maxGuests} guests per room
+                  </span>
+                ) : null}
               </span>
               <span className="flex flex-col items-end gap-0.5 text-right text-[13px] font-semibold sm:grid sm:grid-cols-[120px_100px] sm:items-center">
                 <span
@@ -85,7 +89,7 @@ export function RoomTypeList({ options, value, onChange }: RoomTypeListProps) {
                   className={option.available ? "text-ink" : "text-ink-muted"}
                 >
                   {option.available
-                    ? nairaFormat.format(option.nightlyRate)
+                    ? formatMoney(option.nightlyRate, option.currency)
                     : "—"}
                 </span>
               </span>

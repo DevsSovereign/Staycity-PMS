@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
   Calendar as CalendarIcon,
   ChevronDown,
@@ -9,8 +10,11 @@ import {
 } from "lucide-react";
 import { Calendar } from "@/components/ui/calendar";
 import { Menu } from "@/components/ui/menu";
-import type { Reservation } from "@/lib/data/reservations";
-import type { RoomTypeAvailability } from "@/lib/data/room-types";
+import { LoadError } from "@/components/ui/load-error";
+import { PageSpinner } from "@/components/ui/page-spinner";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { availabilityApi, availabilityKeys } from "@/lib/api/rates";
+import { reservationKeys, reservationsApi } from "@/lib/api/reservations";
 import { cn } from "@/lib/utils/cn";
 import {
   addDays,
@@ -21,57 +25,77 @@ import {
   startOfDay,
   startOfMonth,
   startOfWeek,
+  toDateKey,
 } from "@/lib/utils/dates";
 import { toolbarButtonClasses } from "../toolbar-button";
+import { useOffers } from "../use-offers";
 import { DayAgenda } from "./day-agenda";
-import { barTones, isOnCalendar } from "./stay-utils";
+import { barTones, type AvailabilityIndex } from "./stay-utils";
 import { WeekGrid } from "./week-grid";
 
 type CalendarMode = "week" | "day";
-
-type CalendarViewProps = {
-  reservations: Reservation[];
-  roomTypes: RoomTypeAvailability[];
-};
 
 const iconButtonClasses =
   "flex size-10 items-center justify-center rounded-lg border border-line bg-surface text-ink-muted transition-colors hover:border-line-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30";
 
 const legend = [
-  { status: "confirmed", label: "Confirmed" },
-  { status: "checked-in", label: "Checked in" },
-  { status: "checked-out", label: "Checked out" },
+  { status: "PENDING", label: "Confirmed" },
+  { status: "CHECKED_IN", label: "Checked in" },
+  { status: "CHECKED_OUT", label: "Checked out" },
 ] as const;
 
 const plural = (count: number, one: string, many: string) =>
   `${count} ${count === 1 ? one : many}`;
 
-export function CalendarView({ reservations, roomTypes }: CalendarViewProps) {
+export function CalendarView() {
+  const { propertyId } = useWorkspace();
   const [today] = useState(() => startOfDay(new Date()));
   const [mode, setMode] = useState<CalendarMode>("week");
   const [anchor, setAnchor] = useState(today);
   const [roomTypeId, setRoomTypeId] = useState("all");
+  const offers = useOffers();
+  const roomTypes = offers.data ?? [];
 
   const weekStart = startOfWeek(anchor);
   const periodStart = mode === "week" ? weekStart : anchor;
   const periodEnd =
     mode === "week" ? addDays(weekStart, 7) : addDays(anchor, 1);
-  const visibleRoomTypes =
-    roomTypeId === "all"
-      ? roomTypes
-      : roomTypes.filter((roomType) => roomType.id === roomTypeId);
-  const stays = reservations.filter(
-    (reservation) =>
-      isOnCalendar(reservation) &&
-      (roomTypeId === "all" || reservation.roomType === roomTypeId),
+  const offerId = roomTypeId === "all" ? undefined : roomTypeId;
+  const from = toDateKey(addDays(periodStart, -1));
+  const to = toDateKey(periodEnd);
+  const nightsFrom = toDateKey(periodStart);
+
+  const calendar = useQuery({
+    queryKey: reservationKeys.calendar(propertyId, from, to, offerId),
+    queryFn: () => reservationsApi.calendar(propertyId, from, to, offerId),
+    placeholderData: keepPreviousData,
+  });
+  const availabilityQuery = useQuery({
+    queryKey: availabilityKeys.range(propertyId, nightsFrom, to, offerId),
+    queryFn: () => availabilityApi.range(propertyId, nightsFrom, to, offerId),
+    placeholderData: keepPreviousData,
+  });
+  const availability = useMemo<AvailabilityIndex | null>(
+    () =>
+      availabilityQuery.data
+        ? new Map(
+            availabilityQuery.data.map((row) => [
+              row.offerId,
+              new Map(row.days.map((day) => [day.date.slice(0, 10), day])),
+            ]),
+          )
+        : null,
+    [availabilityQuery.data],
   );
 
+  const rows = calendar.data?.rows ?? [];
+  const stays = rows.flatMap((row) => row.stays);
   const inPeriod = (key: string) => {
     const date = parseDateKey(key);
     return date >= periodStart && date < periodEnd;
   };
-  const arrivals = stays.filter((stay) => inPeriod(stay.checkIn)).length;
-  const departures = stays.filter((stay) => inPeriod(stay.checkOut)).length;
+  const arrivals = stays.filter((stay) => inPeriod(stay.from)).length;
+  const departures = stays.filter((stay) => inPeriod(stay.until)).length;
 
   const step = (direction: 1 | -1) =>
     setAnchor(addDays(anchor, direction * (mode === "week" ? 7 : 1)));
@@ -204,20 +228,30 @@ export function CalendarView({ reservations, roomTypes }: CalendarViewProps) {
         <h2 className="text-lg font-bold text-ink">
           {mode === "week" ? "Stays by room type" : "Front desk day"}
         </h2>
-        <p className="text-xs text-ink-muted">
-          {plural(arrivals, "arrival", "arrivals")} ·{" "}
-          {plural(departures, "departure", "departures")}{" "}
-          {mode === "week" ? "this week" : "today"}
-        </p>
+        {calendar.data ? (
+          <p className="text-xs text-ink-muted">
+            {plural(arrivals, "arrival", "arrivals")} ·{" "}
+            {plural(departures, "departure", "departures")}{" "}
+            {mode === "week" ? "this week" : "today"}
+          </p>
+        ) : null}
       </div>
 
-      {mode === "week" ? (
+      {calendar.isPending ? (
+        <PageSpinner />
+      ) : calendar.isError && !calendar.data ? (
+        <LoadError
+          error={calendar.error}
+          onRetry={() => calendar.refetch()}
+          retrying={calendar.isFetching}
+        />
+      ) : mode === "week" ? (
         <>
           <WeekGrid
             weekStart={weekStart}
             today={today}
-            roomTypes={visibleRoomTypes}
-            reservations={stays}
+            rows={rows}
+            availability={availability}
             onOpenDay={openDay}
           />
           <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-xs text-ink-muted">
@@ -239,11 +273,7 @@ export function CalendarView({ reservations, roomTypes }: CalendarViewProps) {
           </div>
         </>
       ) : (
-        <DayAgenda
-          day={anchor}
-          roomTypes={visibleRoomTypes}
-          reservations={stays}
-        />
+        <DayAgenda day={anchor} rows={rows} availability={availability} />
       )}
     </div>
   );

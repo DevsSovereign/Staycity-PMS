@@ -2,43 +2,27 @@
 
 import { useEffect, useState } from "react";
 import { CalendarDays, Download, X } from "lucide-react";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { HousekeepingPageFrame } from "@/components/housekeeping/housekeeping-page-frame";
-import { useCleaningTeam } from "@/components/housekeeping/use-cleaning-team";
-import { housekeepingMockActivities } from "@/lib/data/housekeeping";
-import type { RoomActivityRecord } from "@/lib/data/room-inventory";
-import { useRoomInventory } from "@/components/rooms-inventory/use-room-inventory";
+import { FormAlert } from "@/components/ui/form-alert";
+import { LoadError } from "@/components/ui/load-error";
+import { PageSpinner } from "@/components/ui/page-spinner";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { saveFile } from "@/lib/api/client";
+import { humanize } from "@/lib/api/labels";
+import {
+  housekeepingApi,
+  housekeepingKeys,
+  toHkEvent,
+  type HkEvent,
+} from "@/lib/api/operations";
 import { cn } from "@/lib/utils/cn";
+import { listPageSize } from "./hk-shared";
 
-const activityOptions = [
-  "Room assessed",
-  "Cleaner assigned",
-  "Cleaner reassigned",
-  "Cleaner unassigned",
-  "Marked Dirty",
-  "Marked Clean",
-  "Marked Ready",
-  "Sent back for cleaning",
-  "Issue reported",
-  "Maintenance block added",
-  "Maintenance block removed",
-] as const;
-
-type ActivityLabel = (typeof activityOptions)[number];
 type DateFilter = "all" | "today" | "yesterday" | "7days" | "30days" | "custom";
-type ActivityFilter = "all" | ActivityLabel;
 type CleanerFilter = "all" | "no-cleaner" | string;
 
-type HistoryActivity = {
-  id: string;
-  createdAt: string;
-  roomNumber: string;
-  roomType: string;
-  activity: ActivityLabel;
-  rawActivity: string;
-  cleaner: string | null;
-  updatedBy: string;
-  note?: string;
-};
+const historyQuery = { page: 1, pageSize: listPageSize };
 
 function formatHistoryDate(value: string) {
   const date = new Date(value);
@@ -63,68 +47,14 @@ function formatDetailDate(value: string) {
   }).format(date);
 }
 
-function parseMockDate(value: string) {
-  const match = value.match(
-    /^(\d{1,2})\s+([a-z]+),\s+(\d{1,2}):(\d{2})\s*(am|pm)$/i,
-  );
-  if (!match) return new Date(value);
-
-  const month = new Date(`${match[2]} 1, 2026`).getMonth();
-  const day = Number(match[1]);
-  let hour = Number(match[3]) % 12;
-  if (match[5].toLowerCase() === "pm") hour += 12;
-  return new Date(2026, month, day, hour, Number(match[4]));
+function activityLabel(activity: HkEvent) {
+  return activity.title && activity.title !== activity.type
+    ? activity.title
+    : humanize(activity.type);
 }
 
-function getActivityLabel(activity: string): ActivityLabel {
-  if (activity.startsWith("Assessed as ")) return "Room assessed";
-  if (activity === "Maintenance issue reported") return "Issue reported";
-  if (activityOptions.some((option) => option === activity)) {
-    return activity as ActivityLabel;
-  }
-  return "Room assessed";
-}
-
-function createHistoryActivities(
-  rooms: ReturnType<typeof useRoomInventory>,
-): HistoryActivity[] {
-  const roomsWithHistory = new Set(
-    rooms
-      .filter((room) => room.activities?.length)
-      .map((room) => room.number),
-  );
-  const recordedActivities: HistoryActivity[] = rooms.flatMap((room) =>
-    (room.activities ?? []).map((activity: RoomActivityRecord) => ({
-      id: activity.id,
-      createdAt: activity.createdAt,
-      roomNumber: room.number,
-      roomType: room.roomType,
-      activity: getActivityLabel(activity.activity),
-      rawActivity: activity.activity,
-      cleaner: activity.cleaner,
-      updatedBy: activity.updatedBy,
-      ...(activity.note ? { note: activity.note } : {}),
-    })),
-  );
-  const mockActivities: HistoryActivity[] = housekeepingMockActivities
-    .filter((activity) => !roomsWithHistory.has(activity.roomNumber))
-    .map((activity) => ({
-      id: activity.id,
-      createdAt: parseMockDate(activity.date).toISOString(),
-      roomNumber: activity.roomNumber,
-      roomType: activity.roomType,
-      activity: getActivityLabel(activity.activity),
-      rawActivity: activity.activity,
-      cleaner: activity.cleaner === "—" ? null : activity.cleaner,
-      updatedBy: activity.updatedBy,
-      ...("note" in activity && activity.note ? { note: activity.note } : {}),
-    }));
-
-  return [...recordedActivities, ...mockActivities].sort(
-    (first, second) =>
-      new Date(second.createdAt).getTime() -
-      new Date(first.createdAt).getTime(),
-  );
+function conditionLabel(value: string) {
+  return humanize(value);
 }
 
 function startOfDay(date: Date) {
@@ -184,85 +114,45 @@ function matchesDateFilter(
   return false;
 }
 
-function getActivityTransition(activity: HistoryActivity) {
-  switch (activity.activity) {
-    case "Room assessed": {
-      const condition = activity.rawActivity.replace("Assessed as ", "");
-      return {
-        from: "Not assessed",
-        to: condition || "Assessed",
-        status: "Assessment recorded",
-      };
-    }
-    case "Cleaner assigned":
-      return {
-        from: "Unassigned",
-        to: activity.cleaner ?? "Assigned",
-        status: "Cleaner assigned",
-      };
-    case "Cleaner reassigned":
-      return {
-        from: "Previous cleaner",
-        to: activity.cleaner ?? "Reassigned",
-        status: "Cleaner reassigned",
-      };
-    case "Cleaner unassigned":
-      return {
-        from: "Assigned",
-        to: "Unassigned",
-        status: "Awaiting assignment",
-      };
-    case "Marked Dirty":
-      return { from: "Current status", to: "Dirty", status: "Needs cleaning" };
-    case "Marked Clean":
-      return { from: "Dirty", to: "Clean", status: "Awaiting final check" };
-    case "Marked Ready":
-      return { from: "Clean", to: "Ready", status: "Ready for guests" };
-    case "Sent back for cleaning":
-      return { from: "Clean", to: "Dirty", status: "Awaiting cleaning" };
-    case "Issue reported":
-      return { from: "Reported", to: "Awaiting review", status: "Issue reported" };
-    case "Maintenance block added":
-      return { from: "Available", to: "Blocked", status: "Room blocked" };
-    case "Maintenance block removed":
-      return { from: "Blocked", to: "Available", status: "Room available" };
-  }
-}
-
-function getNoteHeading(activity: ActivityLabel) {
-  if (activity === "Sent back for cleaning") return "Reason for further cleaning";
-  if (activity === "Issue reported") return "Issue details";
-  if (activity === "Maintenance block added") return "Blocker details";
-  return "Activity note";
-}
-
-function escapeCsvCell(value: string) {
-  return `"${value.replaceAll('"', '""')}"`;
-}
-
-function activityBadgeClass(activity: ActivityLabel) {
-  if (activity === "Marked Clean") return "bg-brand-50 text-brand-700";
-  if (activity === "Marked Dirty") return "bg-amber-50 text-amber-800";
-  if (activity === "Marked Ready") return "bg-success-50 text-success";
+function activityBadgeClass(activity: HkEvent) {
+  const to = activity.to?.toUpperCase();
+  if (to === "CLEAN") return "bg-brand-50 text-brand-700";
+  if (to === "DIRTY") return "bg-amber-50 text-amber-800";
+  if (to === "READY") return "bg-success-50 text-success";
   return "";
 }
 
-export function HousekeepingHistory({ propertyId }: { propertyId: string }) {
-  const rooms = useRoomInventory(propertyId);
-  const cleaners = useCleaningTeam(propertyId);
-  const activities = createHistoryActivities(rooms);
+export function HousekeepingHistory() {
+  const { propertyId } = useWorkspace();
+  const history = useQuery({
+    queryKey: housekeepingKeys.history(propertyId, historyQuery),
+    queryFn: () => housekeepingApi.history(propertyId, historyQuery),
+    select: (data) => ({
+      items: (data.items ?? []).map(toHkEvent),
+      total: Number(data.pagination?.total ?? 0),
+    }),
+  });
+  const exportCsv = useMutation({
+    mutationFn: () => housekeepingApi.exportHistory(propertyId),
+    onSuccess: ({ blob, filename }) =>
+      saveFile(
+        blob,
+        filename ??
+          `housekeeping-history-${new Date().toISOString().slice(0, 10)}.csv`,
+      ),
+  });
   const [query, setQuery] = useState("");
   const [dateFilter, setDateFilter] = useState<DateFilter>("all");
   const [referenceDay, setReferenceDay] = useState<string | null>(null);
   const [todayOptionLabel, setTodayOptionLabel] = useState("Today");
-  const [activityFilter, setActivityFilter] =
-    useState<ActivityFilter>("all");
+  const [activityFilter, setActivityFilter] = useState("all");
   const [roomTypeFilter, setRoomTypeFilter] = useState("all");
   const [cleanerFilter, setCleanerFilter] = useState<CleanerFilter>("all");
   const [customStart, setCustomStart] = useState("");
   const [customEnd, setCustomEnd] = useState("");
-  const [selectedActivity, setSelectedActivity] =
-    useState<HistoryActivity | null>(null);
+  const [selectedActivity, setSelectedActivity] = useState<HkEvent | null>(
+    null,
+  );
 
   useEffect(() => {
     if (!selectedActivity) return;
@@ -273,31 +163,41 @@ export function HousekeepingHistory({ propertyId }: { propertyId: string }) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [selectedActivity]);
 
-  const roomTypes = Array.from(
-    new Set([...rooms.map((room) => room.roomType), ...activities.map((item) => item.roomType)]),
-  );
-  const cleanerNames = Array.from(
-    new Set([
-      ...cleaners.map((cleaner) => cleaner.name),
-      ...activities.flatMap((item) => (item.cleaner ? [item.cleaner] : [])),
-    ]),
-  );
+  if (history.isPending) return <PageSpinner />;
+  if (history.isError) {
+    return (
+      <LoadError
+        error={history.error}
+        onRetry={() => history.refetch()}
+        retrying={history.isFetching}
+      />
+    );
+  }
+
+  const activities = history.data.items;
+  const unique = (values: (string | null)[]) =>
+    Array.from(
+      new Set(values.filter((value): value is string => Boolean(value))),
+    );
+  const activityOptions = unique(activities.map(activityLabel));
+  const roomTypes = unique(activities.map((item) => item.roomType));
+  const cleanerNames = unique(activities.map((item) => item.cleaner));
   const searchTerm = query.trim().toLowerCase();
   const filteredActivities = activities.filter((activity) => {
     const matchesSearch =
       !searchTerm ||
-      activity.roomNumber.toLowerCase().includes(searchTerm) ||
-      activity.roomType.toLowerCase().includes(searchTerm) ||
+      (activity.room?.toLowerCase().includes(searchTerm) ?? false) ||
+      (activity.roomType?.toLowerCase().includes(searchTerm) ?? false) ||
       (activity.cleaner?.toLowerCase().includes(searchTerm) ?? false);
     const matchesDate = matchesDateFilter(
-      activity.createdAt,
+      activity.at,
       dateFilter,
       customStart,
       customEnd,
       referenceDay,
     );
     const matchesActivity =
-      activityFilter === "all" || activity.activity === activityFilter;
+      activityFilter === "all" || activityLabel(activity) === activityFilter;
     const matchesRoomType =
       roomTypeFilter === "all" || activity.roomType === roomTypeFilter;
     const matchesCleaner =
@@ -314,38 +214,18 @@ export function HousekeepingHistory({ propertyId }: { propertyId: string }) {
     );
   });
 
-  const exportHistory = () => {
-    const rows = [
-      ["Date & time", "Room", "Room type", "Activity", "Cleaner", "Updated by", "Details"],
-      ...filteredActivities.map((activity) => [
-        formatDetailDate(activity.createdAt),
-        activity.roomNumber,
-        activity.roomType,
-        activity.activity,
-        activity.cleaner ?? "No cleaner",
-        activity.updatedBy,
-        activity.note ?? "",
-      ]),
-    ];
-    const csv = rows.map((row) => row.map(escapeCsvCell).join(",")).join("\r\n");
-    const blob = new Blob([`\uFEFF${csv}`], {
-      type: "text/csv;charset=utf-8",
-    });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = `housekeeping-history-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(anchor);
-    anchor.click();
-    window.setTimeout(() => {
-      anchor.remove();
-      URL.revokeObjectURL(url);
-    }, 1000);
-  };
+  const roomLabel = (activity: HkEvent) =>
+    activity.room
+      ? [`Room ${activity.room}`, activity.roomType].filter(Boolean).join(" · ")
+      : "—";
 
-  const selectedTransition = selectedActivity
-    ? getActivityTransition(selectedActivity)
-    : null;
+  const selectedTransition =
+    selectedActivity?.from && selectedActivity.to
+      ? {
+          from: conditionLabel(selectedActivity.from),
+          to: conditionLabel(selectedActivity.to),
+        }
+      : null;
 
   return (
     <HousekeepingPageFrame
@@ -354,7 +234,8 @@ export function HousekeepingHistory({ propertyId }: { propertyId: string }) {
       actions={
         <button
           type="button"
-          onClick={exportHistory}
+          onClick={() => exportCsv.mutate()}
+          disabled={exportCsv.isPending}
           className="inline-flex h-9 items-center gap-2 rounded-lg border border-brand-500 bg-surface px-4 text-xs font-semibold text-brand-500 transition-colors hover:bg-brand-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30"
         >
           <Download className="size-4" aria-hidden="true" />
@@ -362,6 +243,7 @@ export function HousekeepingHistory({ propertyId }: { propertyId: string }) {
         </button>
       }
     >
+      <FormAlert error={exportCsv.error} />
       <section className="overflow-hidden rounded-xl border border-line bg-surface">
         <div className="border-b border-line px-4 py-3">
           <h2 className="text-base font-bold text-ink">Activity history</h2>
@@ -376,8 +258,19 @@ export function HousekeepingHistory({ propertyId }: { propertyId: string }) {
               fill="none"
               className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-ink-subtle"
             >
-              <circle cx="8.75" cy="8.75" r="5.75" stroke="currentColor" strokeWidth="1.5" />
-              <path d="m13 13 4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              <circle
+                cx="8.75"
+                cy="8.75"
+                r="5.75"
+                stroke="currentColor"
+                strokeWidth="1.5"
+              />
+              <path
+                d="m13 13 4 4"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+              />
             </svg>
             <input
               type="search"
@@ -426,9 +319,7 @@ export function HousekeepingHistory({ propertyId }: { propertyId: string }) {
             <span className="sr-only">Filter by activity</span>
             <select
               value={activityFilter}
-              onChange={(event) =>
-                setActivityFilter(event.target.value as ActivityFilter)
-              }
+              onChange={(event) => setActivityFilter(event.target.value)}
               className="h-9 w-full rounded-lg border border-line bg-surface px-3 text-xs text-ink outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-500/15"
             >
               <option value="all">All activities</option>
@@ -505,43 +396,48 @@ export function HousekeepingHistory({ propertyId }: { propertyId: string }) {
           <table className="w-full min-w-[790px] text-left">
             <thead className="bg-brand-50">
               <tr>
-                {["Date & time", "Room", "Activity", "Cleaner", "Updated by", "Action"].map(
-                  (heading) => (
-                    <th
-                      key={heading}
-                      scope="col"
-                      className="h-10 px-3 text-xs font-semibold text-ink-muted"
-                    >
-                      {heading}
-                    </th>
-                  ),
-                )}
+                {[
+                  "Date & time",
+                  "Room",
+                  "Activity",
+                  "Cleaner",
+                  "Updated by",
+                  "Action",
+                ].map((heading) => (
+                  <th
+                    key={heading}
+                    scope="col"
+                    className="h-10 px-3 text-xs font-semibold text-ink-muted"
+                  >
+                    {heading}
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
               {filteredActivities.map((activity) => (
                 <tr key={activity.id} className="text-xs text-ink">
                   <td className="whitespace-nowrap px-3 py-3">
-                    {formatHistoryDate(activity.createdAt)}
+                    {formatHistoryDate(activity.at)}
                   </td>
                   <td className="px-3 py-3">
                     <span className="whitespace-nowrap">
-                      Room {activity.roomNumber} · {activity.roomType}
+                      {roomLabel(activity)}
                     </span>
                   </td>
                   <td className="px-3 py-3">
                     <span
                       className={cn(
                         "whitespace-nowrap rounded-full px-2 py-1",
-                        activityBadgeClass(activity.activity),
+                        activityBadgeClass(activity),
                       )}
                     >
-                      {activity.activity}
+                      {activityLabel(activity)}
                     </span>
                   </td>
                   <td className="px-3 py-3">{activity.cleaner ?? "—"}</td>
                   <td className="whitespace-nowrap px-3 py-3">
-                    {activity.updatedBy}
+                    {activity.updatedBy ?? "—"}
                   </td>
                   <td className="px-3 py-3">
                     <button
@@ -560,7 +456,9 @@ export function HousekeepingHistory({ propertyId }: { propertyId: string }) {
                     colSpan={6}
                     className="px-4 py-10 text-center text-xs text-ink-muted"
                   >
-                    No activities match these filters.
+                    {activities.length
+                      ? "No activities match these filters."
+                      : "No housekeeping activity recorded yet."}
                   </td>
                 </tr>
               ) : null}
@@ -569,14 +467,12 @@ export function HousekeepingHistory({ propertyId }: { propertyId: string }) {
         </div>
         <p className="border-t border-line px-3 py-3 text-xs text-ink-muted">
           Showing{" "}
-          {filteredActivities.length
-            ? `1–${filteredActivities.length}`
-            : "0"}{" "}
-          of {activities.length} activities
+          {filteredActivities.length ? `1–${filteredActivities.length}` : "0"}{" "}
+          of {history.data.total} activities
         </p>
       </section>
 
-      {selectedActivity && selectedTransition ? (
+      {selectedActivity ? (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 px-4 py-6"
           onMouseDown={(event) => {
@@ -600,8 +496,7 @@ export function HousekeepingHistory({ propertyId }: { propertyId: string }) {
                   Housekeeping activity
                 </h2>
                 <p className="mt-1 text-[11px] text-ink-muted">
-                  Room {selectedActivity.roomNumber} ·{" "}
-                  {selectedActivity.roomType}
+                  {roomLabel(selectedActivity)}
                 </p>
               </div>
               <button
@@ -615,23 +510,21 @@ export function HousekeepingHistory({ propertyId }: { propertyId: string }) {
             </div>
 
             <h3 className="mt-4 text-sm font-bold text-ink">
-              {selectedActivity.activity}
+              {activityLabel(selectedActivity)}
             </h3>
-            <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg bg-brand-50 px-3 py-2.5 text-xs">
-              <span className="rounded-full bg-brand-100 px-2.5 py-1 font-semibold text-brand-700">
-                {selectedTransition.from}
-              </span>
-              <span aria-hidden="true" className="text-ink-muted">
-                →
-              </span>
-              <span className="rounded-full bg-amber-100 px-2.5 py-1 font-semibold text-amber-800">
-                {selectedTransition.to}
-              </span>
-              <span className="hidden h-5 border-l border-brand-200 sm:block" />
-              <span className="text-[11px] font-medium text-ink-muted">
-                {selectedTransition.status}
-              </span>
-            </div>
+            {selectedTransition ? (
+              <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg bg-brand-50 px-3 py-2.5 text-xs">
+                <span className="rounded-full bg-brand-100 px-2.5 py-1 font-semibold text-brand-700">
+                  {selectedTransition.from}
+                </span>
+                <span aria-hidden="true" className="text-ink-muted">
+                  →
+                </span>
+                <span className="rounded-full bg-amber-100 px-2.5 py-1 font-semibold text-amber-800">
+                  {selectedTransition.to}
+                </span>
+              </div>
+            ) : null}
 
             <dl className="mt-4 space-y-2 border-t border-line pt-3 text-xs">
               <div className="flex justify-between gap-4">
@@ -643,13 +536,13 @@ export function HousekeepingHistory({ propertyId }: { propertyId: string }) {
               <div className="flex justify-between gap-4">
                 <dt className="text-ink-muted">Updated by</dt>
                 <dd className="text-right font-medium text-ink">
-                  {selectedActivity.updatedBy}
+                  {selectedActivity.updatedBy ?? "—"}
                 </dd>
               </div>
               <div className="flex justify-between gap-4">
                 <dt className="text-ink-muted">Date & time</dt>
                 <dd className="text-right font-medium text-ink">
-                  {formatDetailDate(selectedActivity.createdAt)}
+                  {formatDetailDate(selectedActivity.at)}
                 </dd>
               </div>
             </dl>
@@ -657,7 +550,7 @@ export function HousekeepingHistory({ propertyId }: { propertyId: string }) {
             {selectedActivity.note ? (
               <div className="mt-4 rounded-lg bg-amber-50 p-3">
                 <h4 className="text-[11px] font-semibold text-amber-900">
-                  {getNoteHeading(selectedActivity.activity)}
+                  Activity note
                 </h4>
                 <p className="mt-1 text-xs text-amber-900/90">
                   {selectedActivity.note}

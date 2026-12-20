@@ -1,4 +1,4 @@
-import { getInitials } from "@/lib/data/current-user";
+import { getInitials } from "@/lib/utils/initials";
 import { cn } from "@/lib/utils/cn";
 
 export function Avatar({

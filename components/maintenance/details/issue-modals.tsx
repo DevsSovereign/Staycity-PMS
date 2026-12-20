@@ -1,6 +1,7 @@
 "use client";
 
-import { useId, useState, useTransition, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
+import { useMutation } from "@tanstack/react-query";
 import {
   BedDouble,
   Building2,
@@ -14,6 +15,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { DateField } from "@/components/reservations/new/date-field";
+import { FormAlert } from "@/components/ui/form-alert";
 import {
   Modal,
   ModalButton,
@@ -22,15 +24,9 @@ import {
   modalLabelClasses,
 } from "@/components/ui/modal";
 import { SelectMenu } from "@/components/ui/select-menu";
-import {
-  conflictInventory,
-  formatDay,
-  issueSubtitle,
-  rangeHitsConflict,
-  type IssueDetail,
-} from "@/lib/data/issue-details";
-import { statusLabels } from "@/lib/data/maintenance";
-import type { Technician } from "@/lib/data/maintenance-issues";
+import { isApiError } from "@/lib/api/errors";
+import type { IssueRecord, RosterMember } from "@/lib/api/operations";
+import { formatDay, statusLabels } from "@/lib/maintenance/model";
 import { cn } from "@/lib/utils/cn";
 import {
   addDays,
@@ -38,7 +34,6 @@ import {
   parseDateKey,
   toDateKey,
 } from "@/lib/utils/dates";
-import { wait } from "@/lib/utils/wait";
 import { ChoiceCard } from "../choice-card";
 import { StatusPill } from "../maintenance-parts";
 import { EvidenceField, type EvidenceFile } from "../report/evidence-field";
@@ -96,18 +91,24 @@ function NoteField({
   );
 }
 
-function useAction() {
-  const [pending, startTransition] = useTransition();
-  const run = (action: () => void | Promise<void>) =>
-    startTransition(async () => {
-      await wait(800);
-      await action();
-    });
-  return [pending, run] as const;
+function useAction<T>(action: (value: T) => Promise<unknown>) {
+  return useMutation({ mutationFn: action });
+}
+
+export function issueSubtitle(issue: IssueRecord) {
+  return [issue.reference, issue.title, issue.location]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function conflictsOf(error: unknown) {
+  if (!isApiError(error) || error.status !== 409) return null;
+  const messages = error.details.map((detail) => detail.message);
+  return messages.length ? messages : [error.message].filter(Boolean);
 }
 
 type BaseProps = {
-  detail: IssueDetail;
+  detail: IssueRecord;
   onClose: () => void;
 };
 
@@ -117,19 +118,20 @@ export function StartWorkModal({
   onClose,
   onConfirm,
 }: BaseProps & {
-  technicians: Technician[];
-  onConfirm: (value: { technician: string; note: string }) => void;
+  technicians: RosterMember[];
+  onConfirm: (value: { technician: string; note: string }) => Promise<unknown>;
 }) {
-  const [technician, setTechnician] = useState(detail.technician ?? "");
+  const [technician, setTechnician] = useState(detail.technicianId ?? "");
   const [note, setNote] = useState("");
-  const [pending, run] = useAction();
+  const action = useAction(onConfirm);
+  const pending = action.isPending;
   const block = detail.block?.status;
   const impact =
-    detail.locationKind !== "rooms"
+    detail.locationType !== "SPACE"
       ? "Room availability will not change."
-      : block === "active"
+      : block === "ACTIVE"
         ? `${detail.location} will remain blocked during maintenance.`
-        : block === "scheduled"
+        : block === "SCHEDULED"
           ? `${detail.location} has a scheduled maintenance block.`
           : `${detail.location} will remain available during maintenance.`;
 
@@ -146,8 +148,8 @@ export function StartWorkModal({
         </p>
         <InfoBox tone="info">
           <Transition
-            from={<StatusPill value="reported" />}
-            to={<StatusPill value="in-progress" />}
+            from={<StatusPill value="REPORTED" />}
+            to={<StatusPill value="IN_PROGRESS" />}
           />
           <p className="mt-2">{impact}</p>
         </InfoBox>
@@ -160,8 +162,8 @@ export function StartWorkModal({
             value={technician}
             onChange={setTechnician}
             options={technicians.map((item) => ({
-              value: item.value,
-              label: item.label,
+              value: item.staffIdentityId,
+              label: item.fullName,
             }))}
             placeholder="Select technician"
             className="[&>button]:h-10"
@@ -173,6 +175,7 @@ export function StartWorkModal({
           onChange={setNote}
           placeholder="Add a note about the work being started..."
         />
+        <FormAlert error={action.error} />
       </div>
       <ModalFooter>
         <ModalButton tone="secondary" onClick={onClose} disabled={pending}>
@@ -181,9 +184,7 @@ export function StartWorkModal({
         <ModalButton
           pending={pending}
           disabled={!technician}
-          onClick={() =>
-            run(() => onConfirm({ technician, note: note.trim() }))
-          }
+          onClick={() => action.mutate({ technician, note: note.trim() })}
         >
           Start work
         </ModalButton>
@@ -196,9 +197,10 @@ export function ProgressNoteModal({
   detail,
   onClose,
   onConfirm,
-}: BaseProps & { onConfirm: (note: string) => void }) {
+}: BaseProps & { onConfirm: (note: string) => Promise<unknown> }) {
   const [note, setNote] = useState("");
-  const [pending, run] = useAction();
+  const action = useAction(onConfirm);
+  const pending = action.isPending;
 
   return (
     <Modal
@@ -226,6 +228,7 @@ export function ProgressNoteModal({
             The issue will remain {statusLabels[detail.status]}.
           </span>
         </InfoBox>
+        <FormAlert error={action.error} />
       </div>
       <ModalFooter>
         <ModalButton tone="secondary" onClick={onClose} disabled={pending}>
@@ -234,7 +237,7 @@ export function ProgressNoteModal({
         <ModalButton
           pending={pending}
           disabled={!note.trim()}
-          onClick={() => run(() => onConfirm(note.trim()))}
+          onClick={() => action.mutate(note.trim())}
         >
           Save note
         </ModalButton>
@@ -281,16 +284,20 @@ export function ResolveModal({
   onConfirm,
 }: BaseProps & {
   otherBlocks: number;
-  onConfirm: (value: { note: string; evidence: EvidenceFile[] }) => void;
+  onConfirm: (value: {
+    note: string;
+    evidence: EvidenceFile[];
+  }) => Promise<unknown>;
 }) {
   const [note, setNote] = useState("");
   const [files, setFiles] = useState<EvidenceFile[]>([]);
-  const [pending, run] = useAction();
+  const action = useAction(onConfirm);
+  const pending = action.isPending;
   const block = detail.block?.status;
   const location = detail.location;
 
   let impact: ReactNode;
-  if (detail.locationKind !== "rooms") {
+  if (detail.locationType !== "SPACE") {
     impact = (
       <InfoBox
         tone="info"
@@ -305,7 +312,7 @@ export function ResolveModal({
         housekeeping condition.
       </InfoBox>
     );
-  } else if (block === "active" && otherBlocks > 0) {
+  } else if (block === "ACTIVE" && otherBlocks > 0) {
     impact = (
       <>
         <RemainBlockedBox location={location} />
@@ -315,7 +322,7 @@ export function ResolveModal({
         </p>
       </>
     );
-  } else if (block === "active") {
+  } else if (block === "ACTIVE") {
     impact = (
       <InfoBox
         tone="success"
@@ -331,7 +338,7 @@ export function ResolveModal({
         to Housekeeping as Dirty.
       </InfoBox>
     );
-  } else if (block === "scheduled") {
+  } else if (block === "SCHEDULED") {
     impact = (
       <InfoBox
         tone="info"
@@ -381,7 +388,7 @@ export function ResolveModal({
         <InfoBox tone="info" className="justify-center">
           <Transition
             from={<StatusPill value={detail.status} />}
-            to={<StatusPill value="resolved" />}
+            to={<StatusPill value="RESOLVED" />}
           />
         </InfoBox>
         <NoteField
@@ -399,6 +406,7 @@ export function ResolveModal({
           <EvidenceField files={files} onChange={setFiles} compact />
         </div>
         {impact}
+        <FormAlert error={action.error} />
       </div>
       <ModalFooter>
         <ModalButton tone="secondary" onClick={onClose} disabled={pending}>
@@ -408,9 +416,7 @@ export function ResolveModal({
           pending={pending}
           disabled={!note.trim()}
           className="sm:min-w-[140px]"
-          onClick={() =>
-            run(() => onConfirm({ note: note.trim(), evidence: files }))
-          }
+          onClick={() => action.mutate({ note: note.trim(), evidence: files })}
         >
           <CircleCheck className="size-4" strokeWidth={2} />
           Resolve issue
@@ -427,11 +433,12 @@ export function ReleaseBlockModal({
   onConfirm,
 }: BaseProps & {
   otherBlocks: number;
-  onConfirm: (reason: string) => void;
+  onConfirm: (reason: string) => Promise<unknown>;
 }) {
   const [reason, setReason] = useState("");
-  const [pending, run] = useAction();
-  const scheduled = detail.block?.status === "scheduled";
+  const action = useAction(onConfirm);
+  const pending = action.isPending;
+  const scheduled = detail.block?.status === "SCHEDULED";
   const location = detail.location;
 
   return (
@@ -449,14 +456,14 @@ export function ReleaseBlockModal({
         </p>
         <InfoBox tone={scheduled ? "info" : "danger"} title="Maintenance block">
           <Transition
-            from={<BlockPill status={scheduled ? "scheduled" : "active"} />}
+            from={<BlockPill status={scheduled ? "SCHEDULED" : "ACTIVE"} />}
             to={
               scheduled ? (
                 <span className={cn(pillBase, "bg-[#f2f4f7] text-ink-muted")}>
                   Cancelled
                 </span>
               ) : (
-                <BlockPill status="released" />
+                <BlockPill status="RELEASED" />
               )
             }
           />
@@ -479,6 +486,7 @@ export function ReleaseBlockModal({
             final="The final active maintenance block will be released."
           />
         )}
+        <FormAlert error={action.error} />
       </div>
       <ModalFooter>
         <ModalButton tone="secondary" onClick={onClose} disabled={pending}>
@@ -488,7 +496,7 @@ export function ReleaseBlockModal({
           pending={pending}
           disabled={!reason.trim()}
           className="sm:min-w-[124px]"
-          onClick={() => run(() => onConfirm(reason.trim()))}
+          onClick={() => action.mutate(reason.trim())}
         >
           {scheduled ? "Cancel block" : "Release block"}
         </ModalButton>
@@ -498,20 +506,12 @@ export function ReleaseBlockModal({
 }
 
 function ConflictContent({
-  date,
-  pending,
+  conflicts,
   onChangeDates,
-  onFlag,
 }: {
-  date: string;
-  pending: boolean;
+  conflicts: string[];
   onChangeDates: () => void;
-  onFlag: () => void;
 }) {
-  const { before, booked } = conflictInventory;
-  const after = before - 1;
-  const shortfall = booked - after;
-
   return (
     <>
       <div className={cn(body, "flex flex-col gap-4")}>
@@ -524,72 +524,26 @@ function ConflictContent({
             />
           }
         >
-          <span className="text-[13px] text-ink">
-            Blocking this room for the selected dates would reduce available
-            room-type inventory below existing reservation commitments.
-          </span>
-        </InfoBox>
-        <div className="rounded-lg border border-line p-3.5">
-          <div className="flex items-center justify-between gap-3">
-            <p className="text-base font-bold text-ink">
-              Affected availability
-            </p>
-            <p className="flex items-center gap-1.5 text-[13px] text-ink">
-              <Calendar className="size-4 text-ink-muted" strokeWidth={1.75} />
-              {formatDay(date)}
-            </p>
-          </div>
-          <dl className="mt-3 grid grid-cols-3 divide-x divide-line">
-            {[
-              ["Inventory before block", before],
-              ["Inventory after block", after],
-              ["Confirmed rooms booked", booked],
-            ].map(([label, value]) => (
-              <div key={label} className="px-3 first:pl-0">
-                <dt className="text-xs text-ink-muted">{label}</dt>
-                <dd className="mt-1 text-xl font-bold text-ink">{value}</dd>
-              </div>
+          <ul className="flex flex-col gap-1 text-[13px] text-ink">
+            {conflicts.map((conflict) => (
+              <li key={conflict}>{conflict}</li>
             ))}
-          </dl>
-          <p className="mt-3 rounded-md bg-[#fdecec] px-3 py-2 text-[13px] font-bold text-danger">
-            Shortfall: {shortfall} {shortfall === 1 ? "room" : "rooms"}
-          </p>
-        </div>
+          </ul>
+        </InfoBox>
         <p className="text-[13px] text-ink-muted">
           Existing reservations will not be cancelled or changed.
         </p>
-        <InfoBox
-          tone="info"
-          icon={<Info className="size-4 text-ink-muted" strokeWidth={1.75} />}
-          className="border-line bg-[#f2f4f7]/70"
-        >
-          <span className="text-ink">
-            Notify the Property Manager and Front Desk to review the conflict
-            before proceeding.
-          </span>
-        </InfoBox>
       </div>
       <ModalFooter>
-        <ModalButton
-          tone="secondary"
-          onClick={onChangeDates}
-          disabled={pending}
-        >
+        <ModalButton tone="secondary" onClick={onChangeDates}>
           Change dates
-        </ModalButton>
-        <ModalButton
-          pending={pending}
-          className="sm:min-w-[132px]"
-          onClick={onFlag}
-        >
-          Flag for review
         </ModalButton>
       </ModalFooter>
     </>
   );
 }
 
-function conflictProps(detail: IssueDetail) {
+function conflictProps(detail: IssueRecord) {
   return {
     title: "Reservation conflict detected",
     description: [detail.location, detail.roomType].filter(Boolean).join(" · "),
@@ -600,18 +554,19 @@ export function ExtendBlockModal({
   detail,
   onClose,
   onConfirm,
-  onFlag,
 }: BaseProps & {
-  onConfirm: (value: { end: string; reason: string }) => void;
-  onFlag: (date: string) => void;
+  onConfirm: (value: { end: string; reason: string }) => Promise<unknown>;
 }) {
   const block = detail.block;
-  const currentEnd = parseDateKey(block?.end ?? toDateKey(new Date()));
+  const currentEnd = parseDateKey(
+    block?.expectedEndDate ?? block?.startDate ?? toDateKey(new Date()),
+  );
   const [end, setEnd] = useState(() => addDays(currentEnd, 3));
   const [reason, setReason] = useState("");
-  const [conflict, setConflict] = useState<string | null>(null);
-  const [pending, run] = useAction();
-  const scheduled = block?.status === "scheduled";
+  const action = useAction(onConfirm);
+  const pending = action.isPending;
+  const conflict = conflictsOf(action.error);
+  const scheduled = block?.status === "SCHEDULED";
 
   const header = conflict
     ? conflictProps(detail)
@@ -621,10 +576,8 @@ export function ExtendBlockModal({
     <Modal onClose={onClose} busy={pending} {...header}>
       {conflict ? (
         <ConflictContent
-          date={conflict}
-          pending={pending}
-          onChangeDates={() => setConflict(null)}
-          onFlag={() => run(() => onFlag(conflict))}
+          conflicts={conflict}
+          onChangeDates={() => action.reset()}
         />
       ) : (
         <>
@@ -637,15 +590,15 @@ export function ExtendBlockModal({
                     ? "Scheduled maintenance block"
                     : "Active maintenance block"}
                   <span className="ml-auto">
-                    <BlockPill status={block?.status ?? "active"} />
+                    <BlockPill status={block?.status ?? "ACTIVE"} />
                   </span>
                 </>
               }
             >
               <div className="mt-2 grid grid-cols-2 divide-x divide-[#f6c9c7]">
                 {[
-                  ["Block starts", block?.start],
-                  ["Current expected end", block?.end],
+                  ["Block starts", block?.startDate],
+                  ["Current expected end", block?.expectedEndDate],
                 ].map(([label, value], index) => (
                   <div
                     key={label}
@@ -695,6 +648,7 @@ export function ExtendBlockModal({
               The additional dates will be checked against existing
               reservations.
             </InfoBox>
+            <FormAlert error={action.error} />
           </div>
           <ModalFooter>
             <ModalButton tone="secondary" onClick={onClose} disabled={pending}>
@@ -705,15 +659,7 @@ export function ExtendBlockModal({
               disabled={!reason.trim()}
               className="sm:min-w-[124px]"
               onClick={() =>
-                run(() => {
-                  const hit = rangeHitsConflict(
-                    toDateKey(addDays(currentEnd, 1)),
-                    toDateKey(end),
-                  );
-                  if (hit) setConflict(hit);
-                  else
-                    onConfirm({ end: toDateKey(end), reason: reason.trim() });
-                })
+                action.mutate({ end: toDateKey(end), reason: reason.trim() })
               }
             >
               Extend block
@@ -737,11 +683,9 @@ export function BlockRoomModal({
   today,
   onClose,
   onConfirm,
-  onFlag,
 }: BaseProps & {
   today: Date;
-  onConfirm: (value: BlockDraft) => void;
-  onFlag: (date: string) => void;
+  onConfirm: (value: BlockDraft) => Promise<unknown>;
 }) {
   const id = useId();
   const [mode, setMode] = useState<BlockDraft["mode"]>("now");
@@ -749,8 +693,9 @@ export function BlockRoomModal({
   const [scheduleStart, setScheduleStart] = useState(() => addDays(today, 2));
   const [scheduleEnd, setScheduleEnd] = useState(() => addDays(today, 4));
   const [note, setNote] = useState("");
-  const [conflict, setConflict] = useState<string | null>(null);
-  const [pending, run] = useAction();
+  const action = useAction(onConfirm);
+  const pending = action.isPending;
+  const conflict = conflictsOf(action.error);
   const now = mode === "now";
   const start = now ? today : scheduleStart;
   const end = now ? nowEnd : scheduleEnd;
@@ -767,10 +712,8 @@ export function BlockRoomModal({
     <Modal onClose={onClose} busy={pending} size="lg" {...header}>
       {conflict ? (
         <ConflictContent
-          date={conflict}
-          pending={pending}
-          onChangeDates={() => setConflict(null)}
-          onFlag={() => run(() => onFlag(conflict))}
+          conflicts={conflict}
+          onChangeDates={() => action.reset()}
         />
       ) : (
         <>
@@ -796,9 +739,6 @@ export function BlockRoomModal({
                     .join(" · ")}
                 </p>
               </div>
-              <span className={cn(pillBase, "bg-success-50 text-success")}>
-                Vacant
-              </span>
             </div>
             <div
               role="radiogroup"
@@ -867,10 +807,11 @@ export function BlockRoomModal({
               </p>
             </div>
             <NoteField
-              label="Additional note"
+              label="Block reason"
+              required
               value={note}
               onChange={setNote}
-              placeholder="Add a note about this block"
+              placeholder="Add a reason for this block"
             />
             {now ? (
               <InfoBox
@@ -902,6 +843,7 @@ export function BlockRoomModal({
                 checked before confirmation.
               </InfoBox>
             )}
+            <FormAlert error={action.error} />
           </div>
           <ModalFooter>
             <ModalButton tone="secondary" onClick={onClose} disabled={pending}>
@@ -909,18 +851,14 @@ export function BlockRoomModal({
             </ModalButton>
             <ModalButton
               pending={pending}
+              disabled={!note.trim()}
               className="sm:min-w-[128px]"
               onClick={() =>
-                run(() => {
-                  const draft: BlockDraft = {
-                    mode,
-                    start: toDateKey(start),
-                    end: toDateKey(end),
-                    note: note.trim(),
-                  };
-                  const hit = rangeHitsConflict(draft.start, draft.end);
-                  if (hit) setConflict(hit);
-                  else onConfirm(draft);
+                action.mutate({
+                  mode,
+                  start: toDateKey(start),
+                  end: toDateKey(end),
+                  note: note.trim(),
                 })
               }
             >

@@ -1,65 +1,45 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import Link from "next/link";
-import { BedDouble, FileText, Search, Wallet, X } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { FileText, Wallet, type LucideIcon } from "lucide-react";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { LoadError } from "@/components/ui/load-error";
 import { Menu } from "@/components/ui/menu";
 import { PageSpinner } from "@/components/ui/page-spinner";
-import { naira } from "@/lib/data/front-desk";
+import type { StayDetails } from "@/lib/api/front-desk";
+import { guestRequestKeys, guestRequestsApi } from "@/lib/api/guests";
+import { humanize } from "@/lib/api/labels";
 import {
-  remainingRooms,
-  shortStamp,
-  stampFull,
-  type Departure,
-  type StayActivity,
-  type GuestRequest,
-  type StayPayment,
-} from "@/lib/data/front-desk-departures";
-import { describeActivity } from "@/lib/data/front-desk-history";
-import {
-  findDeparture,
-  useDepartureData,
-} from "@/lib/front-desk/departures-store";
-import { useToday } from "@/lib/rooms/registration-store";
+  reservationKeys,
+  reservationsApi,
+  type LedgerEntry,
+  type TimelineItem,
+} from "@/lib/api/reservations";
+import { money, stamp, stampFull } from "@/lib/front-desk/format";
+import { useStay } from "@/lib/front-desk/queries";
 import { cn } from "@/lib/utils/cn";
-import type { LucideIcon } from "lucide-react";
 import {
   ArrowButton,
   ArrowLink,
   Breadcrumb,
   DeskDialog,
-  DeskPreviewBar,
-  EmptyState,
+  Pagination,
+  SearchField,
   deskHrefs,
   focusRing,
   primaryAction,
-  secondaryAction,
   textLink,
 } from "./front-desk-parts";
 import {
   PaymentDetailsModal,
   RecordRequestModal,
   RequestDetailsModal,
+  requestRow,
+  stayLineOf,
+  type RequestRow,
 } from "./stay-modals";
-import { Facts, Note, RequestPill, StayBox, TinyPill } from "./stay-parts";
-
-function roomLabel(stay: Departure) {
-  const rooms = remainingRooms(stay);
-  const list = rooms.length > 0 ? rooms : stay.rooms;
-  return `Room ${list.map((room) => room.number).join(", ")}`;
-}
-
-function useStay(reference: string, dateParam?: string) {
-  const today = useToday();
-  const date = dateParam ?? today;
-  const data = useDepartureData(date, today);
-  return {
-    today,
-    date,
-    stay: data ? findDeparture(data, reference) : null,
-    ready: Boolean(today && date && data),
-  };
-}
+import { Facts, RequestPill, TinyPill } from "./stay-parts";
 
 function ScopeBanner({
   icon: Icon,
@@ -85,45 +65,6 @@ function ScopeBanner({
   );
 }
 
-function SearchBox({
-  value,
-  onChange,
-  placeholder,
-}: {
-  value: string;
-  onChange: (value: string) => void;
-  placeholder: string;
-}) {
-  return (
-    <label className="relative block min-w-0 flex-1">
-      <span className="sr-only">{placeholder}</span>
-      <Search
-        className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-muted"
-        aria-hidden="true"
-      />
-      <input
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        placeholder={placeholder}
-        className="h-10 w-full rounded-lg border border-line bg-surface pr-9 pl-9 text-[13px] text-ink outline-none placeholder:text-ink-placeholder hover:border-line-strong focus:border-brand-500"
-      />
-      {value ? (
-        <button
-          type="button"
-          aria-label="Clear search"
-          onClick={() => onChange("")}
-          className={cn(
-            "absolute top-1/2 right-2 flex size-6 -translate-y-1/2 items-center justify-center rounded text-ink-muted hover:bg-canvas",
-            focusRing,
-          )}
-        >
-          <X className="size-4" />
-        </button>
-      ) : null}
-    </label>
-  );
-}
-
 function SimpleFilter({
   title,
   label,
@@ -135,7 +76,7 @@ function SimpleFilter({
   title: string;
   label: string;
   all: string;
-  options: string[];
+  options: { value: string; label: string }[];
   value: string;
   onChange: (value: string) => void;
 }) {
@@ -178,8 +119,8 @@ function SimpleFilter({
           >
             <option value="">{all}</option>
             {options.map((option) => (
-              <option key={option} value={option}>
-                {option}
+              <option key={option.value} value={option.value}>
+                {option.label}
               </option>
             ))}
           </select>
@@ -239,40 +180,56 @@ function Table({ head, children }: { head: string[]; children: ReactNode }) {
   );
 }
 
-function Missing({ href }: { href: string }) {
+function Empty({ children }: { children: ReactNode }) {
   return (
-    <section className="mt-5 rounded-xl border border-line bg-surface">
-      <EmptyState
-        icon={BedDouble}
-        title="Stay not found"
-        description="This stay isn't available for the selected date."
-        action={
-          <Link href={href} className={secondaryAction}>
-            Back to in-house guests
-          </Link>
-        }
-      />
-    </section>
+    <p className="py-8 text-center text-[13px] text-ink-muted">{children}</p>
   );
 }
 
-export function GuestRequestsPage({
-  propertyId,
-  reference,
-  date: dateParam,
-}: {
-  propertyId: string;
-  reference: string;
-  date?: string;
-}) {
-  const hrefs = deskHrefs(propertyId);
-  const { today, date, stay, ready } = useStay(reference, dateParam);
-  const [search, setSearch] = useState("");
-  const [status, setStatus] = useState("");
-  const [viewing, setViewing] = useState<GuestRequest | null>(null);
-  const [recording, setRecording] = useState(false);
-  if (!ready || !today || !date) return <PageSpinner />;
+function useWord() {
+  const { property } = useWorkspace();
+  return property.propertyKind === "SHORTLET" ? "Unit" : "Room";
+}
 
+function WithStay({
+  stayId,
+  header,
+  children,
+}: {
+  stayId: string;
+  header: ReactNode;
+  children: (stay: StayDetails) => ReactNode;
+}) {
+  const query = useStay(stayId);
+  return (
+    <div className="flex flex-1 flex-col px-4 pt-5 pb-28 sm:px-6">
+      {header}
+      {query.error && !query.data ? (
+        <section className="mt-5 rounded-xl border border-line bg-surface">
+          <LoadError
+            error={query.error}
+            onRetry={() => query.refetch()}
+            retrying={query.isFetching}
+          />
+        </section>
+      ) : !query.data ? (
+        <PageSpinner />
+      ) : (
+        children(query.data)
+      )}
+    </div>
+  );
+}
+
+export function GuestRequestsPage({ stayId }: { stayId: string }) {
+  const { routeKey, can } = useWorkspace();
+  const hrefs = deskHrefs(routeKey);
+  const stay = useStay(stayId);
+  const [recording, setRecording] = useState(false);
+  const canRecord =
+    can("guestservice.write") &&
+    Boolean(stay.data) &&
+    stay.data?.status !== "CHECKED_OUT";
   const header = (
     <>
       <Breadcrumb
@@ -290,7 +247,7 @@ export function GuestRequestsPage({
             View and manage requests for the selected stay.
           </p>
         </div>
-        {stay && stay.rooms.some((room) => !room.checkedOut) ? (
+        {canRecord ? (
           <button
             type="button"
             onClick={() => setRecording(true)}
@@ -302,52 +259,70 @@ export function GuestRequestsPage({
       </div>
     </>
   );
+  return (
+    <WithStay stayId={stayId} header={header}>
+      {(data) => (
+        <RequestsView
+          stay={data}
+          recording={recording}
+          onRecordingChange={setRecording}
+        />
+      )}
+    </WithStay>
+  );
+}
 
-  if (!stay) {
-    return (
-      <div className="flex flex-1 flex-col px-4 pt-5 pb-28 sm:px-6">
-        {header}
-        <Missing href={hrefs.inHouse} />
-      </div>
-    );
-  }
-
-  const room = roomLabel(stay);
-  const query = search.trim().toLowerCase();
-  const rows = stay.requests.filter((request) => {
+function RequestsView({
+  stay,
+  recording,
+  onRecordingChange,
+}: {
+  stay: StayDetails;
+  recording: boolean;
+  onRecordingChange: (value: boolean) => void;
+}) {
+  const { propertyId, routeKey } = useWorkspace();
+  const hrefs = deskHrefs(routeKey);
+  const Word = useWord();
+  const query = { reservationId: stay.reservation.id, pageSize: 100 };
+  const list = useQuery({
+    queryKey: guestRequestKeys.list(propertyId, query),
+    queryFn: () => guestRequestsApi.list(propertyId, query),
+  });
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState("");
+  const [viewing, setViewing] = useState<RequestRow | null>(null);
+  const all = (list.data?.items ?? []).map(requestRow);
+  const statuses = [...new Set(all.map((item) => item.status))].filter(Boolean);
+  const term = search.trim().toLowerCase();
+  const rows = all.filter((request) => {
     if (
-      query &&
-      ![request.id, request.title, request.department].some((value) =>
-        value.toLowerCase().includes(query),
-      )
+      term &&
+      ![request.reference, request.subject, request.team, request.category]
+        .join(" ")
+        .toLowerCase()
+        .includes(term)
     )
       return false;
-    if (status === "Pending" && request.status !== "pending") return false;
-    if (status === "Completed" && request.status !== "completed") return false;
+    if (status && request.status !== status) return false;
     return true;
   });
-  const single = stay.rooms.length === 1;
-
   return (
-    <div className="flex flex-1 flex-col px-4 pt-5 pb-28 sm:px-6">
-      {header}
+    <>
       <ScopeBanner
         icon={FileText}
-        title={`${stay.stayingGuest} · ${stay.reference} · ${room}`}
+        title={`${stay.reservation.leadGuestName} · ${stay.reservation.reference}${stay.room ? ` · ${Word} ${stay.room.identifier}` : ""}`}
         text="Filtered to this reservation · Same shared guest request records"
       />
       <section className="mt-4 flex min-w-0 flex-col rounded-xl border border-line bg-surface px-4 py-4 sm:px-5">
         <div className="flex items-center justify-between gap-3">
           <h2 className="text-lg font-bold text-ink">Guest requests</h2>
-          <ArrowLink
-            href={hrefs.stay(stay.reference, dateParam)}
-            className="text-xs"
-          >
+          <ArrowLink href={hrefs.stay(stay.stayId)} className="text-xs">
             Back to stay
           </ArrowLink>
         </div>
         <div className="mt-3 flex items-center gap-3">
-          <SearchBox
+          <SearchField
             value={search}
             onChange={setSearch}
             placeholder="Search requests"
@@ -356,58 +331,75 @@ export function GuestRequestsPage({
             title="Filter requests"
             label="Request status"
             all="All statuses"
-            options={["Pending", "Completed"]}
+            options={statuses.map((value) => ({
+              value,
+              label: humanize(value),
+            }))}
             value={status}
             onChange={setStatus}
           />
         </div>
         <div className="mt-3">
-          <Table
-            head={[
-              "Request ID",
-              "Request",
-              "Room",
-              "Department",
-              "Status",
-              "Action",
-            ]}
-          >
-            {rows.map((request) => (
-              <tr key={request.id} className="border-b border-line">
-                <td className="px-3 py-3 font-semibold text-ink">
-                  {request.id}
-                </td>
-                <td className="px-3 py-3 text-ink">{request.title}</td>
-                <td className="px-3 py-3 text-ink">
-                  Room {single ? stay.rooms[0].number : request.room}
-                </td>
-                <td className="px-3 py-3 text-ink">{request.department}</td>
-                <td className="px-3 py-3">
-                  <RequestPill status={request.status} />
-                </td>
-                <td className="px-3 py-3">
-                  <ArrowButton
-                    onClick={() => setViewing(request)}
-                    className="text-xs"
-                  >
-                    {request.status === "pending" &&
-                    request.department === "Front Desk"
-                      ? "Review"
-                      : "View"}
-                  </ArrowButton>
-                </td>
-              </tr>
-            ))}
-          </Table>
-          {rows.length === 0 ? (
-            <p className="py-8 text-center text-[13px] text-ink-muted">
-              No requests match your search.
-            </p>
-          ) : null}
+          {list.error ? (
+            <LoadError
+              error={list.error}
+              onRetry={() => list.refetch()}
+              retrying={list.isFetching}
+              className="py-12"
+            />
+          ) : !list.data ? (
+            <PageSpinner />
+          ) : (
+            <>
+              <Table
+                head={[
+                  "Request ID",
+                  "Request",
+                  Word,
+                  "Team",
+                  "Status",
+                  "Action",
+                ]}
+              >
+                {rows.map((request) => (
+                  <tr key={request.id} className="border-b border-line">
+                    <td className="px-3 py-3 font-semibold text-ink">
+                      {request.reference}
+                    </td>
+                    <td className="px-3 py-3 text-ink">{request.subject}</td>
+                    <td className="px-3 py-3 text-ink">
+                      {stay.room ? `${Word} ${stay.room.identifier}` : "—"}
+                    </td>
+                    <td className="px-3 py-3 text-ink">
+                      {humanize(request.team) || "—"}
+                    </td>
+                    <td className="px-3 py-3">
+                      <RequestPill status={request.status} />
+                    </td>
+                    <td className="px-3 py-3">
+                      <ArrowButton
+                        onClick={() => setViewing(request)}
+                        className="text-xs"
+                      >
+                        View
+                      </ArrowButton>
+                    </td>
+                  </tr>
+                ))}
+              </Table>
+              {all.length === 0 ? (
+                <Empty>No requests recorded for this stay.</Empty>
+              ) : rows.length === 0 ? (
+                <Empty>No requests match your search.</Empty>
+              ) : null}
+            </>
+          )}
         </div>
-        <p className="mt-4 text-xs text-ink-muted">
-          Showing {rows.length} record{rows.length === 1 ? "" : "s"}
-        </p>
+        {list.data ? (
+          <p className="mt-4 text-xs text-ink-muted">
+            Showing {rows.length} record{rows.length === 1 ? "" : "s"}
+          </p>
+        ) : null}
       </section>
       {viewing ? (
         <RequestDetailsModal
@@ -418,40 +410,24 @@ export function GuestRequestsPage({
       ) : null}
       {recording ? (
         <RecordRequestModal
-          date={date}
-          today={today}
           stay={stay}
-          onClose={() => setRecording(false)}
+          onClose={() => onRecordingChange(false)}
         />
       ) : null}
-      <DeskPreviewBar page="in-house" />
-    </div>
+    </>
   );
 }
 
-export function PaymentHistoryPage({
-  propertyId,
-  reference,
-  date: dateParam,
-}: {
-  propertyId: string;
-  reference: string;
-  date?: string;
-}) {
-  const hrefs = deskHrefs(propertyId);
-  const { stay, ready } = useStay(reference, dateParam);
-  const [search, setSearch] = useState("");
-  const [method, setMethod] = useState("");
-  const [viewing, setViewing] = useState<StayPayment | null>(null);
-  if (!ready) return <PageSpinner />;
-
+export function PaymentHistoryPage({ stayId }: { stayId: string }) {
+  const { routeKey } = useWorkspace();
+  const hrefs = deskHrefs(routeKey);
   const header = (
     <>
       <Breadcrumb
         items={[
           { label: "Front Desk", href: hrefs.frontDesk },
           { label: "In-house guests", href: hrefs.inHouse },
-          { label: "Stay details", href: hrefs.stay(reference, dateParam) },
+          { label: "Stay details", href: hrefs.stay(stayId) },
           { label: "Payment history" },
         ]}
       />
@@ -463,139 +439,174 @@ export function PaymentHistoryPage({
       </p>
     </>
   );
+  return (
+    <WithStay stayId={stayId} header={header}>
+      {(stay) => <PaymentsView stay={stay} />}
+    </WithStay>
+  );
+}
 
-  if (!stay) {
-    return (
-      <div className="flex flex-1 flex-col px-4 pt-5 pb-28 sm:px-6">
-        {header}
-        <Missing href={hrefs.inHouse} />
-      </div>
-    );
-  }
-
-  const query = search.trim().toLowerCase();
-  const rows = stay.payments.filter((payment) => {
+function PaymentsView({ stay }: { stay: StayDetails }) {
+  const { propertyId, routeKey } = useWorkspace();
+  const hrefs = deskHrefs(routeKey);
+  const Word = useWord();
+  const ledger = useQuery({
+    queryKey: reservationKeys.ledger(propertyId, stay.reservation.id),
+    queryFn: () => reservationsApi.ledger(propertyId, stay.reservation.id),
+  });
+  const [search, setSearch] = useState("");
+  const [type, setType] = useState("");
+  const [viewing, setViewing] = useState<LedgerEntry | null>(null);
+  const entries = ledger.data?.entries ?? [];
+  const currency = ledger.data?.currency ?? stay.money.currency;
+  const types = [...new Set(entries.map((entry) => entry.type))];
+  const term = search.trim().toLowerCase();
+  const rows = entries.filter((entry) => {
     if (
-      query &&
-      ![payment.id, payment.method, payment.reference].some((value) =>
-        value.toLowerCase().includes(query),
-      )
+      term &&
+      ![entry.method ?? "", entry.reference ?? "", entry.description ?? ""]
+        .join(" ")
+        .toLowerCase()
+        .includes(term)
     )
       return false;
-    if (method && payment.method !== method) return false;
+    if (type && entry.type !== type) return false;
     return true;
   });
-
   return (
-    <div className="flex flex-1 flex-col px-4 pt-5 pb-28 sm:px-6">
-      {header}
+    <>
       <ScopeBanner
         icon={Wallet}
-        title={`${stay.stayingGuest} · ${stay.reference} · ${roomLabel(stay)}`}
+        title={`${stay.reservation.leadGuestName} · ${stay.reservation.reference}${stay.room ? ` · ${Word} ${stay.room.identifier}` : ""}`}
         text="Filtered to this reservation · Same shared payment ledger"
       />
+      {ledger.data ? (
+        <Facts
+          className="mt-4 bg-surface"
+          rows={[
+            ["Total booking", money(ledger.data.totalAmount, currency)],
+            ["Amount received", money(ledger.data.paidAmount, currency)],
+            ["Outstanding balance", money(ledger.data.balance, currency)],
+          ]}
+        />
+      ) : null}
       <section className="mt-4 flex min-w-0 flex-col rounded-xl border border-line bg-surface px-4 py-4 sm:px-5">
         <div className="flex items-center justify-between gap-3">
           <h2 className="text-lg font-bold text-ink">Payment history</h2>
-          <ArrowLink
-            href={hrefs.stay(stay.reference, dateParam)}
-            className="text-xs"
-          >
+          <ArrowLink href={hrefs.stay(stay.stayId)} className="text-xs">
             Back to stay
           </ArrowLink>
         </div>
         <div className="mt-3 flex items-center gap-3">
-          <SearchBox
+          <SearchField
             value={search}
             onChange={setSearch}
             placeholder="Search payments"
           />
           <SimpleFilter
             title="Filter payments"
-            label="Payment method"
-            all="All methods"
-            options={["POS", "Cash", "Bank transfer"]}
-            value={method}
-            onChange={setMethod}
+            label="Entry type"
+            all="All entry types"
+            options={types.map((value) => ({ value, label: humanize(value) }))}
+            value={type}
+            onChange={setType}
           />
         </div>
         <div className="mt-3">
-          <Table
-            head={[
-              "Payment ID",
-              "Date & time",
-              "Amount",
-              "Method",
-              "Status",
-              "Action",
-            ]}
-          >
-            {rows.map((payment) => (
-              <tr key={payment.id} className="border-b border-line">
-                <td className="px-3 py-3 font-semibold text-ink">
-                  {payment.id}
-                </td>
-                <td className="px-3 py-3 text-ink">{shortStamp(payment.at)}</td>
-                <td className="px-3 py-3 text-ink">{naira(payment.amount)}</td>
-                <td className="px-3 py-3 text-ink">{payment.method}</td>
-                <td className="px-3 py-3">
-                  <TinyPill tone="green">Recorded</TinyPill>
-                </td>
-                <td className="px-3 py-3">
-                  <ArrowButton
-                    onClick={() => setViewing(payment)}
-                    className="text-xs"
-                  >
-                    View
-                  </ArrowButton>
-                </td>
-              </tr>
-            ))}
-          </Table>
-          {rows.length === 0 ? (
-            <p className="py-8 text-center text-[13px] text-ink-muted">
-              No payments match your search.
-            </p>
-          ) : null}
+          {ledger.error ? (
+            <LoadError
+              error={ledger.error}
+              onRetry={() => ledger.refetch()}
+              retrying={ledger.isFetching}
+              className="py-12"
+            />
+          ) : !ledger.data ? (
+            <PageSpinner />
+          ) : (
+            <>
+              <Table
+                head={[
+                  "Date & time",
+                  "Type",
+                  "Amount",
+                  "Method",
+                  "Recorded by",
+                  "Action",
+                ]}
+              >
+                {rows.map((entry) => (
+                  <tr key={entry.id} className="border-b border-line">
+                    <td className="px-3 py-3 font-semibold whitespace-nowrap text-ink">
+                      {stamp(entry.recordedAt)}
+                    </td>
+                    <td className="px-3 py-3">
+                      <TinyPill
+                        tone={
+                          entry.type === "PAYMENT"
+                            ? "green"
+                            : entry.type === "CHARGE"
+                              ? "blue"
+                              : "amber"
+                        }
+                      >
+                        {humanize(entry.type)}
+                      </TinyPill>
+                    </td>
+                    <td className="px-3 py-3 text-ink">
+                      {money(entry.amount, currency)}
+                    </td>
+                    <td className="px-3 py-3 text-ink">
+                      {entry.method ? humanize(entry.method) : "—"}
+                    </td>
+                    <td className="px-3 py-3 text-ink">
+                      {entry.recordedByName || "—"}
+                    </td>
+                    <td className="px-3 py-3">
+                      <ArrowButton
+                        onClick={() => setViewing(entry)}
+                        className="text-xs"
+                      >
+                        View
+                      </ArrowButton>
+                    </td>
+                  </tr>
+                ))}
+              </Table>
+              {entries.length === 0 ? (
+                <Empty>No payments recorded for this reservation.</Empty>
+              ) : rows.length === 0 ? (
+                <Empty>No payments match your search.</Empty>
+              ) : null}
+            </>
+          )}
         </div>
-        <p className="mt-4 text-xs text-ink-muted">
-          Showing {rows.length} record{rows.length === 1 ? "" : "s"}
-        </p>
+        {ledger.data ? (
+          <p className="mt-4 text-xs text-ink-muted">
+            Showing {rows.length} record{rows.length === 1 ? "" : "s"}
+          </p>
+        ) : null}
       </section>
       {viewing ? (
         <PaymentDetailsModal
           stay={stay}
-          payment={viewing}
+          entry={viewing}
+          currency={currency}
           onClose={() => setViewing(null)}
         />
       ) : null}
-      <DeskPreviewBar page="in-house" />
-    </div>
+    </>
   );
 }
 
-export function StayActivityPage({
-  propertyId,
-  reference,
-  date: dateParam,
-}: {
-  propertyId: string;
-  reference: string;
-  date?: string;
-}) {
-  const hrefs = deskHrefs(propertyId);
-  const { stay, ready } = useStay(reference, dateParam);
-  const [search, setSearch] = useState("");
-  const [outcome, setOutcome] = useState("");
-  const [viewing, setViewing] = useState<StayActivity | null>(null);
-  if (!ready) return <PageSpinner />;
-
+export function StayActivityPage({ stayId }: { stayId: string }) {
+  const { routeKey } = useWorkspace();
+  const hrefs = deskHrefs(routeKey);
   const header = (
     <>
       <Breadcrumb
         items={[
           { label: "Front Desk", href: hrefs.frontDesk },
-          { label: "History", href: hrefs.historyFor(reference, "stay") },
+          { label: "Stay details", href: hrefs.stay(stayId) },
           { label: "Reservation activity" },
         ]}
       />
@@ -607,122 +618,149 @@ export function StayActivityPage({
       </p>
     </>
   );
+  return (
+    <WithStay stayId={stayId} header={header}>
+      {(stay) => <ActivityView stay={stay} />}
+    </WithStay>
+  );
+}
 
-  if (!stay) {
-    return (
-      <div className="flex flex-1 flex-col px-4 pt-5 pb-28 sm:px-6">
-        {header}
-        <Missing href={hrefs.inHouse} />
-      </div>
-    );
-  }
-
-  const records = stay.activity.map((item) => ({
-    item,
-    record: describeActivity(stay, item),
-  }));
-  const outcomes = [
-    ...new Set(records.map(({ record }) => record.outcome.label)),
-  ];
-  const query = search.trim().toLowerCase();
-  const rows = records.filter(({ item, record }) => {
-    if (outcome && record.outcome.label !== outcome) return false;
+function ActivityView({ stay }: { stay: StayDetails }) {
+  const { propertyId, routeKey } = useWorkspace();
+  const hrefs = deskHrefs(routeKey);
+  const Word = useWord();
+  const [page, setPage] = useState(1);
+  const [search, setSearch] = useState("");
+  const [category, setCategory] = useState("");
+  const [viewing, setViewing] = useState<TimelineItem | null>(null);
+  const paging = { page, pageSize: 20 };
+  const timeline = useQuery({
+    queryKey: reservationKeys.timeline(propertyId, stay.reservation.id, paging),
+    queryFn: () =>
+      reservationsApi.timeline(propertyId, stay.reservation.id, paging),
+  });
+  const items = timeline.data?.items ?? [];
+  const categories = [...new Set(items.map((item) => item.category))].filter(
+    Boolean,
+  );
+  const term = search.trim().toLowerCase();
+  const rows = items.filter((item) => {
+    if (category && item.category !== category) return false;
     if (
-      query &&
-      ![record.activity, record.details, item.by]
+      term &&
+      ![item.title, item.description ?? "", item.actorName ?? ""]
         .join(" ")
         .toLowerCase()
-        .includes(query)
+        .includes(term)
     )
       return false;
     return true;
   });
-  const selected = viewing
-    ? records.find(({ item }) => item.id === viewing.id)
-    : null;
-
+  const pages = timeline.data?.pagination.totalPages ?? 1;
   return (
-    <div className="flex flex-1 flex-col px-4 pt-5 pb-28 sm:px-6">
-      {header}
+    <>
       <ScopeBanner
         icon={FileText}
-        title={`${stay.stayingGuest} · ${stay.reference} · ${roomLabel(stay)}`}
+        title={`${stay.reservation.leadGuestName} · ${stay.reservation.reference}${stay.room ? ` · ${Word} ${stay.room.identifier}` : ""}`}
         text="Filtered to this reservation · Same shared activity records"
       />
       <section className="mt-4 flex min-w-0 flex-col rounded-xl border border-line bg-surface px-4 py-4 sm:px-5">
         <div className="flex items-center justify-between gap-3">
           <h2 className="text-lg font-bold text-ink">Stay activity</h2>
-          <ArrowLink
-            href={hrefs.stay(stay.reference, dateParam)}
-            className="text-xs"
-          >
+          <ArrowLink href={hrefs.stay(stay.stayId)} className="text-xs">
             Back to stay
           </ArrowLink>
         </div>
         <div className="mt-3 flex items-center gap-3">
-          <SearchBox
+          <SearchField
             value={search}
             onChange={setSearch}
             placeholder="Search activity"
           />
           <SimpleFilter
             title="Filter activity"
-            label="Outcome"
-            all="All outcomes"
-            options={outcomes}
-            value={outcome}
-            onChange={setOutcome}
+            label="Category"
+            all="All categories"
+            options={categories.map((value) => ({
+              value,
+              label: humanize(value),
+            }))}
+            value={category}
+            onChange={setCategory}
           />
         </div>
         <div className="mt-3">
-          <Table
-            head={[
-              "Date & time",
-              "Activity",
-              "Details",
-              "Performed by",
-              "Outcome",
-              "Action",
-            ]}
-          >
-            {rows.map(({ item, record }) => (
-              <tr key={item.id} className="border-b border-line">
-                <td className="px-3 py-3 font-semibold whitespace-nowrap text-ink">
-                  {shortStamp(item.at)}
-                </td>
-                <td className="px-3 py-3 text-ink">{record.activity}</td>
-                <td className="px-3 py-3 text-ink">{record.details}</td>
-                <td className="px-3 py-3 text-ink">{item.by}</td>
-                <td className="px-3 py-3">
-                  <TinyPill tone={record.outcome.tone}>
-                    {record.outcome.label}
-                  </TinyPill>
-                </td>
-                <td className="px-3 py-3">
-                  <ArrowButton
-                    onClick={() => setViewing(item)}
-                    className="text-xs"
-                  >
-                    View
-                  </ArrowButton>
-                </td>
-              </tr>
-            ))}
-          </Table>
-          {rows.length === 0 ? (
-            <p className="py-8 text-center text-[13px] text-ink-muted">
-              No activity matches your search.
-            </p>
-          ) : null}
+          {timeline.error ? (
+            <LoadError
+              error={timeline.error}
+              onRetry={() => timeline.refetch()}
+              retrying={timeline.isFetching}
+              className="py-12"
+            />
+          ) : !timeline.data ? (
+            <PageSpinner />
+          ) : (
+            <>
+              <Table
+                head={[
+                  "Date & time",
+                  "Activity",
+                  "Details",
+                  "Performed by",
+                  "Category",
+                  "Action",
+                ]}
+              >
+                {rows.map((item) => (
+                  <tr key={item.id} className="border-b border-line">
+                    <td className="px-3 py-3 font-semibold whitespace-nowrap text-ink">
+                      {stamp(item.occurredAt)}
+                    </td>
+                    <td className="px-3 py-3 text-ink">{item.title}</td>
+                    <td className="px-3 py-3 text-ink">
+                      {item.description ?? "—"}
+                    </td>
+                    <td className="px-3 py-3 text-ink">
+                      {item.actorName || "—"}
+                    </td>
+                    <td className="px-3 py-3">
+                      <TinyPill tone="blue">{humanize(item.category)}</TinyPill>
+                    </td>
+                    <td className="px-3 py-3">
+                      <ArrowButton
+                        onClick={() => setViewing(item)}
+                        className="text-xs"
+                      >
+                        View
+                      </ArrowButton>
+                    </td>
+                  </tr>
+                ))}
+              </Table>
+              {items.length === 0 ? (
+                <Empty>No activity recorded for this reservation yet.</Empty>
+              ) : rows.length === 0 ? (
+                <Empty>No activity matches your search.</Empty>
+              ) : null}
+            </>
+          )}
         </div>
-        <p className="mt-4 text-xs text-ink-muted">
-          Showing {rows.length} record{rows.length === 1 ? "" : "s"}
-        </p>
+        {timeline.data && items.length > 0 ? (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-ink-muted">
+              Showing {rows.length} of {timeline.data.pagination.total} record
+              {timeline.data.pagination.total === 1 ? "" : "s"}
+            </p>
+            {pages > 1 ? (
+              <Pagination page={page} pages={pages} onChange={setPage} />
+            ) : null}
+          </div>
+        ) : null}
       </section>
-      {selected ? (
+      {viewing ? (
         <DeskDialog
           title="Activity details"
-          subtitle={`${selected.record.activity} · ${stay.reference}`}
+          subtitle={`${viewing.title} · ${stay.reservation.reference}`}
           onClose={() => setViewing(null)}
           size="md"
           footer={
@@ -735,52 +773,27 @@ export function StayActivityPage({
             </button>
           }
         >
-          <StayBox stay={stay} />
-          {selected.record.from ? (
-            <>
-              <Facts
-                className="mt-3"
-                rows={[
-                  ["Previous room", `Room ${selected.record.from}`],
-                  ["New room", `Room ${selected.record.to}`],
-                  [
-                    "Booked room type",
-                    stay.rooms.find(
-                      (room) => room.number === selected.record.to,
-                    )?.typeName ?? stay.rooms[0].typeName,
-                  ],
-                  ["Reason", selected.item.note || "Guest request"],
-                  ["Performed by", selected.item.by],
-                  ["Date and time", stampFull(selected.item.at)],
-                ]}
-              />
-              <Note tone="info" title="Housekeeping handover" className="mt-3">
-                Room {selected.record.from} was made Vacant and Dirty. Any
-                existing maintenance blocker remains unchanged.
-              </Note>
-            </>
-          ) : (
-            <>
-              <Facts
-                className="mt-3"
-                rows={[
-                  ["Activity", selected.record.activity],
-                  ["Details", selected.record.details],
-                  ["Outcome", selected.record.outcome.label],
-                  ["Performed by", selected.item.by],
-                  ["Date and time", stampFull(selected.item.at)],
-                ]}
-              />
-              {selected.item.note ? (
-                <Note tone="info" title="Note" className="mt-3">
-                  {selected.item.note}
-                </Note>
-              ) : null}
-            </>
-          )}
+          <div className="rounded-lg bg-[#eaf2fb] px-3.5 py-2.5">
+            <p className="text-[13px] font-semibold text-ink">
+              {stay.reservation.leadGuestName} · {stay.reservation.reference}
+            </p>
+            <p className="mt-0.5 text-xs text-ink-muted">
+              {stayLineOf(stay, Word)}
+            </p>
+          </div>
+          <Facts
+            className="mt-3"
+            rows={[
+              ["Activity", viewing.title],
+              ["Details", viewing.description ?? "—"],
+              ["Module", humanize(viewing.module)],
+              ["Category", humanize(viewing.category)],
+              ["Performed by", viewing.actorName || "—"],
+              ["Date and time", stampFull(viewing.occurredAt)],
+            ]}
+          />
         </DeskDialog>
       ) : null}
-      <DeskPreviewBar page="in-house" />
-    </div>
+    </>
   );
 }

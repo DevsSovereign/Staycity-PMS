@@ -1,27 +1,38 @@
+"use client";
+
 import Link from "next/link";
+import { useQuery } from "@tanstack/react-query";
 import {
   BedDouble,
   ChevronRight,
   CircleAlert,
   Clock,
+  History,
   LockKeyholeOpen,
   ReceiptText,
   UserRound,
   type LucideIcon,
 } from "lucide-react";
-import type { Property } from "@/lib/data/properties";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import {
+  settingsApi,
+  settingsKeys,
+  type SettingsLandingArea,
+  type SettingsSlug,
+} from "@/lib/api/settings";
 import { cn } from "@/lib/utils/cn";
 import { focusRing } from "../maintenance/maintenance-parts";
 import {
   IconCircle,
   Notice,
   Pill,
+  QueryState,
   SettingsLink,
   SettingsPage,
 } from "./settings-parts";
 
 type Tile = {
-  slug: string;
+  slug: SettingsSlug;
   title: string;
   description: string;
   icon: LucideIcon;
@@ -29,78 +40,71 @@ type Tile = {
   readOnly?: boolean;
 };
 
-const managerTiles: Tile[] = [
-  {
-    slug: "profile",
+const tileDefaults: Record<SettingsSlug, Omit<Tile, "slug" | "readOnly">> = {
+  profile: {
     title: "Property profile",
     description:
       "Property details, verified identity and reception contact information.",
     icon: BedDouble,
     action: "View settings",
   },
-  {
-    slug: "stay-policies",
+  "stay-policies": {
     title: "Stay policies",
     description:
       "Arrival and departure times, room preparation and house rules.",
     icon: Clock,
     action: "View settings",
   },
-  {
-    slug: "commercial-policies",
+  "commercial-policies": {
     title: "Commercial policies",
     description:
       "View applicable Marketplace policies and find existing commercial settings.",
     icon: ReceiptText,
     action: "View policies",
   },
-];
-
-const staffTiles: Tile[] = [
-  {
-    slug: "stay-policies",
-    title: "Stay policies",
-    description:
-      "View the applicable arrival, departure and house rules for your work.",
-    icon: Clock,
-    action: "View policies",
-    readOnly: true,
+  history: {
+    title: "Settings change history",
+    description: "Review the kept versions of this property's settings.",
+    icon: History,
+    action: "View history",
   },
-];
-
-const personalTiles: Tile[] = [
-  {
-    slug: "account",
+  account: {
     title: "My account",
     description: "Manage your own personal information.",
     icon: UserRound,
     action: "View settings",
   },
-  {
-    slug: "security",
+  security: {
     title: "Security",
     description: "Password and session management.",
     icon: LockKeyholeOpen,
     action: "View settings",
   },
-  {
-    slug: "notifications",
+  notifications: {
     title: "Notification preferences",
     description: "Choose optional updates that you receive.",
     icon: CircleAlert,
     action: "View settings",
   },
-];
+};
 
-export function canManageSettings(property: Property) {
-  return property.role === "Property Manager";
+function toTile(area: SettingsLandingArea): Tile {
+  const defaults = tileDefaults[area.slug];
+  return {
+    ...defaults,
+    slug: area.slug,
+    title: area.title ?? defaults.title,
+    description: area.description ?? defaults.description,
+    action: area.readOnly ? "View policies" : defaults.action,
+    readOnly: area.readOnly,
+  };
 }
 
-function TileCard({ propertyId, tile }: { propertyId: string; tile: Tile }) {
+function TileCard({ routeKey, tile }: { routeKey: string; tile: Tile }) {
   return (
     <li className="relative">
       <Link
-        href={`/properties/${propertyId}/settings/${tile.slug}`}
+        href={`/properties/${routeKey}/settings/${tile.slug}`}
         className={cn(
           "group flex h-full min-h-[112px] flex-col rounded-xl border border-line bg-surface p-4 transition-colors hover:border-brand-500/40",
           focusRing,
@@ -155,48 +159,75 @@ function Group({
   );
 }
 
-export function SettingsOverview({ property }: { property: Property }) {
-  const manager = canManageSettings(property);
-  const propertyTiles = manager ? managerTiles : staffTiles;
+export function SettingsOverview() {
+  const { propertyId, routeKey, property, can } = useWorkspace();
+  const landing = useQuery({
+    queryKey: settingsKeys.landing(propertyId),
+    queryFn: () => settingsApi.landing(propertyId),
+  });
+
+  if (!landing.data) {
+    return (
+      <SettingsPage
+        title="Settings"
+        description="Manage your property configuration and your personal preferences."
+      >
+        <QueryState query={landing} />
+      </SettingsPage>
+    );
+  }
+
+  const propertyTiles = landing.data
+    .filter((area) => !area.personal)
+    .map(toTile);
+  const personalTiles = landing.data
+    .filter((area) => area.personal)
+    .map(toTile);
+
   return (
     <SettingsPage
-      propertyId={property.id}
       title="Settings"
       description="Manage your property configuration and your personal preferences."
     >
-      <Group
-        title="Property settings"
-        description={`These settings apply to ${property.name}.`}
-      >
-        <ul
-          className={cn(
-            "mt-3 grid gap-3",
-            manager ? "md:grid-cols-2 xl:grid-cols-3" : "grid-cols-1",
-          )}
+      {propertyTiles.length ? (
+        <Group
+          title="Property settings"
+          description={`These settings apply to ${property.name}.`}
         >
-          {propertyTiles.map((tile) => (
-            <TileCard key={tile.slug} propertyId={property.id} tile={tile} />
-          ))}
-        </ul>
-      </Group>
-      <Group
-        title="My settings"
-        description="Personal preferences follow your account across properties."
-      >
-        <ul className="mt-3 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-          {personalTiles.map((tile) => (
-            <TileCard key={tile.slug} propertyId={property.id} tile={tile} />
-          ))}
-        </ul>
-      </Group>
+          <ul
+            className={cn(
+              "mt-3 grid gap-3",
+              propertyTiles.length > 1
+                ? "md:grid-cols-2 xl:grid-cols-3"
+                : "grid-cols-1",
+            )}
+          >
+            {propertyTiles.map((tile) => (
+              <TileCard key={tile.slug} routeKey={routeKey} tile={tile} />
+            ))}
+          </ul>
+        </Group>
+      ) : null}
+      {personalTiles.length ? (
+        <Group
+          title="My settings"
+          description="Personal preferences follow your account across properties."
+        >
+          <ul className="mt-3 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+            {personalTiles.map((tile) => (
+              <TileCard key={tile.slug} routeKey={routeKey} tile={tile} />
+            ))}
+          </ul>
+        </Group>
+      ) : null}
       <Notice title="Looking for setup progress?" className="mt-8">
         The Dashboard is the single source for setup readiness. Rates,
         inventory, staff and financial records are managed in their existing
         modules.
       </Notice>
-      {manager ? (
+      {can("setup.write") ? (
         <SettingsLink
-          href={`/properties/${property.id}/dashboard`}
+          href={`/properties/${routeKey}/dashboard`}
           className="mt-4 ml-3"
         >
           Go to Dashboard

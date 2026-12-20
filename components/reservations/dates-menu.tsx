@@ -4,11 +4,6 @@ import { useState } from "react";
 import { Calendar as CalendarIcon, ChevronDown } from "lucide-react";
 import { Calendar } from "@/components/ui/calendar";
 import { Menu } from "@/components/ui/menu";
-import {
-  dateBases,
-  type DateBasis,
-  type DateFilter,
-} from "@/lib/data/reservations";
 import { cn } from "@/lib/utils/cn";
 import {
   addDays,
@@ -32,12 +27,13 @@ import { toolbarButtonClasses } from "./toolbar-button";
 const focusRing =
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30";
 
-export function formatDateFilter({ basis, start, end }: DateFilter) {
-  const label = dateBases.find((item) => item.value === basis)?.label;
+export type DateFilter = { start: Date; end: Date };
+
+export function formatDateFilter({ start, end }: DateFilter) {
   const range = isSameDay(start, end)
     ? formatDate(start)
     : `${formatDate(start)} – ${formatDate(end)}`;
-  return `${label}: ${range}`;
+  return `Dates: ${range}`;
 }
 
 type DatesMenuProps = {
@@ -86,7 +82,6 @@ type DatesPanelProps = {
 
 function DatesPanel({ value, onApply, onClose }: DatesPanelProps) {
   const [today] = useState(() => startOfDay(new Date()));
-  const [basis, setBasis] = useState<DateBasis>(value?.basis ?? "check-in");
   const [start, setStart] = useState<Date | null>(value?.start ?? null);
   const [end, setEnd] = useState<Date | null>(value?.end ?? null);
   const [month, setMonth] = useState(() => startOfMonth(value?.start ?? today));
@@ -118,35 +113,6 @@ function DatesPanel({ value, onApply, onClose }: DatesPanelProps) {
   return (
     <>
       <PanelHeader title="Dates" onClose={onClose} />
-
-      <p className={cn(panelLabelClasses, "mt-3")}>Filter by</p>
-      <div
-        role="radiogroup"
-        aria-label="Filter by"
-        className="flex gap-1 rounded-lg bg-[#f2f4f7] p-1"
-      >
-        {dateBases.map((item) => {
-          const active = item.value === basis;
-          return (
-            <button
-              key={item.value}
-              type="button"
-              role="radio"
-              aria-checked={active}
-              onClick={() => setBasis(item.value)}
-              className={cn(
-                "h-8 flex-1 rounded-md text-xs font-semibold transition-colors",
-                focusRing,
-                active
-                  ? "bg-surface text-brand-500 shadow-sm shadow-ink/10"
-                  : "text-ink-muted hover:text-ink",
-              )}
-            >
-              {item.label}
-            </button>
-          );
-        })}
-      </div>
 
       <div className="mt-3 flex flex-wrap gap-2">
         {presets.map((preset) => {
@@ -215,9 +181,7 @@ function DatesPanel({ value, onApply, onClose }: DatesPanelProps) {
           setEnd(null);
         }}
         primaryLabel="Apply dates"
-        onPrimary={() =>
-          onApply(start ? { basis, start, end: end ?? start } : null)
-        }
+        onPrimary={() => onApply(start ? { start, end: end ?? start } : null)}
       />
     </>
   );

@@ -1,6 +1,6 @@
-import { getInitials } from "@/lib/data/current-user";
-import type { TechnicianStatus } from "@/lib/data/maintenance-issues";
+import { humanize } from "@/lib/api/labels";
 import { cn } from "@/lib/utils/cn";
+import { getInitials } from "@/lib/utils/initials";
 
 const avatarTones = [
   "bg-brand-50 text-brand-600",
@@ -29,8 +29,8 @@ export function TechnicianAvatar({
   );
 }
 
-export function TechnicianStatusPill({ status }: { status: TechnicianStatus }) {
-  const active = status === "active";
+export function TechnicianStatusPill({ status }: { status: string }) {
+  const active = status === "ACTIVE";
   return (
     <span
       className={cn(
@@ -39,7 +39,7 @@ export function TechnicianStatusPill({ status }: { status: TechnicianStatus }) {
       )}
     >
       <span aria-hidden="true" className="size-1.5 rounded-full bg-current" />
-      {active ? "Active" : "Inactive"}
+      {humanize(status)}
     </span>
   );
 }

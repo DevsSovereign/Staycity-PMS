@@ -22,6 +22,6 @@ async function GuestProfilePageContent({
 }: {
   params: Props["params"];
 }) {
-  const { propertyId, guestId } = await params;
-  return <GuestProfile propertyId={propertyId} guestId={guestId} />;
+  const { guestId } = await params;
+  return <GuestProfile key={guestId} profileId={guestId} />;
 }

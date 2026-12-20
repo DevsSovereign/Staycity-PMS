@@ -5,42 +5,19 @@ import Link from "next/link";
 import {
   CalendarDays,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   CircleCheck,
-  Clock,
   Info,
+  Search,
   TriangleAlert,
-  Users,
   X,
   type LucideIcon,
 } from "lucide-react";
 import { Calendar } from "@/components/ui/calendar";
 import { Menu } from "@/components/ui/menu";
-import {
-  checkInOutcomes,
-  deskScenarios,
-  type ArrivalStatus,
-  type Housekeeping,
-} from "@/lib/data/front-desk";
-import { getReservations } from "@/lib/data/reservations";
-import {
-  checkOutOutcomes,
-  departureScenarios,
-  extensionOutcomes,
-  guestResponses,
-  lateCheckOutOutcomes,
-  inHouseScenarios,
-  roomChangeOutcomes,
-} from "@/lib/data/front-desk-departures";
-import {
-  setDeparturePreview,
-  useDeparturePreview,
-} from "@/lib/front-desk/departures-store";
-import {
-  setDeskPreview,
-  useDeskPreview,
-  type OverviewState,
-} from "@/lib/front-desk/front-desk-store";
+import { humanize } from "@/lib/api/labels";
+import { stayStatusLabel, stayTone } from "@/lib/front-desk/format";
 import { cn } from "@/lib/utils/cn";
 import {
   formatLongDate,
@@ -52,32 +29,25 @@ import { focusRing } from "../maintenance/maintenance-parts";
 
 export { focusRing };
 
-export function deskHrefs(propertyId: string) {
-  const base = `/properties/${propertyId}`;
-  const known = new Set(getReservations(propertyId).map((r) => r.reference));
+export function deskHrefs(routeKey: string) {
+  const base = `/properties/${routeKey}`;
+  const stayBase = (stayId: string) =>
+    `${base}/front-desk/stays/${encodeURIComponent(stayId)}`;
   return {
     frontDesk: `${base}/front-desk`,
     arrivals: `${base}/front-desk/arrivals`,
     departures: `${base}/front-desk/departures`,
     inHouse: `${base}/front-desk/in-house`,
-    stay: (reference: string, date?: string, from?: string) => {
-      const query = new URLSearchParams();
-      if (date) query.set("date", date);
-      if (from) query.set("from", from);
-      const text = query.toString();
-      return `${base}/front-desk/stays/${reference}${text ? `?${text}` : ""}`;
-    },
-    stayRequests: (reference: string, date?: string) =>
-      `${base}/front-desk/stays/${reference}/requests${date ? `?date=${date}` : ""}`,
-    stayPayments: (reference: string, date?: string) =>
-      `${base}/front-desk/stays/${reference}/payments${date ? `?date=${date}` : ""}`,
+    stay: (stayId: string, from?: string) =>
+      `${stayBase(stayId)}${from ? `?from=${from}` : ""}`,
+    stayRequests: (stayId: string) => `${stayBase(stayId)}/requests`,
+    stayPayments: (stayId: string) => `${stayBase(stayId)}/payments`,
+    stayActivity: (stayId: string) => `${stayBase(stayId)}/activity`,
     guestServices: `${base}/guest-services`,
     reservations: `${base}/reservations`,
     newReservation: `${base}/reservations/new`,
-    reservation: (reference: string) =>
-      known.has(reference)
-        ? `${base}/reservations/${reference}`
-        : `${base}/reservations`,
+    reservation: (reservationId: string) =>
+      `${base}/reservations/${encodeURIComponent(reservationId)}`,
     rooms: `${base}/rooms`,
     physical: `${base}/rooms/physical`,
     calendar: `${base}/rooms/calendar`,
@@ -85,10 +55,7 @@ export function deskHrefs(propertyId: string) {
     maintenance: `${base}/maintenance/issues`,
     outstanding: `${base}/finance/outstanding`,
     history: `${base}/front-desk/history`,
-    historyFor: (reference: string, from?: string) =>
-      `${base}/front-desk/history?reservation=${reference}${from ? `&from=${from}` : ""}`,
-    stayActivity: (reference: string, date?: string) =>
-      `${base}/front-desk/stays/${reference}/activity${date ? `?date=${date}` : ""}`,
+    stayPolicies: `${base}/settings`,
     help: `${base}/help`,
   };
 }
@@ -223,50 +190,34 @@ export function Pill({
   );
 }
 
-const statusPills: Record<
-  ArrivalStatus,
-  { tone: Tone; icon: LucideIcon; label: string }
-> = {
-  pending: { tone: "amber", icon: CalendarDays, label: "Pending" },
-  late: { tone: "red", icon: Clock, label: "Late arrival recorded" },
-  partial: { tone: "blue", icon: Users, label: "" },
-  "checked-in": { tone: "green", icon: CircleCheck, label: "Checked in" },
-  unconfirmed: { tone: "amber", icon: Clock, label: "Check-in unconfirmed" },
-};
-
-export function ArrivalPill({
+export function StatusPill({
   status,
-  partial,
-  short = false,
+  label,
+  icon,
 }: {
-  status: ArrivalStatus;
-  partial?: string;
-  short?: boolean;
+  status: string | null | undefined;
+  label?: string;
+  icon?: LucideIcon;
 }) {
-  const pill = statusPills[status];
-  const label =
-    status === "partial"
-      ? (partial ?? "")
-      : short && status === "late"
-        ? "Late arrival"
-        : pill.label;
   return (
-    <Pill tone={pill.tone} icon={short ? undefined : pill.icon}>
-      {label}
+    <Pill tone={stayTone(status)} icon={icon}>
+      {label ?? stayStatusLabel(status)}
     </Pill>
   );
 }
 
-const housekeepingPills: Record<Housekeeping, { tone: Tone; label: string }> = {
-  ready: { tone: "green", label: "Ready" },
-  clean: { tone: "gray", label: "Clean" },
-  dirty: { tone: "amber", label: "Dirty" },
-  cleaning: { tone: "amber", label: "Cleaning" },
+const conditionTones: Record<string, Tone> = {
+  READY: "green",
+  CLEAN: "gray",
+  DIRTY: "amber",
+  CLEANING: "amber",
+  INSPECTING: "amber",
+  OUT_OF_SERVICE: "red",
 };
 
-export function HousekeepingTag({ state }: { state: Housekeeping }) {
-  const pill = housekeepingPills[state];
-  return <Pill tone={pill.tone}>{pill.label}</Pill>;
+export function HousekeepingTag({ state }: { state: string | null }) {
+  if (!state) return <span className="text-ink-subtle">—</span>;
+  return <Pill tone={conditionTones[state] ?? "gray"}>{humanize(state)}</Pill>;
 }
 
 export function Callout({
@@ -703,351 +654,149 @@ export function DatePicker({
   );
 }
 
-const option = (active: boolean) =>
-  cn(
-    "h-8 rounded-full px-3 text-xs font-semibold whitespace-nowrap transition-colors",
-    active
-      ? "bg-brand-500 text-white"
-      : "text-ink-muted hover:bg-canvas hover:text-ink",
-    focusRing,
-  );
-
-const selectClasses = cn(
-  "h-8 rounded-full border border-line bg-surface pr-7 pl-3 text-xs font-semibold text-ink",
-  focusRing,
-);
-
-export function DeskPreviewBar({
-  page,
-}: {
-  page: "overview" | "arrivals" | "departures" | "in-house" | "history";
-}) {
-  const preview = useDeskPreview();
-  const departures = useDeparturePreview();
-  const overviewOptions: { value: OverviewState; label: string }[] = [
-    { value: "initial", label: "Initial setup" },
-    { value: "quiet", label: "No activity" },
-    { value: "operating", label: "Operating" },
-  ];
-  const stayControls = (
-    <>
-      <label className="sr-only" htmlFor="late-outcome">
-        Late check-out outcome
-      </label>
-      <select
-        id="late-outcome"
-        value={departures.late}
-        onChange={(event) =>
-          setDeparturePreview({
-            late: event.target.value as typeof departures.late,
-          })
-        }
-        className={selectClasses}
-      >
-        {lateCheckOutOutcomes.map((item) => (
-          <option key={item.value} value={item.value}>
-            {item.label}
-          </option>
-        ))}
-      </select>
-      <label className="sr-only" htmlFor="extension-outcome">
-        Extension outcome
-      </label>
-      <select
-        id="extension-outcome"
-        value={departures.extension}
-        onChange={(event) =>
-          setDeparturePreview({
-            extension: event.target.value as typeof departures.extension,
-          })
-        }
-        className={selectClasses}
-      >
-        {extensionOutcomes.map((item) => (
-          <option key={item.value} value={item.value}>
-            {item.label}
-          </option>
-        ))}
-      </select>
-      <label className="sr-only" htmlFor="guest-response">
-        Guest response
-      </label>
-      <select
-        id="guest-response"
-        value={departures.guestResponse}
-        onChange={(event) =>
-          setDeparturePreview({
-            guestResponse: event.target
-              .value as typeof departures.guestResponse,
-          })
-        }
-        className={selectClasses}
-      >
-        {guestResponses.map((item) => (
-          <option key={item.value} value={item.value}>
-            {item.label}
-          </option>
-        ))}
-      </select>
-    </>
-  );
+export function Spinner() {
   return (
-    <div className="fixed right-5 bottom-5 z-30 flex max-w-[calc(100vw-2.5rem)] lg:max-w-[calc(100vw-300px)] flex-wrap items-center justify-end gap-1 rounded-3xl border border-line bg-surface p-1 shadow-lg shadow-ink/10">
-      <span className="px-2.5 text-[11px] font-semibold tracking-wide text-ink-muted uppercase">
-        Preview
-      </span>
-      {page === "overview" ? (
-        <div
-          role="group"
-          aria-label="Front desk state preview"
-          className="flex items-center gap-1"
+    <span
+      aria-label="Loading"
+      className="size-4 animate-spin rounded-full border-2 border-white/40 border-t-white"
+    />
+  );
+}
+
+export function Pagination({
+  page,
+  pages,
+  onChange,
+}: {
+  page: number;
+  pages: number;
+  onChange: (page: number) => void;
+}) {
+  const start = Math.min(Math.max(1, page - 1), Math.max(1, pages - 2));
+  const numbers = Array.from(
+    { length: Math.min(3, pages) },
+    (_, index) => start + index,
+  );
+  const button = (active: boolean) =>
+    cn(
+      "flex size-8 items-center justify-center rounded-md border text-[13px] font-semibold transition-colors disabled:opacity-40",
+      active
+        ? "border-brand-500 bg-brand-500 text-white"
+        : "border-line bg-surface text-ink hover:bg-canvas",
+      focusRing,
+    );
+  return (
+    <nav aria-label="Pagination" className="flex items-center gap-1.5">
+      <button
+        type="button"
+        aria-label="Previous page"
+        disabled={page === 1}
+        onClick={() => onChange(page - 1)}
+        className={button(false)}
+      >
+        <ChevronLeft className="size-4" />
+      </button>
+      {numbers.map((number) => (
+        <button
+          key={number}
+          type="button"
+          aria-current={number === page ? "page" : undefined}
+          onClick={() => onChange(number)}
+          className={button(number === page)}
         >
-          {overviewOptions.map((item) => (
-            <button
-              key={item.value}
-              type="button"
-              aria-pressed={preview.overview === item.value}
-              onClick={() => setDeskPreview({ overview: item.value })}
-              className={option(preview.overview === item.value)}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
-      ) : null}
-      {page === "in-house" ? (
-        <>
-          <div
-            role="group"
-            aria-label="Role preview"
-            className="flex items-center gap-1"
-          >
-            {(["front-desk", "manager"] as const).map((role) => (
-              <button
-                key={role}
-                type="button"
-                aria-pressed={preview.role === role}
-                onClick={() => setDeskPreview({ role })}
-                className={option(preview.role === role)}
-              >
-                {role === "front-desk" ? "Front desk" : "Property manager"}
-              </button>
-            ))}
-          </div>
-          <span aria-hidden="true" className="mx-1 h-5 w-px bg-line" />
-          <label className="sr-only" htmlFor="in-house-scenario">
-            Scenario
-          </label>
-          <select
-            id="in-house-scenario"
-            value={departures.inHouse}
-            onChange={(event) =>
-              setDeparturePreview({
-                inHouse: event.target.value as typeof departures.inHouse,
-              })
-            }
-            className={selectClasses}
-          >
-            {inHouseScenarios.map((item) => (
-              <option key={item.value} value={item.value}>
-                {item.label}
-              </option>
-            ))}
-          </select>
-          <label className="sr-only" htmlFor="room-change-outcome">
-            Room change outcome
-          </label>
-          <select
-            id="room-change-outcome"
-            value={departures.roomChange}
-            onChange={(event) =>
-              setDeparturePreview({
-                roomChange: event.target.value as typeof departures.roomChange,
-              })
-            }
-            className={selectClasses}
-          >
-            {roomChangeOutcomes.map((item) => (
-              <option key={item.value} value={item.value}>
-                {item.label}
-              </option>
-            ))}
-          </select>
+          {number}
+        </button>
+      ))}
+      <button
+        type="button"
+        aria-label="Next page"
+        disabled={page === pages}
+        onClick={() => onChange(page + 1)}
+        className={button(false)}
+      >
+        <ChevronRight className="size-4" />
+      </button>
+    </nav>
+  );
+}
 
-          {stayControls}
-        </>
+export function SearchField({
+  value,
+  onChange,
+  placeholder,
+  disabled,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  placeholder: string;
+  disabled?: boolean;
+}) {
+  return (
+    <label className="relative block min-w-0 flex-1">
+      <span className="sr-only">{placeholder}</span>
+      <Search
+        className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-muted"
+        aria-hidden="true"
+      />
+      <input
+        value={value}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.value)}
+        placeholder={placeholder}
+        className="h-10 w-full rounded-lg border border-line bg-surface pr-9 pl-9 text-[13px] text-ink outline-none placeholder:text-ink-placeholder hover:border-line-strong focus:border-brand-500 disabled:bg-[#f2f4f7]"
+      />
+      {value ? (
+        <button
+          type="button"
+          aria-label="Clear search"
+          onClick={() => onChange("")}
+          className={cn(
+            "absolute top-1/2 right-2 flex size-6 -translate-y-1/2 items-center justify-center rounded text-ink-muted hover:bg-canvas",
+            focusRing,
+          )}
+        >
+          <X className="size-4" />
+        </button>
       ) : null}
-      {page === "history" ? (
-        <>
-          <label className="sr-only" htmlFor="history-scenario">
-            History scenario
-          </label>
-          <select
-            id="history-scenario"
-            value={departures.history}
-            onChange={(event) =>
-              setDeparturePreview({
-                history: event.target.value as typeof departures.history,
-              })
-            }
-            className={selectClasses}
-          >
-            <option value="live">Live activity</option>
-            <option value="empty">No activity yet</option>
-          </select>
-        </>
-      ) : null}
-      {page === "departures" ? (
-        <>
-          <div
-            role="group"
-            aria-label="Role preview"
-            className="flex items-center gap-1"
-          >
-            {(["front-desk", "manager"] as const).map((role) => (
-              <button
-                key={role}
-                type="button"
-                aria-pressed={preview.role === role}
-                onClick={() => setDeskPreview({ role })}
-                className={option(preview.role === role)}
-              >
-                {role === "front-desk" ? "Front desk" : "Property manager"}
-              </button>
-            ))}
-          </div>
-          <span aria-hidden="true" className="mx-1 h-5 w-px bg-line" />
-          <label className="sr-only" htmlFor="departure-scenario">
-            Scenario
-          </label>
-          <select
-            id="departure-scenario"
-            value={departures.scenario}
-            onChange={(event) =>
-              setDeparturePreview({
-                scenario: event.target.value as typeof departures.scenario,
-              })
-            }
-            className={selectClasses}
-          >
-            {departureScenarios.map((item) => (
-              <option key={item.value} value={item.value}>
-                {item.label}
-              </option>
-            ))}
-          </select>
-          <label className="sr-only" htmlFor="departure-outcome">
-            Check-out outcome
-          </label>
-          <select
-            id="departure-outcome"
-            value={departures.outcome}
-            onChange={(event) =>
-              setDeparturePreview({
-                outcome: event.target.value as typeof departures.outcome,
-              })
-            }
-            className={selectClasses}
-          >
-            {checkOutOutcomes.map((item) => (
-              <option key={item.value} value={item.value}>
-                {item.label}
-              </option>
-            ))}
-          </select>
+    </label>
+  );
+}
 
-          {stayControls}
-        </>
-      ) : null}
-      {page === "arrivals" ||
-      (page === "overview" && preview.overview === "operating") ? (
-        <>
-          {page === "overview" ? (
-            <span aria-hidden="true" className="mx-1 h-5 w-px bg-line" />
-          ) : null}
-          <div
-            role="group"
-            aria-label="Property type preview"
-            className="flex items-center gap-1"
-          >
-            {(["hotel", "shortlet"] as const).map((type) => (
-              <button
-                key={type}
-                type="button"
-                aria-pressed={preview.type === type}
-                onClick={() => setDeskPreview({ type })}
-                className={option(preview.type === type)}
-              >
-                {type === "hotel" ? "Hotel" : "Shortlet"}
-              </button>
-            ))}
-          </div>
-          <span aria-hidden="true" className="mx-1 h-5 w-px bg-line" />
-          <div
-            role="group"
-            aria-label="Role preview"
-            className="flex items-center gap-1"
-          >
-            {(["front-desk", "manager"] as const).map((role) => (
-              <button
-                key={role}
-                type="button"
-                aria-pressed={preview.role === role}
-                onClick={() => setDeskPreview({ role })}
-                className={option(preview.role === role)}
-              >
-                {role === "front-desk" ? "Front desk" : "Property manager"}
-              </button>
-            ))}
-          </div>
-          <span aria-hidden="true" className="mx-1 h-5 w-px bg-line" />
-          <label className="sr-only" htmlFor="desk-scenario">
-            Scenario
-          </label>
-          <select
-            id="desk-scenario"
-            value={preview.scenario}
-            onChange={(event) =>
-              setDeskPreview({
-                scenario: event.target.value as typeof preview.scenario,
-              })
-            }
-            className={selectClasses}
-          >
-            {deskScenarios
-              .filter(
-                (item) =>
-                  preview.type === "hotel" ||
-                  !["group-new", "group-mixed", "rooms-ready"].includes(
-                    item.value,
-                  ),
-              )
-              .map((item) => (
-                <option key={item.value} value={item.value}>
-                  {item.label}
-                </option>
-              ))}
-          </select>
-          <label className="sr-only" htmlFor="desk-outcome">
-            Check-in outcome
-          </label>
-          <select
-            id="desk-outcome"
-            value={preview.outcome}
-            onChange={(event) =>
-              setDeskPreview({
-                outcome: event.target.value as typeof preview.outcome,
-              })
-            }
-            className={selectClasses}
-          >
-            {checkInOutcomes.map((item) => (
-              <option key={item.value} value={item.value}>
-                {item.label}
-              </option>
-            ))}
-          </select>
-        </>
+export function FormRow({
+  label,
+  required = false,
+  htmlFor,
+  compact = false,
+  error,
+  children,
+}: {
+  label: string;
+  required?: boolean;
+  htmlFor: string;
+  compact?: boolean;
+  error?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      className={cn(
+        compact
+          ? "flex flex-col gap-1"
+          : "grid items-center gap-1.5 sm:grid-cols-[170px_minmax(0,1fr)]",
+      )}
+    >
+      <label htmlFor={htmlFor} className="text-[13px] text-ink">
+        {label}
+        {required ? <span className="text-danger"> *</span> : null}
+      </label>
+      {children}
+      {error ? (
+        <p
+          role="alert"
+          className={cn("text-xs text-danger", !compact && "sm:col-start-2")}
+        >
+          {error}
+        </p>
       ) : null}
     </div>
   );

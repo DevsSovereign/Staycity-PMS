@@ -2,11 +2,6 @@ import { Suspense } from "react";
 import type { Metadata } from "next";
 import { IssueDetailsView } from "@/components/maintenance/details/issue-details-view";
 import { PageSpinner } from "@/components/ui/page-spinner";
-import { buildIssueDetail } from "@/lib/data/issue-details";
-import {
-  getMaintenanceIssues,
-  getTechnicians,
-} from "@/lib/data/maintenance-issues";
 
 type Props =
   PageProps<"/properties/[propertyId]/maintenance/issues/[reference]">;
@@ -26,20 +21,6 @@ export default function IssueDetailsPage({ params }: Props) {
 }
 
 async function PropertyIssueDetails({ params }: { params: Props["params"] }) {
-  const { propertyId, reference } = await params;
-  const issues = getMaintenanceIssues(propertyId);
-  const issue = issues.find(
-    (item) => item.reference.toLowerCase() === reference.toLowerCase(),
-  );
-
-  return (
-    <IssueDetailsView
-      key={reference}
-      propertyId={propertyId}
-      reference={reference}
-      base={issue ? buildIssueDetail(issue) : null}
-      technicians={getTechnicians(propertyId)}
-      issues={issues}
-    />
-  );
+  const { reference } = await params;
+  return <IssueDetailsView key={reference} issueId={reference} />;
 }

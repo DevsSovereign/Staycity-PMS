@@ -1,143 +1,101 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { Checkbox } from "@/components/ui/checkbox";
-import { fullDay } from "@/lib/data/front-desk";
+import { FormAlert } from "@/components/ui/form-alert";
+import { PageSpinner } from "@/components/ui/page-spinner";
+import { fieldError, isApiError } from "@/lib/api/errors";
+import { frontDeskApi, frontDeskKeys } from "@/lib/api/front-desk";
+import type { OperationStatus } from "@/lib/api/types";
+import { useOperationReference } from "@/lib/api/use-operation";
+import { fullDay, isUncertain, stayRange } from "@/lib/front-desk/format";
 import {
-  departureRange,
-  remainingRooms,
-  replacementRooms,
-  roomChangeReasons,
-  roomCheckOut,
-  stampFull,
-  type Candidate,
-  type Departure,
-  type DepartureData,
-} from "@/lib/data/front-desk-departures";
-import {
-  changeRoom,
-  checkRoomChangeStatus,
-  findDeparture,
-  openRoomChangeGate,
-  setRoomState,
-} from "@/lib/front-desk/departures-store";
+  useOperationCheck,
+  useRefreshDesk,
+  useStay,
+} from "@/lib/front-desk/queries";
+import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
-import { Spinner } from "./arrival-readiness";
 import {
   DeskDialog,
+  HousekeepingTag,
+  Spinner,
   fieldClasses,
   primaryAction,
   secondaryAction,
 } from "./front-desk-parts";
 import { Facts, Note, StayBox, TinyPill } from "./stay-parts";
 
-export type ChangeRoomStep =
-  | { kind: "pick" }
-  | { kind: "choose"; roomId: string }
-  | { kind: "confirm"; roomId: string; to: string }
-  | { kind: "not-eligible"; roomId: string; to: string }
-  | { kind: "interrupted"; from: string; to: string }
-  | { kind: "unconfirmed"; from: string; to: string }
-  | { kind: "not-completed"; roomId: string; from: string; to: string }
-  | { kind: "checked-out" }
-  | { kind: "no-rooms"; roomId: string }
-  | { kind: "no-permission" };
-
-export function startRoomChange(
-  stay: Departure,
-  roomId?: string,
-): ChangeRoomStep {
-  const gate = openRoomChangeGate();
-  const first = roomId ?? remainingRooms(stay)[0]?.id ?? stay.rooms[0].id;
-  if (gate === "no-permission") return { kind: "no-permission" };
-  if (gate === "no-rooms") return { kind: "no-rooms", roomId: first };
-  if (stay.rooms.length > 1 && !roomId) return { kind: "pick" };
-  return { kind: "choose", roomId: first };
-}
-
-const availabilityLabel: Record<Candidate["availability"], string> = {
-  available: "Available",
-  occupied: "Occupied",
-  maintenance: "Maintenance blocked",
-  current: "Current room",
-};
-
-const housekeepingPill: Record<
-  Candidate["housekeeping"],
-  { tone: "green" | "amber" | "gray"; label: string }
-> = {
-  ready: { tone: "green", label: "Ready" },
-  dirty: { tone: "amber", label: "Dirty" },
-  clean: { tone: "gray", label: "Clean" },
-  cleaning: { tone: "amber", label: "Cleaning" },
-};
+type Step =
+  | { kind: "choose" }
+  | { kind: "confirm"; spaceId: string; identifier: string }
+  | { kind: "not-eligible"; identifier: string; message: string }
+  | { kind: "blocked"; message: string }
+  | { kind: "interrupted"; identifier: string }
+  | { kind: "unconfirmed"; identifier: string }
+  | { kind: "not-completed"; identifier: string; message: string | null };
 
 export function ChangeRoomFlow({
-  date,
-  today,
-  data,
-  reference,
-  initial,
-  inHouseHref,
+  stayId,
+  preselect,
   onClose,
 }: {
-  date: string;
-  today: string;
-  data: DepartureData;
-  reference: string;
-  initial: ChangeRoomStep;
-  inHouseHref: string;
+  stayId: string;
+  preselect?: { spaceId: string; identifier: string };
   onClose: () => void;
 }) {
-  const stay = findDeparture(data, reference);
-  const [snapshot] = useState(stay);
-  const current = stay ?? snapshot;
-  const [step, setStep] = useState<ChangeRoomStep>(() => {
-    if (initial.kind !== "choose" || !current) return initial;
-    const room = current.rooms.find((item) => item.id === initial.roomId);
-    if (!room) return initial;
-    return replacementRooms(data, current, room).some((c) => c.eligible)
-      ? initial
-      : { kind: "no-rooms", roomId: initial.roomId };
+  const { propertyId, property, can } = useWorkspace();
+  const details = useStay(stayId);
+  const refresh = useRefreshDesk();
+  const op = useOperationReference("OP-FD");
+  const statusCheck = useOperationCheck();
+  const candidates = useQuery({
+    queryKey: frontDeskKeys.candidates(propertyId, stayId),
+    queryFn: () => frontDeskApi.candidateRooms(propertyId, stayId),
   });
-  const [pickedStay, setPickedStay] = useState(
-    () => (current ? remainingRooms(current)[0]?.id : "") ?? "",
+  const [step, setStep] = useState<Step>(() =>
+    preselect ? { kind: "confirm", ...preselect } : { kind: "choose" },
   );
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState(preselect?.spaceId ?? "");
   const [search, setSearch] = useState("");
   const [reason, setReason] = useState("");
-  const [note, setNote] = useState("");
   const [confirmed, setConfirmed] = useState(false);
-  const [busy, setBusy] = useState(false);
 
-  if (!current) return null;
+  const shortlet = property.propertyKind === "SHORTLET";
+  const Word = shortlet ? "Unit" : "Room";
 
-  const multi = current.rooms.length > 1;
+  const change = useMutation({
+    mutationFn: (spaceId: string) =>
+      frontDeskApi.changeRoom(propertyId, {
+        stayId,
+        newSpaceId: spaceId,
+        reason: reason.trim(),
+        confirmTransferred: true,
+        operationReference: op.current(),
+      }),
+  });
+
+  const busy = change.isPending || statusCheck.isPending;
   const close = () => {
     if (!busy) onClose();
   };
-  const roomOf = (roomId: string) =>
-    current.rooms.find((item) => item.id === roomId) ?? current.rooms[0];
-  const stayIndex = (roomId: string) =>
-    current.rooms.findIndex((item) => item.id === roomId) + 1;
-  const roomLine = (roomId: string) => {
-    const room = roomOf(roomId);
-    return `Room ${room.number} · ${room.typeName} · ${current.source}`;
-  };
 
-  const goChoose = (roomId: string) => {
-    const room = roomOf(roomId);
-    const options = replacementRooms(data, current, room);
-    if (!options.some((option) => option.eligible)) {
-      setStep({ kind: "no-rooms", roomId });
-      return;
-    }
-    setSelected("");
-    setSearch("");
-    setStep({ kind: "choose", roomId });
-  };
+  if (details.error || !details.data) {
+    return (
+      <DeskDialog title="Change room" onClose={close} size="md">
+        {details.error ? <FormAlert error={details.error} /> : <PageSpinner />}
+      </DeskDialog>
+    );
+  }
 
+  const stay = details.data;
+  const guest = stay.reservation.leadGuestName;
+  const reference = stay.reservation.reference;
+  const current = stay.room;
+  const line = `${current ? `${Word} ${current.identifier} · ` : ""}${stay.offer.name}`;
+  const remaining = stayRange(stay.dates.checkInDate, stay.dates.checkOutDate);
   const backToStay = (
     <button
       type="button"
@@ -148,219 +106,122 @@ export function ChangeRoomFlow({
     </button>
   );
 
-  const runStatus = (from: string, to: string, roomId: string) => {
-    setBusy(true);
-    setTimeout(() => {
-      const result = checkRoomChangeStatus(date, today, reference);
-      setBusy(false);
-      setStep(
-        result === "not-completed"
-          ? { kind: "not-completed", roomId, from, to }
-          : { kind: "unconfirmed", from, to },
-      );
-    }, 900);
+  const finish = async (identifier: string) => {
+    op.settle();
+    await refresh();
+    toast({ title: `Guest moved to ${Word} ${identifier}.` });
+    onClose();
   };
 
-  if (step.kind === "no-permission") {
-    const room = current.rooms[0];
-    return (
-      <DeskDialog
-        title="Permission required"
-        subtitle="You do not have permission to change this room."
-        onClose={close}
-        size="md"
-        footer={
-          <button type="button" onClick={close} className={primaryAction}>
-            Close
-          </button>
+  const submit = (spaceId: string, identifier: string) =>
+    change.mutate(spaceId, {
+      onSuccess: () => finish(identifier),
+      onError: async (error) => {
+        op.settle(error);
+        if (isUncertain(error)) {
+          setStep({ kind: "interrupted", identifier });
+          return;
         }
-      >
-        <StayBox stay={current} line={roomLine(room.id)} />
-        <Note
-          tone="warning"
-          title="Contact an authorised staff member"
-          className="mt-3"
-        >
-          Your current property role does not allow room changes. No room
-          assignment or occupancy state has changed.
-        </Note>
-      </DeskDialog>
-    );
-  }
+        if (!isApiError(error)) return;
+        if (error.code === "HMS_FD_005") {
+          await candidates.refetch();
+          setStep({ kind: "not-eligible", identifier, message: error.message });
+          return;
+        }
+        if (error.status === 409 || error.code === "HMS_FD_008") {
+          await refresh();
+          setStep({ kind: "blocked", message: error.message });
+        }
+      },
+    });
 
-  if (step.kind === "no-rooms") {
-    const room = roomOf(step.roomId);
-    return (
-      <DeskDialog
-        title="No eligible rooms available"
-        subtitle="A room change cannot be completed for the remaining stay."
-        onClose={close}
-        size="md"
-        footer={
-          <button type="button" onClick={close} className={primaryAction}>
-            Back to stay
-          </button>
-        }
-      >
-        <StayBox stay={current} line={roomLine(room.id)} />
-        <Note
-          tone="warning"
-          title="No eligible replacement room"
-          className="mt-3"
-        >
-          There is no compatible Ready, vacant and unblocked room available for
-          the remaining stay dates.
-        </Note>
-        <Facts
-          className="mt-3"
-          rows={[
-            ["Current assignment", `Room ${room.number} · ${room.typeName}`],
-            [
-              "Remaining stay",
-              departureRange(date, roomCheckOut(current, room)),
-            ],
-          ]}
-        />
-        <Note tone="info" title="No changes made" className="mt-3">
-          Return to the stay or retry availability when another room becomes
-          Ready. Do not override housekeeping or maintenance readiness.
-        </Note>
-      </DeskDialog>
-    );
-  }
-
-  if (step.kind === "pick") {
-    return (
-      <DeskDialog
-        title="Change room"
-        subtitle="Select the checked-in room stay to move."
-        onClose={close}
-        size="lg"
-        footer={
-          <>
-            <button
-              type="button"
-              onClick={close}
-              className={cn(secondaryAction, "mr-auto min-w-[88px]")}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              disabled={!pickedStay}
-              onClick={() => goChoose(pickedStay)}
-              className={cn(primaryAction, "min-w-[110px]")}
-            >
-              Continue
-            </button>
-          </>
-        }
-      >
-        <StayBox stay={current} />
-        <div
-          role="radiogroup"
-          aria-label="Room stay to move"
-          className="mt-3 overflow-x-auto rounded-lg border border-line"
-        >
-          <table className="w-full min-w-[460px] border-collapse text-left text-xs">
-            <thead>
-              <tr className="bg-[#eef1f5] text-ink-muted">
-                <th scope="col" className="w-10 px-3 py-2">
-                  <span className="sr-only">Select</span>
-                </th>
-                <th scope="col" className="px-3 py-2 font-medium">
-                  Room stay / type
-                </th>
-                <th scope="col" className="px-3 py-2 font-medium">
-                  Current room
-                </th>
-                <th scope="col" className="px-3 py-2 font-medium">
-                  Status
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {current.rooms.map((room, index) => {
-                const live = room.checkedIn && !room.checkedOut;
-                const active = pickedStay === room.id;
-                return (
-                  <tr
-                    key={room.id}
-                    className={cn(
-                      "border-t border-line",
-                      active && live && "bg-brand-50/70",
-                    )}
-                  >
-                    <td className="px-3 py-2.5">
-                      <input
-                        type="radio"
-                        name="room-stay"
-                        aria-label={`Room stay ${index + 1}`}
-                        disabled={!live}
-                        checked={active}
-                        onChange={() => setPickedStay(room.id)}
-                        className="size-4 accent-brand-500 disabled:opacity-40"
-                      />
-                    </td>
-                    <td className="px-3 py-2.5">
-                      <p
-                        className={cn(
-                          "text-[13px] font-semibold",
-                          live ? "text-ink" : "text-ink-muted",
-                        )}
-                      >
-                        Room stay {index + 1}
-                      </p>
-                      <p className="text-[11px] text-ink-subtle">
-                        {room.typeName} · {room.adults} adults
-                      </p>
-                    </td>
-                    <td
-                      className={cn(
-                        "px-3 py-2.5 text-[13px]",
-                        room.checkedIn ? "text-ink" : "text-ink-muted",
-                      )}
-                    >
-                      {room.checkedIn ? `Room ${room.number}` : "Not assigned"}
-                    </td>
-                    <td className="px-3 py-2.5">
-                      {!room.checkedIn ? (
-                        <TinyPill tone="amber">Pending</TinyPill>
-                      ) : room.checkedOut ? (
-                        <TinyPill tone="gray">Checked out</TinyPill>
-                      ) : (
-                        <TinyPill tone="green">Checked in</TinyPill>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-        <Note tone="info" title="One room stay at a time" className="mt-3">
-          Only the selected room&apos;s assignment will change. Other active,
-          pending and completed room stays are unaffected.
-        </Note>
-      </DeskDialog>
-    );
-  }
+  const runStatus = (identifier: string) =>
+    statusCheck.mutate(op.current(), {
+      onSuccess: async (result: OperationStatus) => {
+        if (result.status === "SUCCEEDED") await finish(identifier);
+        else if (result.status === "FAILED") {
+          op.settle(new Error());
+          setStep({
+            kind: "not-completed",
+            identifier,
+            message: result.failure?.message ?? null,
+          });
+        } else setStep({ kind: "unconfirmed", identifier });
+      },
+    });
 
   if (step.kind === "choose") {
-    const room = roomOf(step.roomId);
-    const options = replacementRooms(data, current, room);
-    const firstEligible = options.find((option) => option.eligible)?.number;
-    const choice = selected || firstEligible || "";
-    const query = search.trim();
-    const visible = options.filter((option) => option.number.includes(query));
+    if (candidates.error || !candidates.data) {
+      return (
+        <DeskDialog
+          title="Change room"
+          subtitle="Step 1 of 2 · Choose an eligible replacement room."
+          onClose={close}
+          size="lg"
+        >
+          {candidates.error ? (
+            <FormAlert error={candidates.error} />
+          ) : (
+            <PageSpinner />
+          )}
+        </DeskDialog>
+      );
+    }
+    const options = candidates.data.rooms.filter(
+      (room) => room.spaceId !== candidates.data.currentSpaceId,
+    );
+    const eligible = options.filter((room) => room.eligible);
+    if (eligible.length === 0) {
+      return (
+        <DeskDialog
+          title={`No eligible ${shortlet ? "units" : "rooms"} available`}
+          subtitle="A room change cannot be completed for the remaining stay."
+          onClose={close}
+          size="md"
+          footer={
+            <button type="button" onClick={close} className={primaryAction}>
+              Back to stay
+            </button>
+          }
+        >
+          <StayBox guest={guest} reference={reference} line={line} />
+          <Facts
+            className="mt-3"
+            rows={[
+              [
+                "Current assignment",
+                current
+                  ? `${Word} ${current.identifier} · ${stay.offer.name}`
+                  : stay.offer.name,
+              ],
+              ["Remaining stay", remaining],
+            ]}
+          />
+          {options.length > 0 ? (
+            <Facts
+              className="mt-3"
+              rows={options.map((room) => [
+                `${Word} ${room.identifier}`,
+                room.reason ?? "—",
+              ])}
+            />
+          ) : null}
+          <Note tone="info" title="No changes made" className="mt-3">
+            Return to the stay or retry when another{" "}
+            {shortlet ? "unit" : "room"} becomes Ready.
+          </Note>
+        </DeskDialog>
+      );
+    }
+    const choice = selected || eligible[0]?.spaceId || "";
+    const query = search.trim().toLowerCase();
+    const visible = options.filter((room) =>
+      room.identifier.toLowerCase().includes(query),
+    );
     return (
       <DeskDialog
         title="Change room"
-        subtitle={
-          multi
-            ? `Step 1 of 2 · Room stay ${stayIndex(room.id)} · Choose a replacement.`
-            : "Step 1 of 2 · Choose an eligible replacement room."
-        }
+        subtitle="Step 1 of 2 · Choose an eligible replacement room."
         onClose={close}
         size="lg"
         footer={
@@ -376,10 +237,15 @@ export function ChangeRoomFlow({
               type="button"
               disabled={!choice}
               onClick={() => {
-                setReason(room.blocked ? "Maintenance issue" : "");
-                setNote("");
+                const room = options.find((item) => item.spaceId === choice);
+                if (!room) return;
                 setConfirmed(false);
-                setStep({ kind: "confirm", roomId: room.id, to: choice });
+                change.reset();
+                setStep({
+                  kind: "confirm",
+                  spaceId: room.spaceId,
+                  identifier: room.identifier,
+                });
               }}
               className={cn(primaryAction, "min-w-[110px]")}
             >
@@ -388,37 +254,37 @@ export function ChangeRoomFlow({
           </>
         }
       >
-        <StayBox stay={current} line={roomLine(room.id)} />
+        <StayBox guest={guest} reference={reference} line={line} />
         <Facts
           className="mt-3"
           rows={[
-            ["Current physical room", `Room ${room.number}`],
             [
-              "Remaining stay",
-              departureRange(date, roomCheckOut(current, room)),
+              `Current physical ${Word.toLowerCase()}`,
+              current ? `${Word} ${current.identifier}` : "—",
             ],
-            ["Booked room type", room.typeName],
+            ["Stay", remaining],
+            [`Booked ${Word.toLowerCase()} type`, stay.offer.name],
           ]}
         />
         <h3 className="mt-4 text-[15px] font-bold text-ink">
-          Choose a replacement room
+          Choose a replacement {Word.toLowerCase()}
         </h3>
         <label
           htmlFor="change-room-search"
           className="mt-2 block text-xs font-semibold text-ink"
         >
-          Search room number
+          Search {Word.toLowerCase()} number
         </label>
         <input
           id="change-room-search"
           value={search}
           onChange={(event) => setSearch(event.target.value)}
-          placeholder="Search rooms"
+          placeholder={`Search ${shortlet ? "units" : "rooms"}`}
           className={cn(fieldClasses, "mt-1.5")}
         />
         <div
           role="radiogroup"
-          aria-label="Replacement room"
+          aria-label={`Replacement ${Word.toLowerCase()}`}
           className="mt-3 overflow-x-auto rounded-lg border border-line"
         >
           <table className="w-full min-w-[460px] border-collapse text-left text-xs">
@@ -428,7 +294,7 @@ export function ChangeRoomFlow({
                   <span className="sr-only">Select</span>
                 </th>
                 <th scope="col" className="px-3 py-2 font-medium">
-                  Room
+                  {Word}
                 </th>
                 <th scope="col" className="px-3 py-2 font-medium">
                   Availability for remaining stay
@@ -439,12 +305,11 @@ export function ChangeRoomFlow({
               </tr>
             </thead>
             <tbody>
-              {visible.map((option) => {
-                const active = choice === option.number;
-                const pill = housekeepingPill[option.housekeeping];
+              {visible.map((room) => {
+                const active = choice === room.spaceId;
                 return (
                   <tr
-                    key={option.number}
+                    key={room.spaceId}
                     className={cn(
                       "border-t border-line",
                       active && "bg-brand-50/70",
@@ -454,34 +319,34 @@ export function ChangeRoomFlow({
                       <input
                         type="radio"
                         name="replacement-room"
-                        aria-label={`Room ${option.number}`}
-                        disabled={!option.eligible}
+                        aria-label={`${Word} ${room.identifier}`}
+                        disabled={!room.eligible}
                         checked={active}
-                        onChange={() => setSelected(option.number)}
+                        onChange={() => setSelected(room.spaceId)}
                         className="size-4 accent-brand-500 disabled:opacity-40"
                       />
                     </td>
                     <td
                       className={cn(
                         "px-3 py-2.5 text-[13px] font-semibold",
-                        option.eligible ? "text-ink" : "text-ink-muted",
+                        room.eligible ? "text-ink" : "text-ink-muted",
                       )}
                     >
-                      Room {option.number}
+                      {Word} {room.identifier}
                     </td>
                     <td className="px-3 py-2.5">
-                      {option.availability === "available" ? (
+                      {room.eligible ? (
                         <span className="text-[13px] font-semibold text-[#167a3e]">
                           Available
                         </span>
                       ) : (
-                        <TinyPill tone="gray">
-                          {availabilityLabel[option.availability]}
-                        </TinyPill>
+                        <span className="text-xs text-ink-muted">
+                          {room.reason ?? "Not eligible"}
+                        </span>
                       )}
                     </td>
                     <td className="px-3 py-2.5">
-                      <TinyPill tone={pill.tone}>{pill.label}</TinyPill>
+                      <HousekeepingTag state={room.condition} />
                     </td>
                   </tr>
                 );
@@ -492,7 +357,7 @@ export function ChangeRoomFlow({
                     colSpan={4}
                     className="px-3 py-4 text-center text-xs text-ink-muted"
                   >
-                    No rooms match “{query}”.
+                    No {shortlet ? "units" : "rooms"} match “{search.trim()}”.
                   </td>
                 </tr>
               ) : null}
@@ -509,20 +374,12 @@ export function ChangeRoomFlow({
   }
 
   if (step.kind === "confirm") {
-    const room = roomOf(step.roomId);
-    const departure = fullDay(roomCheckOut(current, room));
-    const valid = reason !== "" && confirmed;
-    const maintenance = reason === "Maintenance issue";
+    const departure = fullDay(stay.dates.checkOutDate);
+    const valid = reason.trim() !== "" && confirmed && can("frontdesk.write");
     return (
       <DeskDialog
         title="Confirm room change"
-        subtitle={
-          maintenance
-            ? "Step 2 of 2 · Maintenance-related transfer."
-            : multi
-              ? `Step 2 of 2 · Room stay ${stayIndex(room.id)} · Review and confirm transfer.`
-              : "Step 2 of 2 · Review physical room assignment and handover."
-        }
+        subtitle="Step 2 of 2 · Review physical room assignment and handover."
         onClose={close}
         size="lg"
         busy={busy}
@@ -532,8 +389,8 @@ export function ChangeRoomFlow({
               type="button"
               disabled={busy}
               onClick={() => {
-                setSelected(step.to);
-                setStep({ kind: "choose", roomId: room.id });
+                setSelected(step.spaceId);
+                setStep({ kind: "choose" });
               }}
               className={cn(secondaryAction, "mr-auto min-w-[88px]")}
             >
@@ -542,50 +399,17 @@ export function ChangeRoomFlow({
             <button
               type="button"
               disabled={!valid || busy}
-              aria-busy={busy || undefined}
-              onClick={() => {
-                setBusy(true);
-                setTimeout(() => {
-                  const from = room.number;
-                  const result = changeRoom(
-                    date,
-                    today,
-                    reference,
-                    room.id,
-                    step.to,
-                    reason,
-                  );
-                  setBusy(false);
-                  if (result.kind === "complete") onClose();
-                  else if (result.kind === "not-eligible") {
-                    const spare = replacementRooms(data, current, room).find(
-                      (option) =>
-                        option.availability === "available" &&
-                        option.housekeeping === "dirty",
-                    );
-                    if (spare) {
-                      setRoomState(date, today, spare.number, {
-                        housekeeping: "ready",
-                      });
-                    }
-                    setStep({
-                      kind: "not-eligible",
-                      roomId: room.id,
-                      to: step.to,
-                    });
-                  } else if (result.kind === "interrupted")
-                    setStep({ kind: "interrupted", from, to: step.to });
-                  else setStep({ kind: "checked-out" });
-                }, 900);
-              }}
+              aria-busy={change.isPending || undefined}
+              onClick={() => submit(step.spaceId, step.identifier)}
               className={cn(primaryAction, "min-w-[170px]")}
             >
-              {busy ? <Spinner /> : "Confirm room change"}
+              {change.isPending ? <Spinner /> : "Confirm room change"}
             </button>
           </>
         }
       >
-        <StayBox stay={current} line={roomLine(room.id)} />
+        <StayBox guest={guest} reference={reference} line={line} />
+        <FormAlert error={change.error} className="mt-3" />
         <div className="mt-3 overflow-x-auto rounded-lg border border-line">
           <table className="w-full min-w-[440px] border-collapse text-left text-xs">
             <thead>
@@ -600,13 +424,17 @@ export function ChangeRoomFlow({
             <tbody className="text-[13px]">
               {[
                 [
-                  "Current room",
-                  `Room ${room.number}`,
+                  `Current ${Word.toLowerCase()}`,
+                  current ? `${Word} ${current.identifier}` : "—",
                   <span key="p" className="font-semibold text-brand-500">
-                    Room {step.to}
+                    {Word} {step.identifier}
                   </span>,
                 ],
-                ["Booked room type", room.typeName, room.typeName],
+                [
+                  `Booked ${Word.toLowerCase()} type`,
+                  stay.offer.name,
+                  stay.offer.name,
+                ],
                 ["Expected departure", departure, departure],
               ].map(([label, was, next]) => (
                 <tr key={String(label)} className="border-t border-line">
@@ -629,85 +457,60 @@ export function ChangeRoomFlow({
         >
           Reason *
         </label>
-        <select
+        <input
           id="change-room-reason"
+          required
           value={reason}
           onChange={(event) => setReason(event.target.value)}
-          className={cn(
-            fieldClasses,
-            "mt-1.5",
-            reason === "" && "text-ink-placeholder",
-          )}
-        >
-          <option value="">Select a reason</option>
-          {roomChangeReasons.map((item) => (
-            <option key={item} value={item}>
-              {item}
-            </option>
-          ))}
-        </select>
-        <label
-          htmlFor="change-room-note"
-          className="mt-3 block text-xs font-semibold text-ink"
-        >
-          Note (optional)
-        </label>
-        <textarea
-          id="change-room-note"
-          rows={2}
-          value={note}
-          onChange={(event) => setNote(event.target.value)}
-          placeholder="Add a note"
-          className={cn(fieldClasses, "mt-1.5 h-auto py-2")}
+          placeholder="Enter a reason"
+          className={cn(fieldClasses, "mt-1.5")}
         />
-        <h3 className="mt-4 text-[15px] font-bold text-ink">Room handover</h3>
+        {fieldError(change.error, "reason") ? (
+          <p role="alert" className="mt-1 text-xs text-danger">
+            {fieldError(change.error, "reason")}
+          </p>
+        ) : null}
+        <h3 className="mt-4 text-[15px] font-bold text-ink">{Word} handover</h3>
         <div className="mt-2 overflow-x-auto rounded-lg border border-line">
           <table className="w-full min-w-[440px] border-collapse text-left text-xs">
             <thead>
               <tr className="bg-[#eef1f5] text-ink-muted">
-                {[
-                  "Room",
-                  "Occupancy after change",
-                  "Housekeeping",
-                  "Maintenance",
-                ].map((label) => (
-                  <th key={label} scope="col" className="px-3 py-2 font-medium">
-                    {label}
-                  </th>
-                ))}
+                {[Word, "Occupancy after change", "Housekeeping"].map(
+                  (label) => (
+                    <th
+                      key={label}
+                      scope="col"
+                      className="px-3 py-2 font-medium"
+                    >
+                      {label}
+                    </th>
+                  ),
+                )}
               </tr>
             </thead>
             <tbody>
+              {current ? (
+                <tr className="border-t border-line">
+                  <td className="px-3 py-2.5 text-[13px] font-semibold text-ink">
+                    {Word} {current.identifier}
+                  </td>
+                  <td className="px-3 py-2.5">
+                    <TinyPill tone="gray">Vacant</TinyPill>
+                  </td>
+                  <td className="px-3 py-2.5">
+                    <TinyPill tone="amber">Dirty</TinyPill>
+                  </td>
+                </tr>
+              ) : null}
               <tr className="border-t border-line">
                 <td className="px-3 py-2.5 text-[13px] font-semibold text-ink">
-                  Room {room.number}
-                </td>
-                <td className="px-3 py-2.5">
-                  <TinyPill tone="gray">Vacant</TinyPill>
-                </td>
-                <td className="px-3 py-2.5">
-                  <TinyPill tone="amber">Dirty</TinyPill>
-                </td>
-                <td className="px-3 py-2.5">
-                  {room.blocked ? (
-                    <TinyPill tone="red">Blocked</TinyPill>
-                  ) : (
-                    <TinyPill tone="gray">No blocker</TinyPill>
-                  )}
-                </td>
-              </tr>
-              <tr className="border-t border-line">
-                <td className="px-3 py-2.5 text-[13px] font-semibold text-ink">
-                  Room {step.to}
+                  {Word} {step.identifier}
                 </td>
                 <td className="px-3 py-2.5">
                   <TinyPill tone="blue">Occupied</TinyPill>
                 </td>
                 <td className="px-3 py-2.5">
                   <TinyPill tone="green">Ready</TinyPill>
-                </td>
-                <td className="px-3 py-2.5">
-                  <TinyPill tone="gray">No blocker</TinyPill>
                 </td>
               </tr>
             </tbody>
@@ -718,9 +521,8 @@ export function ChangeRoomFlow({
           title="No change to booking or payment"
           className="mt-3"
         >
-          The old room enters the Cleaning Queue. Existing maintenance blockers
-          remain active. The selected room assignment changes only after
-          confirmation.
+          The old room enters the Cleaning Queue and Housekeeping is notified.
+          The room assignment changes only after confirmation.
         </Note>
         <label className="mt-4 flex items-center gap-2.5 text-[13px] text-ink">
           <Checkbox
@@ -735,11 +537,10 @@ export function ChangeRoomFlow({
   }
 
   if (step.kind === "not-eligible") {
-    const room = roomOf(step.roomId);
     return (
       <DeskDialog
-        title="Selected room no longer eligible"
-        subtitle={`Room ${step.to} cannot be assigned now.`}
+        title={`Selected ${Word.toLowerCase()} no longer eligible`}
+        subtitle={`${Word} ${step.identifier} cannot be assigned now.`}
         onClose={close}
         size="md"
         footer={
@@ -747,41 +548,49 @@ export function ChangeRoomFlow({
             {backToStay}
             <button
               type="button"
-              onClick={() => goChoose(room.id)}
+              onClick={() => {
+                setSelected("");
+                setStep({ kind: "choose" });
+              }}
               className={primaryAction}
             >
-              Choose another room
+              Choose another {Word.toLowerCase()}
             </button>
           </>
         }
       >
-        <StayBox stay={current} line={roomLine(room.id)} />
-        <Facts
+        <StayBox guest={guest} reference={reference} line={line} />
+        <Note
+          tone="warning"
+          title="No room change was applied"
           className="mt-3"
-          rows={[
-            ["Current room", `Room ${room.number}`],
-            ["Selected room", `Room ${step.to}`],
-            [
-              "Current readiness",
-              <span key="r" className="text-[#d27b14]">
-                Cleaning
-              </span>,
-            ],
-          ]}
-        />
-        <Note tone="warning" title="Room condition changed" className="mt-3">
-          The room is no longer Ready. No room change was applied. Choose
-          another eligible room or return to the stay.
+        >
+          {step.message}
         </Note>
+      </DeskDialog>
+    );
+  }
+
+  if (step.kind === "blocked") {
+    return (
+      <DeskDialog
+        title="Room change cannot continue"
+        subtitle={`${guest} · ${reference}`}
+        onClose={close}
+        size="md"
+        footer={
+          <button type="button" onClick={close} className={primaryAction}>
+            Back to stay
+          </button>
+        }
+      >
+        <Note tone="warning">{step.message}</Note>
       </DeskDialog>
     );
   }
 
   if (step.kind === "interrupted" || step.kind === "unconfirmed") {
     const first = step.kind === "interrupted";
-    const roomId =
-      current.rooms.find((item) => item.number === step.from)?.id ??
-      current.rooms[0].id;
     return (
       <DeskDialog
         title={
@@ -789,7 +598,7 @@ export function ChangeRoomFlow({
             ? "Unable to confirm room change"
             : "Room change still unconfirmed"
         }
-        subtitle={`${current.stayingGuest} · ${current.reference}`}
+        subtitle={`${guest} · ${reference}`}
         onClose={close}
         size="md"
         busy={busy}
@@ -799,11 +608,11 @@ export function ChangeRoomFlow({
             <button
               type="button"
               disabled={busy}
-              aria-busy={busy || undefined}
-              onClick={() => runStatus(step.from, step.to, roomId)}
+              aria-busy={statusCheck.isPending || undefined}
+              onClick={() => runStatus(step.identifier)}
               className={cn(primaryAction, "min-w-[130px]")}
             >
-              {busy ? (
+              {statusCheck.isPending ? (
                 <Spinner />
               ) : first ? (
                 "Check status"
@@ -814,27 +623,26 @@ export function ChangeRoomFlow({
           </>
         }
       >
-        {first ? (
-          <Note tone="warning" title="Room change status unconfirmed">
-            We could not confirm whether the attempted transfer was saved. Check
-            status before another room change.
-          </Note>
-        ) : (
-          <Note tone="warning" title="Unable to verify result">
-            Do not submit another change. The last confirmed assignment was Room{" "}
-            {step.from}; this is not confirmation that the guest is still there.
-          </Note>
-        )}
+        <FormAlert error={statusCheck.error ?? change.error} />
+        <Note
+          tone="warning"
+          title={
+            first ? "Room change status unconfirmed" : "Unable to verify result"
+          }
+          className="mt-3"
+        >
+          {first
+            ? "We could not confirm whether the attempted transfer was saved. Check status before another room change."
+            : "Do not submit another change until the result is known."}
+        </Note>
         <Facts
           className="mt-3"
           rows={[
-            ...(first
-              ? ([["Last confirmed room", `Room ${step.from}`]] as [
-                  string,
-                  string,
-                ][])
-              : []),
-            ["Requested room", `Room ${step.to}`],
+            [
+              "Last confirmed room",
+              current ? `${Word} ${current.identifier}` : "—",
+            ],
+            ["Requested room", `${Word} ${step.identifier}`],
             [
               "Operation status",
               <span key="s" className="text-[#d27b14]">
@@ -843,93 +651,38 @@ export function ChangeRoomFlow({
             ],
           ]}
         />
-        {first ? (
-          <Note tone="info" title="No duplicate action" className="mt-3">
-            Do not repeat the transfer or create another cleaning task until the
-            result is known.
-          </Note>
-        ) : (
-          <Note tone="info" title="Check status again" className="mt-3">
-            If success is verified, show the existing updated stay. If not
-            completed, return to room selection.
-          </Note>
-        )}
-      </DeskDialog>
-    );
-  }
-
-  if (step.kind === "not-completed") {
-    return (
-      <DeskDialog
-        title="Room change not completed"
-        subtitle={`${current.stayingGuest} · ${current.reference}`}
-        onClose={close}
-        size="md"
-        footer={
-          <>
-            {backToStay}
-            <button
-              type="button"
-              onClick={() => goChoose(step.roomId)}
-              className={primaryAction}
-            >
-              Review room change
-            </button>
-          </>
-        }
-      >
-        <Note tone="info" title="No change was committed">
-          The system confirmed that Room {step.from} remains assigned and no new
-          cleaning task was created.
-        </Note>
-        <Facts
-          className="mt-3"
-          rows={[
-            ["Current room", `Room ${step.from}`],
-            ["Requested room", `Room ${step.to}`],
-            ["Operation status", "Not completed"],
-          ]}
-        />
-        <Note tone="info" title="Safe to review again" className="mt-3">
-          Recheck readiness and availability before starting a new attempt.
-        </Note>
       </DeskDialog>
     );
   }
 
   return (
     <DeskDialog
-      title="Guest already checked out"
-      subtitle={`${current.stayingGuest} · ${current.reference}`}
+      title="Room change not completed"
+      subtitle={`${guest} · ${reference}`}
       onClose={close}
       size="md"
       footer={
         <>
-          <Link href={inHouseHref} className={cn(secondaryAction, "mr-auto")}>
-            Back to in-house guests
-          </Link>
-          <button type="button" onClick={close} className={primaryAction}>
-            View stay
+          {backToStay}
+          <button
+            type="button"
+            onClick={() => setStep({ kind: "choose" })}
+            className={primaryAction}
+          >
+            Review room change
           </button>
         </>
       }
     >
-      <Note tone="info" title="The stay has ended">
-        Another authorised user checked out the guest. Room change can no longer
-        be completed.
+      <Note tone="info" title="No change was committed">
+        {step.message ??
+          `${current ? `${Word} ${current.identifier}` : "The current room"} remains assigned.`}
       </Note>
       <Facts
         className="mt-3"
         rows={[
-          ["Stay status", "Checked out"],
-          [
-            "Last assigned room",
-            `Room ${current.rooms.map((room) => room.number).join(", ")}`,
-          ],
-          [
-            "Actual check-out",
-            current.checkedOutAt ? stampFull(current.checkedOutAt) : "—",
-          ],
+          ["Requested room", `${Word} ${step.identifier}`],
+          ["Operation status", "Not completed"],
         ]}
       />
     </DeskDialog>

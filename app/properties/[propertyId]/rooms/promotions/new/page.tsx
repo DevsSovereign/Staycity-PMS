@@ -2,7 +2,6 @@ import { Suspense } from "react";
 import type { Metadata } from "next";
 import { NewPromotionRoute } from "@/components/rooms/promotion-list";
 import { PageSpinner } from "@/components/ui/page-spinner";
-import { getApprovedRoomTypes } from "@/lib/data/room-registration";
 
 type Props = PageProps<"/properties/[propertyId]/rooms/promotions/new">;
 
@@ -29,11 +28,6 @@ async function Content({
   const { edit } = await searchParams;
   const value = typeof edit === "string" ? edit : undefined;
   return (
-    <NewPromotionRoute
-      key={`${propertyId}-${value ?? ""}`}
-      propertyId={propertyId}
-      roomTypes={getApprovedRoomTypes(propertyId)}
-      editing={value}
-    />
+    <NewPromotionRoute key={`${propertyId}-${value ?? ""}`} editing={value} />
   );
 }

@@ -1,44 +1,34 @@
 "use client";
 
-import { useRef, useState, useTransition, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import {
-  ChevronRight,
-  CircleAlert,
-  FileSearch,
-  LoaderCircle,
-  ReceiptText,
-  Search,
-  X,
-} from "lucide-react";
-import type { Property } from "@/lib/data/properties";
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { LoaderCircle, ReceiptText, Search } from "lucide-react";
+import { FormAlert } from "@/components/ui/form-alert";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { fieldError } from "@/lib/api/errors";
 import {
-  activityTimeLabel,
-  canSee,
-  confirmResolution,
-  fileSizeLabel,
-  markRequestsLoaded,
-  requestReopening,
-  requestReview,
-  requestTimeLabel,
-  sendReply,
-  sortByUpdate,
-  useRequestsLoaded,
-  useSupportRequests,
-  type RequestScope,
-  type RequestStatus,
-  type SupportFile,
-  type SupportMessage,
-  type SupportRequest,
-} from "@/lib/help/support-store";
-import { useAccount } from "@/lib/settings/settings-store";
+  supportApi,
+  supportKeys,
+  supportStatuses,
+  type SupportCase,
+  type SupportReply,
+  type SupportStatus,
+} from "@/lib/api/settings";
+import { useOperationReference } from "@/lib/api/use-operation";
+import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
 import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
-import { wait } from "@/lib/utils/wait";
 import { focusRing } from "../maintenance/maintenance-parts";
 import { outlineButton, primaryButton } from "../rooms/room-parts";
 import {
   Notice,
+  QueryState,
   SelectField,
   SettingRows,
   SettingsCard,
@@ -53,55 +43,22 @@ import {
   HelpPage,
   RequestsTable,
   StatusPill,
-  helpBase,
+  activityTimeLabel,
+  keyLabel,
+  requestTimeLabel,
+  useHelpBase,
 } from "./help-parts";
 
 const pageSize = 8;
 
-const statuses: RequestStatus[] = [
-  "Submitted",
-  "In progress",
-  "Action needed",
-  "Resolved",
-  "Closed",
-];
-
-function isManager(property: Property) {
-  return property.role === "Property Manager";
-}
-
-function CreateRequestButton({ propertyId }: { propertyId: string }) {
+function CreateRequestButton() {
   return (
     <Link
-      href={`${helpBase(propertyId)}/contact`}
+      href={`${useHelpBase()}/contact`}
       className={cn(primaryButton, "h-10 px-5 text-[13px]")}
     >
       Create request
     </Link>
-  );
-}
-
-function RetryButton({ onRetry }: { onRetry: () => void }) {
-  const [pending, startTransition] = useTransition();
-  return (
-    <button
-      type="button"
-      disabled={pending}
-      aria-busy={pending || undefined}
-      onClick={() =>
-        startTransition(async () => {
-          await wait(900);
-          onRetry();
-        })
-      }
-      className={stateAction}
-    >
-      {pending ? (
-        <LoaderCircle className="size-4 animate-spin" aria-label="Loading" />
-      ) : (
-        "Try again"
-      )}
-    </button>
   );
 }
 
@@ -137,161 +94,78 @@ function Pagination({
   );
 }
 
-export function SupportRequests({ property }: { property: Property }) {
-  const manager = isManager(property);
-  const loaded = useRequestsLoaded();
-  const all = useSupportRequests();
-  const { name } = useAccount();
-  const scopeOptions: { value: RequestScope; label: string }[] = manager
-    ? [
-        { value: "Property", label: "Property requests" },
-        { value: "Property-side relay", label: "Property-side relays" },
-        { value: "Personal", label: "Personal requests" },
-      ]
-    : [
-        { value: "Property", label: "My property requests" },
-        { value: "Personal", label: "Personal requests" },
-      ];
-  const [scope, setScope] = useState<RequestScope>("Property");
+export function SupportRequests() {
+  const { propertyId, property } = useWorkspace();
+  const base = useHelpBase();
   const [query, setQuery] = useState("");
-  const [status, setStatus] = useState("all");
-  const [category, setCategory] = useState("all");
+  const search = useDebouncedValue(query.trim());
+  const [status, setStatus] = useState<"all" | SupportStatus>("all");
   const [page, setPage] = useState(1);
+  const filterKey = `${search}|${status}`;
+  const [pageKey, setPageKey] = useState(filterKey);
+  if (pageKey !== filterKey) {
+    setPageKey(filterKey);
+    setPage(1);
+  }
 
-  const inScope = sortByUpdate(all).filter(
-    (request) =>
-      request.scope === scope && canSee(request, property.id, manager, name),
-  );
-  const categories = [...new Set(inScope.map((item) => item.categoryShort))];
-  const needle = query.trim().toLowerCase();
-  const filtered = inScope.filter(
-    (request) =>
-      (!needle ||
-        request.subject.toLowerCase().includes(needle) ||
-        request.reference.toLowerCase().includes(needle)) &&
-      (status === "all" || request.status === status) &&
-      (category === "all" || request.categoryShort === category),
-  );
-  const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const listQuery = {
+    page,
+    pageSize,
+    search: search || undefined,
+    status: status === "all" ? undefined : status,
+  };
+  const casesQuery = useQuery({
+    queryKey: supportKeys.cases(propertyId, listQuery),
+    queryFn: () => supportApi.cases(propertyId, listQuery),
+    placeholderData: keepPreviousData,
+  });
+  const data = casesQuery.data;
+  const total = data?.pagination.total ?? 0;
+  const pages = Math.max(1, data?.pagination.totalPages ?? 1);
   const current = Math.min(page, pages);
-  const visible = filtered.slice((current - 1) * pageSize, current * pageSize);
-  const reset =
-    <T,>(set: (value: T) => void) =>
-    (value: T) => {
-      set(value);
-      setPage(1);
-    };
-  const base = helpBase(property.id);
+  const filtered = Boolean(search) || status !== "all";
 
   const header = {
-    propertyId: property.id,
     crumb: "Support requests",
     title: "Support requests",
     tab: "requests" as const,
-    action: <CreateRequestButton propertyId={property.id} />,
+    action: <CreateRequestButton />,
+    description: "Track requests you are authorised to view for this property.",
   };
 
-  if (!loaded) {
+  if (!data) {
     return (
-      <HelpPage
-        {...header}
-        description="Track requests you are authorised to view."
-      >
-        <StateCard
-          icon={CircleAlert}
-          title="Support requests unavailable"
-          text="We could not retrieve your case list. Your requests and case history have not been changed."
-          action={<RetryButton onRetry={markRequestsLoaded} />}
-        />
+      <HelpPage {...header}>
+        <QueryState query={casesQuery} />
       </HelpPage>
     );
   }
 
-  const empty = (
-    <StateCard
-      icon={ReceiptText}
-      title="No support requests yet"
-      text="You have no visible requests for this property. Create a request when you need help from StayCity."
-      action={
-        <Link href={`${base}/contact`} className={stateAction}>
-          Create request
-        </Link>
-      }
-    />
-  );
-
-  const scopeSelect = (
-    <SelectField
-      label="Scope"
-      value={scope}
-      options={scopeOptions}
-      onChange={(value) => {
-        reset(setScope)(value as RequestScope);
-        setStatus("all");
-        setCategory("all");
-      }}
-    />
-  );
-
-  const table = (
-    <>
-      {visible.length ? (
-        <RequestsTable
-          propertyId={property.id}
-          requests={visible}
-          withCategory
-        />
-      ) : (
-        <p className="mt-3 rounded-lg bg-[#f2f4f7] px-4 py-8 text-center text-[13px] text-ink-muted">
-          No requests match these filters.
-        </p>
-      )}
-      {filtered.length ? (
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-          <p className="text-xs text-ink-muted">
-            Showing {(current - 1) * pageSize + 1}–
-            {(current - 1) * pageSize + visible.length} of {filtered.length}{" "}
-            permitted requests
-          </p>
-          <Pagination page={current} pages={pages} onChange={setPage} />
-        </div>
-      ) : null}
-    </>
-  );
-
-  if (!manager) {
+  if (!filtered && total === 0) {
     return (
-      <HelpPage
-        {...header}
-        description="Track your requests and permitted shared cases."
-      >
-        <div className="mt-4 w-full sm:w-[240px]">{scopeSelect}</div>
-        {inScope.length ? (
-          <SettingsCard className="mt-4">
-            <CardHeader
-              title="My support requests"
-              description={`${property.name} · ${inScope.length} record${inScope.length === 1 ? "" : "s"}`}
-            />
-            {table}
-          </SettingsCard>
-        ) : (
-          empty
-        )}
+      <HelpPage {...header}>
+        <StateCard
+          icon={ReceiptText}
+          title="No support requests yet"
+          text="You have no visible requests for this property. Create a request when you need help from StayCity."
+          action={
+            <Link href={`${base}/contact`} className={stateAction}>
+              Create request
+            </Link>
+          }
+        />
       </HelpPage>
     );
   }
 
   return (
-    <HelpPage
-      {...header}
-      description="Track requests you are authorised to view for this property."
-    >
+    <HelpPage {...header}>
       <SettingsCard className="mt-4">
         <CardHeader
-          title="Property support requests"
-          description={`${property.name} · ${filtered.length} record${filtered.length === 1 ? "" : "s"}`}
+          title="Support requests"
+          description={`${property.name} · ${total} record${total === 1 ? "" : "s"}`}
         />
-        <div className="mt-3 grid gap-3 md:grid-cols-2 xl:grid-cols-[1.4fr_1fr_1fr_1.1fr]">
+        <div className="mt-3 grid gap-3 md:grid-cols-[1.4fr_1fr]">
           <label className="block">
             <span className={fieldLabel}>Search</span>
             <span className="relative block">
@@ -302,102 +176,140 @@ export function SupportRequests({ property }: { property: Property }) {
               <input
                 type="search"
                 value={query}
-                onChange={(event) => reset(setQuery)(event.target.value)}
+                onChange={(event) => setQuery(event.target.value)}
                 placeholder="Search subject or case reference"
                 className={cn(fieldInput, "pl-9")}
               />
             </span>
           </label>
-          {scopeSelect}
           <SelectField
             label="Status"
             value={status}
             options={[
               { value: "all", label: "All statuses" },
-              ...statuses.map((value) => ({ value, label: value })),
+              ...supportStatuses.map((value) => ({ value, label: value })),
             ]}
-            onChange={reset(setStatus)}
-          />
-          <SelectField
-            label="Category"
-            value={category}
-            options={[
-              { value: "all", label: "All categories" },
-              ...categories.map((value) => ({ value, label: value })),
-            ]}
-            onChange={reset(setCategory)}
+            onChange={(value) => setStatus(value as "all" | SupportStatus)}
           />
         </div>
-        <div className="mt-4">{inScope.length ? table : null}</div>
-        {inScope.length ? null : (
-          <p className="mt-3 rounded-lg bg-[#f2f4f7] px-4 py-8 text-center text-[13px] text-ink-muted">
-            No support requests in this scope yet.
-          </p>
-        )}
+        <div className="mt-4">
+          {data.items.length ? (
+            <RequestsTable requests={data.items} withCategory />
+          ) : (
+            <p className="mt-3 rounded-lg bg-[#f2f4f7] px-4 py-8 text-center text-[13px] text-ink-muted">
+              No requests match these filters.
+            </p>
+          )}
+          {total > 0 ? (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs text-ink-muted">
+                Showing {(current - 1) * pageSize + 1}–
+                {(current - 1) * pageSize + data.items.length} of {total}{" "}
+                permitted requests
+              </p>
+              <Pagination page={current} pages={pages} onChange={setPage} />
+            </div>
+          ) : null}
+        </div>
       </SettingsCard>
     </HelpPage>
   );
 }
 
-const messageTones = {
-  requester: { box: "bg-[#f2f4f7]", author: "text-ink" },
-  support: { box: "bg-[#e6f1fa]", author: "text-brand-600" },
-  "support-muted": { box: "bg-[#f2f4f7]", author: "text-brand-600" },
-};
-
-function Message({ message }: { message: SupportMessage }) {
-  const tone = messageTones[message.tone];
+function Message({
+  author,
+  fromSupport,
+  at,
+  body,
+  attachmentUrl,
+}: {
+  author: string;
+  fromSupport: boolean;
+  at: string | null;
+  body: string;
+  attachmentUrl: string | null;
+}) {
   return (
-    <li className={cn("min-h-[88px] rounded-lg px-3.5 py-3", tone.box)}>
+    <li
+      className={cn(
+        "min-h-[88px] rounded-lg px-3.5 py-3",
+        fromSupport ? "bg-[#e6f1fa]" : "bg-[#f2f4f7]",
+      )}
+    >
       <div className="flex items-start justify-between gap-3">
-        <p className={cn("text-xs font-semibold", tone.author)}>
-          {message.author}
-        </p>
-        <time
-          dateTime={message.at}
-          className="shrink-0 text-[11px] text-ink-muted"
+        <p
+          className={cn(
+            "text-xs font-semibold",
+            fromSupport ? "text-brand-600" : "text-ink",
+          )}
         >
-          {requestTimeLabel(message.at)}
-        </time>
-      </div>
-      <p className="mt-2 text-[13px] text-ink">{message.text}</p>
-      {message.file ? (
-        <p className="mt-3 inline-flex items-center gap-1 text-xs font-semibold text-brand-600">
-          {message.file.name} · {fileSizeLabel(message.file.size)}
-          <ChevronRight
-            className="size-3.5"
-            strokeWidth={2.5}
-            aria-hidden="true"
-          />
+          {author}
         </p>
+        {at ? (
+          <time dateTime={at} className="shrink-0 text-[11px] text-ink-muted">
+            {requestTimeLabel(at)}
+          </time>
+        ) : null}
+      </div>
+      <p className="mt-2 text-[13px] whitespace-pre-line text-ink">{body}</p>
+      {attachmentUrl ? (
+        <a
+          href={attachmentUrl}
+          target="_blank"
+          rel="noreferrer"
+          className={cn(
+            "mt-3 inline-flex items-center gap-1 rounded text-xs font-semibold text-brand-600 hover:text-brand-700",
+            focusRing,
+          )}
+        >
+          View attachment
+        </a>
       ) : null}
     </li>
   );
 }
 
-function ReplyForm({
-  reference,
-  author,
-}: {
-  reference: string;
-  author: string;
-}) {
-  const [text, setText] = useState("");
-  const [file, setFile] = useState<SupportFile | null>(null);
-  const [pending, startTransition] = useTransition();
-  const input = useRef<HTMLInputElement>(null);
+function useInvalidateCase(caseId: string) {
+  const { propertyId } = useWorkspace();
+  const queryClient = useQueryClient();
+  return () =>
+    Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: supportKeys.detail(propertyId, caseId),
+      }),
+      queryClient.invalidateQueries({
+        queryKey: ["support", propertyId, "cases"],
+      }),
+    ]);
+}
 
-  const send = () =>
-    startTransition(async () => {
-      await wait(800);
-      sendReply(reference, author, text.trim(), file);
-      setText("");
-      setFile(null);
+function ReplyForm({ caseId }: { caseId: string }) {
+  const { propertyId } = useWorkspace();
+  const op = useOperationReference("OP-REPLY");
+  const invalidate = useInvalidateCase(caseId);
+  const [body, setBody] = useState("");
+  const [attachmentUrl, setAttachmentUrl] = useState("");
+
+  const send = useMutation({
+    mutationFn: () =>
+      supportApi.reply(propertyId, caseId, {
+        body: body.trim(),
+        attachmentUrl: attachmentUrl.trim() || undefined,
+        operationReference: op.current(),
+      }),
+    onSuccess: () => {
+      op.settle();
+      setBody("");
+      setAttachmentUrl("");
+      void invalidate();
       toast({
         title: "Reply sent",
         description: "StayCity Support can now see your response.",
       });
-    });
+    },
+    onError: (error) => op.settle(error),
+  });
+  const pending = send.isPending;
 
   return (
     <div className="mt-5">
@@ -405,58 +317,46 @@ function ReplyForm({
         <span className={fieldLabel}>Reply to StayCity Support</span>
         <textarea
           rows={3}
-          value={text}
+          value={body}
           disabled={pending}
-          onChange={(event) => setText(event.target.value)}
+          onChange={(event) => setBody(event.target.value)}
           placeholder="Type your response..."
           className={cn(fieldInput, "h-auto resize-none py-2.5")}
         />
-      </label>
-      {file ? (
-        <p className="mt-2 inline-flex items-center gap-2 rounded-md bg-[#f2f4f7] px-2.5 py-1 text-xs text-ink-muted">
-          {file.name} · {fileSizeLabel(file.size)}
-          <button
-            type="button"
-            onClick={() => setFile(null)}
-            aria-label={`Remove ${file.name}`}
-            className={cn("rounded hover:text-ink", focusRing)}
+        {fieldError(send.error, "body") ? (
+          <span
+            role="alert"
+            className="mt-1.5 block text-xs font-medium text-danger"
           >
-            <X className="size-3.5" aria-hidden="true" />
-          </button>
-        </p>
-      ) : null}
-      <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
-        <button
-          type="button"
-          onClick={() => input.current?.click()}
-          className={cn(
-            "inline-flex items-center gap-1 rounded text-xs font-semibold text-brand-600 hover:text-brand-700",
-            focusRing,
-          )}
-        >
-          Attach supporting file
-          <ChevronRight
-            className="size-3.5"
-            strokeWidth={2.5}
-            aria-hidden="true"
-          />
-        </button>
+            {fieldError(send.error, "body")}
+          </span>
+        ) : null}
+      </label>
+      <label className="mt-3 block">
+        <span className={fieldLabel}>Supporting file link (optional)</span>
         <input
-          ref={input}
-          type="file"
-          accept="image/*,.pdf"
-          aria-label="Supporting file"
-          className="hidden"
-          onChange={(event) => {
-            const picked = event.target.files?.[0];
-            if (picked) setFile({ name: picked.name, size: picked.size });
-            event.target.value = "";
-          }}
+          type="url"
+          value={attachmentUrl}
+          disabled={pending}
+          placeholder="https://"
+          onChange={(event) => setAttachmentUrl(event.target.value)}
+          className={fieldInput}
         />
+        {fieldError(send.error, "attachmentUrl") ? (
+          <span
+            role="alert"
+            className="mt-1.5 block text-xs font-medium text-danger"
+          >
+            {fieldError(send.error, "attachmentUrl")}
+          </span>
+        ) : null}
+      </label>
+      <FormAlert error={send.error} className="mt-3" />
+      <div className="mt-3 flex justify-end">
         <button
           type="button"
-          onClick={send}
-          disabled={pending || !text.trim()}
+          onClick={() => send.mutate()}
+          disabled={pending || !body.trim()}
           aria-busy={pending || undefined}
           className={cn(
             primaryButton,
@@ -478,53 +378,84 @@ function ReplyForm({
   );
 }
 
-function ActionButton({
-  label,
-  tone,
-  onAction,
-  done,
+type ResolutionAction = "CONFIRM_RESOLVED" | "REQUEST_FURTHER_REVIEW";
+
+function ResolutionActions({
+  caseId,
+  reference,
+  closed,
 }: {
-  label: string;
-  tone: "primary" | "outline";
-  onAction: () => void;
-  done: { title: string; description: string };
+  caseId: string;
+  reference: string;
+  closed: boolean;
 }) {
-  const [pending, startTransition] = useTransition();
+  const { propertyId } = useWorkspace();
+  const invalidate = useInvalidateCase(caseId);
+  const resolve = useMutation({
+    mutationFn: (action: ResolutionAction) =>
+      supportApi.resolve(propertyId, caseId, { action }),
+    onSuccess: (_, action) => {
+      void invalidate();
+      toast(
+        action === "CONFIRM_RESOLVED"
+          ? {
+              title: "Resolution confirmed",
+              description: `${reference} has been confirmed as resolved.`,
+            }
+          : {
+              title: closed ? "Reopening requested" : "Review requested",
+              description: `StayCity Support will review ${reference}.`,
+            },
+      );
+    },
+  });
+
+  const button = (
+    action: ResolutionAction,
+    label: string,
+    tone: "primary" | "outline",
+  ) => {
+    const pending = resolve.isPending && resolve.variables === action;
+    return (
+      <button
+        type="button"
+        disabled={resolve.isPending}
+        aria-busy={pending || undefined}
+        onClick={() => resolve.mutate(action)}
+        className={cn(
+          tone === "primary" ? primaryButton : outlineButton,
+          "h-10 min-w-[150px] px-5 text-[13px]",
+          tone === "outline" && "border-line",
+          pending && tone === "primary" && "disabled:bg-brand-500",
+        )}
+      >
+        {pending ? (
+          <LoaderCircle className="size-4 animate-spin" aria-label="Loading" />
+        ) : (
+          label
+        )}
+      </button>
+    );
+  };
+
   return (
-    <button
-      type="button"
-      disabled={pending}
-      aria-busy={pending || undefined}
-      onClick={() =>
-        startTransition(async () => {
-          await wait(800);
-          onAction();
-          toast(done);
-        })
-      }
-      className={cn(
-        tone === "primary" ? primaryButton : outlineButton,
-        "h-10 min-w-[150px] px-5 text-[13px]",
-        tone === "outline" && "border-line",
-        pending && tone === "primary" && "disabled:bg-brand-500",
-      )}
-    >
-      {pending ? (
-        <LoaderCircle className="size-4 animate-spin" aria-label="Loading" />
+    <>
+      <FormAlert error={resolve.error} className="mt-4" />
+      {closed ? (
+        <div className="mt-6">
+          {button("REQUEST_FURTHER_REVIEW", "Request reopening", "outline")}
+        </div>
       ) : (
-        label
+        <div className="mt-6 flex flex-wrap justify-between gap-3">
+          {button("REQUEST_FURTHER_REVIEW", "Still need help", "outline")}
+          {button("CONFIRM_RESOLVED", "Confirm resolution", "primary")}
+        </div>
       )}
-    </button>
+    </>
   );
 }
 
-function ConversationFooter({
-  request,
-  author,
-}: {
-  request: SupportRequest;
-  author: string;
-}) {
+function ConversationFooter({ request }: { request: SupportCase }) {
   if (request.status === "Resolved") {
     return (
       <>
@@ -532,26 +463,11 @@ function ConversationFooter({
           Confirm if the issue is solved. If the issue persists, request review
           of this same case.
         </Notice>
-        <div className="mt-6 flex flex-wrap justify-between gap-3">
-          <ActionButton
-            label="Still need help"
-            tone="outline"
-            onAction={() => requestReview(request.reference)}
-            done={{
-              title: "Review requested",
-              description: "StayCity Support will review this same case.",
-            }}
-          />
-          <ActionButton
-            label="Confirm resolution"
-            tone="primary"
-            onAction={() => confirmResolution(request.reference)}
-            done={{
-              title: "Resolution confirmed",
-              description: `${request.reference} is now closed.`,
-            }}
-          />
-        </div>
+        <ResolutionActions
+          caseId={request.id}
+          reference={request.reference}
+          closed={false}
+        />
       </>
     );
   }
@@ -562,24 +478,18 @@ function ConversationFooter({
           The conversation is retained. If the issue is unresolved, request
           reopening through the approved case workflow.
         </Notice>
-        <div className="mt-6">
-          <ActionButton
-            label="Request reopening"
-            tone="outline"
-            onAction={() => requestReopening(request.reference)}
-            done={{
-              title: "Reopening requested",
-              description: `StayCity Support will review ${request.reference}.`,
-            }}
-          />
-        </div>
+        <ResolutionActions
+          caseId={request.id}
+          reference={request.reference}
+          closed
+        />
       </>
     );
   }
-  return <ReplyForm reference={request.reference} author={author} />;
+  return <ReplyForm caseId={request.id} />;
 }
 
-function Timeline({ items }: { items: SupportRequest["activity"] }) {
+function Timeline({ items }: { items: SupportCase["activity"] }) {
   return (
     <ol className="mt-4">
       {items.map((item, index) => (
@@ -606,16 +516,9 @@ function Timeline({ items }: { items: SupportRequest["activity"] }) {
   );
 }
 
-function Frame({
-  propertyId,
-  children,
-}: {
-  propertyId: string;
-  children: ReactNode;
-}) {
+function Frame({ children }: { children: ReactNode }) {
   return (
     <HelpPage
-      propertyId={propertyId}
       crumb="Support request details"
       title="Support request details"
       description="Follow the request and communicate with the StayCity Support team."
@@ -626,60 +529,58 @@ function Frame({
   );
 }
 
-const scopeLabels: Record<RequestScope, string> = {
-  Property: "Property request",
-  Personal: "Personal request",
-  "Property-side relay": "Property-side relay",
+const relatedRoutes: Record<string, string> = {
+  RESERVATION: "reservations",
 };
 
-export function SupportRequestDetail({
-  property,
-  reference,
-}: {
-  property: Property;
-  reference: string;
-}) {
-  const account = useAccount();
-  const base = helpBase(property.id);
-  const request = useSupportRequests().find(
-    (item) =>
-      item.reference === reference &&
-      canSee(item, property.id, isManager(property), account.name),
-  );
+export function SupportRequestDetail({ caseId }: { caseId: string }) {
+  const { propertyId, routeKey, property } = useWorkspace();
+  const caseQuery = useQuery({
+    queryKey: supportKeys.detail(propertyId, caseId),
+    queryFn: () => supportApi.get(propertyId, caseId),
+  });
+  const request = caseQuery.data;
 
   if (!request) {
     return (
-      <Frame propertyId={property.id}>
-        <StateCard
-          icon={FileSearch}
-          title="Request not found"
-          text="This request does not exist or is not available to your account for this property."
-          action={
-            <Link href={`${base}/requests`} className={stateAction}>
-              Back to requests
-            </Link>
-          }
-        />
+      <Frame>
+        <QueryState query={caseQuery} />
       </Frame>
     );
   }
 
-  const personal = request.scope === "Personal";
-  const author = personal ? account.name : `${account.name} · ${property.role}`;
+  const relatedRoute = request.relatedRecordType
+    ? relatedRoutes[request.relatedRecordType.toUpperCase()]
+    : undefined;
+  const messages: SupportReply[] = [
+    ...(request.description
+      ? [
+          {
+            id: "description",
+            author: request.submittedBy,
+            fromSupport: false,
+            body: request.description,
+            at: request.createdAt,
+            attachmentUrl: null,
+          },
+        ]
+      : []),
+    ...request.replies,
+  ];
 
   return (
-    <Frame propertyId={property.id}>
+    <Frame>
       <SettingsCard className="mt-4 flex items-start justify-between gap-4">
         <div className="min-w-0">
           <h2 className="text-lg font-bold text-ink">
             {request.reference} · {request.subject}
           </h2>
           <p className="mt-1 text-xs text-ink-muted">
-            {scopeLabels[request.scope]} ·{" "}
-            {personal ? "Personal account" : property.name}
+            {request.scope ? `${keyLabel(request.scope)} · ` : ""}
+            {request.personal ? "Personal account" : property.name}
           </p>
         </div>
-        <StatusPill status={request.status} />
+        {request.status ? <StatusPill status={request.status} /> : null}
       </SettingsCard>
 
       <div className="mt-3 grid items-start gap-3 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
@@ -689,44 +590,66 @@ export function SupportRequestDetail({
             description="Recorded communication with StayCity Support"
           />
           <ul className="mt-3 flex flex-col gap-3">
-            {request.messages.map((message) => (
-              <Message key={message.id} message={message} />
+            {messages.map((message) => (
+              <Message
+                key={message.id}
+                author={
+                  message.author ??
+                  (message.fromSupport ? "StayCity Support" : "You")
+                }
+                fromSupport={message.fromSupport}
+                at={message.at}
+                body={message.body}
+                attachmentUrl={message.attachmentUrl}
+              />
             ))}
           </ul>
-          <ConversationFooter request={request} author={author} />
+          <ConversationFooter request={request} />
         </SettingsCard>
         <div className="flex flex-col gap-3">
           <SettingsCard>
             <CardHeader title="Request information" />
             <SettingRows
               rows={[
-                { label: "Category", value: request.category },
-                request.origin
-                  ? { label: "Origin", value: request.origin }
-                  : { label: "Submitted by", value: request.submittedBy },
-                { label: "Scope", value: request.scope },
+                { label: "Category", value: keyLabel(request.category) },
+                ...(request.reason
+                  ? [{ label: "Reason", value: keyLabel(request.reason) }]
+                  : []),
+                ...(request.submittedBy
+                  ? [{ label: "Submitted by", value: request.submittedBy }]
+                  : []),
+                ...(request.scope
+                  ? [{ label: "Scope", value: keyLabel(request.scope) }]
+                  : []),
+                ...(request.impact
+                  ? [{ label: "Impact", value: request.impact }]
+                  : []),
                 {
                   label: "Related record",
-                  value: request.related ?? "Not applicable",
+                  value: request.relatedRecordId
+                    ? `${keyLabel(request.relatedRecordType)} · ${request.relatedRecordId}`
+                    : "Not applicable",
                 },
               ]}
             />
-            {request.relatedPath ? (
+            {relatedRoute && request.relatedRecordId ? (
               <SettingsLink
-                href={`/properties/${property.id}/${request.relatedPath}`}
+                href={`/properties/${routeKey}/${relatedRoute}/${encodeURIComponent(request.relatedRecordId)}`}
                 className="mt-4"
               >
                 View related record
               </SettingsLink>
             ) : null}
           </SettingsCard>
-          <SettingsCard>
-            <CardHeader
-              title="Activity history"
-              description="Only requester-visible updates"
-            />
-            <Timeline items={request.activity} />
-          </SettingsCard>
+          {request.activity.length ? (
+            <SettingsCard>
+              <CardHeader
+                title="Activity history"
+                description="Only requester-visible updates"
+              />
+              <Timeline items={request.activity} />
+            </SettingsCard>
+          ) : null}
         </div>
       </div>
     </Frame>

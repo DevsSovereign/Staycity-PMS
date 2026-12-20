@@ -9,43 +9,50 @@ import {
   Info,
   Wrench,
 } from "lucide-react";
-import {
-  MaintenanceIssueDialog,
-} from "@/components/housekeeping/maintenance-issue-dialog";
+import { useQuery } from "@tanstack/react-query";
+import { MaintenanceIssueDialog } from "@/components/housekeeping/maintenance-issue-dialog";
 import {
   RoomWorkflowDialog,
   type RoomWorkflowAction,
 } from "@/components/housekeeping/room-workflow-dialog";
-import { housekeepingMockActivities } from "@/lib/data/housekeeping";
-import { useCleaningTeam } from "@/components/housekeeping/use-cleaning-team";
+import { LoadError } from "@/components/ui/load-error";
+import { PageSpinner } from "@/components/ui/page-spinner";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { inventoryApi, inventoryKeys } from "@/lib/api/inventory";
+import { humanize } from "@/lib/api/labels";
+import type { SpaceCondition } from "@/lib/api/inventory";
 import {
-  createRoomActivity,
-  saveRoomInventory,
-  type HousekeepingChecks,
-  type HousekeepingCondition,
-  type MaintenanceIssueRecord,
-  type RoomInventoryRecord,
-} from "@/lib/data/room-inventory";
-import { useRoomInventory } from "@/components/rooms-inventory/use-room-inventory";
+  activitiesApi,
+  activityKeys,
+  housekeepingApi,
+  housekeepingKeys,
+  maintenanceApi,
+  maintenanceKeys,
+  toHkEvent,
+  toHkRoom,
+  toIssue,
+  type HkRoom,
+  type ReadinessCheck,
+} from "@/lib/api/operations";
+import { statusLabels } from "@/lib/maintenance/model";
+import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
+import {
+  checkLabel,
+  conditionLabels,
+  listPageSize,
+  useReadinessChecks,
+  useWorkload,
+} from "./hk-shared";
 
-const conditionStyles: Record<HousekeepingCondition, string> = {
-  Dirty: "bg-amber-50 text-amber-800",
-  Clean: "bg-brand-100 text-brand-700",
-  Ready: "bg-success-50 text-success",
+const conditionStyles: Record<SpaceCondition, string> = {
+  NOT_ASSESSED: "bg-canvas text-ink-muted",
+  DIRTY: "bg-amber-50 text-amber-800",
+  CLEAN: "bg-brand-100 text-brand-700",
+  READY: "bg-success-50 text-success",
 };
 
-const defaultChecks: HousekeepingChecks = {
-  roomAndSurfaces: true,
-  bathroom: true,
-  linenAndAmenities: true,
-};
-
-const checkItems: { key: keyof HousekeepingChecks; label: string }[] = [
-  { key: "roomAndSurfaces", label: "Room and surfaces checked" },
-  { key: "bathroom", label: "Bathroom checked" },
-  { key: "linenAndAmenities", label: "Linen and amenities checked" },
-];
+const queueQuery = { page: 1, pageSize: listPageSize };
 
 function formatActivityDate(value: string) {
   const date = new Date(value);
@@ -59,110 +66,51 @@ function formatActivityDate(value: string) {
   }).format(date);
 }
 
-export function HousekeepingRoomDetail({
-  propertyId,
-  roomId,
-}: {
-  propertyId: string;
-  roomId: string;
-}) {
-  const rooms = useRoomInventory(propertyId);
-  const cleaners = useCleaningTeam(propertyId).map((cleaner) => ({
-    name: cleaner.name,
-    active: cleaner.status === "Active",
-  }));
-  const room = rooms.find((item) => item.number === roomId);
+export function HousekeepingRoomDetail({ roomId }: { roomId: string }) {
+  const { propertyId, routeKey, can } = useWorkspace();
+  const canWrite = can("housekeeping.write");
+  const space = useQuery({
+    queryKey: inventoryKeys.space(propertyId, roomId),
+    queryFn: () => inventoryApi.space(propertyId, roomId),
+    select: toHkRoom,
+  });
+  const queue = useQuery({
+    queryKey: housekeepingKeys.queue(propertyId, queueQuery),
+    queryFn: () => housekeepingApi.queue(propertyId, queueQuery),
+    select: (data) =>
+      (data.items ?? [])
+        .map(toHkRoom)
+        .find((item) => item.spaceId === roomId) ?? null,
+  });
+  const activityQuery = {
+    relatedRecordType: "SPACE",
+    relatedRecordId: roomId,
+    sort: "desc" as const,
+    pageSize: 20,
+  };
+  const activity = useQuery({
+    queryKey: activityKeys.list(propertyId, activityQuery),
+    queryFn: () => activitiesApi.list(propertyId, activityQuery),
+    select: (data) => (data.items ?? []).map(toHkEvent),
+  });
+  const issueQuery = { spaceId: roomId, pageSize: 20 };
+  const issues = useQuery({
+    queryKey: maintenanceKeys.issues(propertyId, issueQuery),
+    queryFn: () => maintenanceApi.issues(propertyId, issueQuery),
+    select: (data) => (data.items ?? []).map(toIssue),
+  });
+  const workload = useWorkload();
+  const readiness = useReadinessChecks();
   const [workflowAction, setWorkflowAction] =
     useState<RoomWorkflowAction | null>(null);
   const [issueDialogOpen, setIssueDialogOpen] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
-  const queueHref = `/properties/${propertyId}/housekeeping/cleaning-queue`;
-  const historyHref = `/properties/${propertyId}/housekeeping/history`;
-  const maintenanceHref = `/properties/${propertyId}/maintenance`;
+  const [unchecked, setUnchecked] = useState<ReadinessCheck[]>([]);
+  const queueHref = `/properties/${routeKey}/housekeeping/cleaning-queue`;
+  const historyHref = `/properties/${routeKey}/housekeeping/history`;
+  const maintenanceHref = `/properties/${routeKey}/maintenance`;
 
-  const updateRoom = (change: Partial<RoomInventoryRecord>) => {
-    if (!room) return;
-    saveRoomInventory(
-      propertyId,
-      rooms.map((item) =>
-        item.number === room.number ? { ...item, ...change } : item,
-      ),
-    );
-  };
-
-  const saveWorkflow = (change: Partial<RoomInventoryRecord>) => {
-    if (!room || !workflowAction) return;
-    const activity =
-      workflowAction === "assign-cleaner"
-        ? room.cleaner
-          ? "Cleaner reassigned"
-          : "Cleaner assigned"
-        : workflowAction === "mark-clean"
-          ? "Marked Clean"
-          : workflowAction === "confirm-ready"
-            ? "Marked Ready"
-            : "Sent back for cleaning";
-    saveRoomInventory(
-      propertyId,
-      rooms.map((item) =>
-        item.number === room.number
-          ? {
-              ...item,
-              ...change,
-              activities: [
-                ...(item.activities ?? []),
-                createRoomActivity(
-                  activity,
-                  change.cleaner ?? item.cleaner,
-                  change.sendBackReason ?? undefined,
-                ),
-              ],
-            }
-          : item,
-      ),
-    );
-    setWorkflowAction(null);
-  };
-
-  const reportIssue = (issue: {
-    title: string;
-    description: string;
-    photoName: string | null;
-  }) => {
-    if (!room) return;
-    const newIssue: MaintenanceIssueRecord = {
-      id: `${room.number}-${Date.now()}`,
-      ...issue,
-      status: "Reported",
-      reportedAt: new Date().toISOString(),
-    };
-    saveRoomInventory(
-      propertyId,
-      rooms.map((item) =>
-        item.number === room.number
-          ? {
-              ...item,
-              maintenanceIssues: [
-                ...(item.maintenanceIssues ?? []),
-                newIssue,
-              ],
-              activities: [
-                ...(item.activities ?? []),
-                createRoomActivity(
-                  "Maintenance issue reported",
-                  item.cleaner,
-                  issue.title,
-                ),
-              ],
-            }
-          : item,
-      ),
-    );
-    setIssueDialogOpen(false);
-    setToast("Issue reported to Maintenance.");
-  };
-
-  if (!room) {
+  if (space.isPending) return <PageSpinner />;
+  if (space.isError) {
     return (
       <div className="flex flex-1 flex-col gap-5 px-4 pt-7 pb-10 sm:px-6">
         <Link
@@ -171,41 +119,52 @@ export function HousekeepingRoomDetail({
         >
           ← Back to cleaning queue
         </Link>
-        <h1 className="text-heading font-bold text-ink">
-          Room {roomId} was not found
-        </h1>
-        <p className="text-sm text-ink-muted">
-          This room is not in the property&apos;s shared inventory.
-        </p>
+        <LoadError
+          error={space.error}
+          onRetry={() => space.refetch()}
+          retrying={space.isFetching}
+        />
       </div>
     );
   }
 
-  const checks = room.housekeepingChecks ?? defaultChecks;
-  const allChecksPassed = checkItems.every(({ key }) => checks[key]);
-  const assignedDirtyCount = room.cleaner
-    ? rooms.filter(
-        (item) =>
-          item.cleaner === room.cleaner && item.condition === "Dirty",
-      ).length
+  const task = queue.data;
+  const room: HkRoom = {
+    ...space.data,
+    spaceId: space.data.spaceId || roomId,
+    taskId: task?.taskId ?? space.data.taskId,
+    assigneeId: task?.assigneeId ?? space.data.assigneeId,
+    assigneeName: task?.assigneeName ?? space.data.assigneeName,
+    reason: task?.reason ?? space.data.reason,
+  };
+  const checks = readiness.checks.filter((check) => !unchecked.includes(check));
+  const allChecksPassed =
+    !readiness.required || checks.length === readiness.checks.length;
+  const assignedDirtyCount = room.assigneeId
+    ? (workload.data?.cleaners.find(
+        (entry) => entry.staffIdentityId === room.assigneeId,
+      )?.open ?? 0)
     : 0;
-  const latestIssue = room.maintenanceIssues?.at(-1);
-  const roomActivities = room.activities?.length
-    ? [...room.activities].reverse()
-    : [];
-  const fallbackActivities = housekeepingMockActivities.filter(
-    (activity) => activity.roomNumber === room.number,
+  const latestIssue = (issues.data ?? []).find(
+    (issue) => issue.status !== "RESOLVED",
   );
+  const roomActivities = activity.data ?? [];
+  const sendBackReason = room.condition === "DIRTY" ? room.reason : null;
   const statusDescription =
-    room.condition === "Dirty"
-      ? room.sendBackReason
+    room.condition === "DIRTY"
+      ? sendBackReason
         ? "Further cleaning required before the final check."
         : "Cleaning required before the final check."
-      : room.condition === "Clean"
+      : room.condition === "CLEAN"
         ? "Cleaning complete. Awaiting final check."
-        : room.condition === "Ready"
+        : room.condition === "READY"
           ? "Final check complete. Ready for guest assignment."
           : "Room awaiting housekeeping assessment.";
+
+  const toggleCheck = (check: ReadinessCheck, value: boolean) =>
+    setUnchecked((current) =>
+      value ? current.filter((item) => item !== check) : [...current, check],
+    );
 
   return (
     <div className="flex flex-1 flex-col gap-5 px-4 pt-7 pb-10 sm:px-6">
@@ -218,14 +177,16 @@ export function HousekeepingRoomDetail({
             ← Back to cleaning queue
           </Link>
           <h1 className="mt-3 text-heading font-bold text-ink">
-            Room {room.number}
+            Room {room.identifier}
           </h1>
           <p className="mt-1 text-sm text-ink-muted">
-            {room.roomType} · Floor {room.floor}
+            {[room.roomType, room.floor ? `Floor ${room.floor}` : null]
+              .filter(Boolean)
+              .join(" · ")}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {room.condition !== null ? (
+          {room.condition !== "NOT_ASSESSED" && can("maintenance.report") ? (
             <button
               type="button"
               onClick={() => setIssueDialogOpen(true)}
@@ -234,30 +195,34 @@ export function HousekeepingRoomDetail({
               Report issue
             </button>
           ) : null}
-          {room.condition === "Dirty" ? (
+          {room.condition === "DIRTY" &&
+          canWrite &&
+          (room.assigneeId || room.taskId) ? (
             <button
               type="button"
               onClick={() =>
-                setWorkflowAction(room.cleaner ? "mark-clean" : "assign-cleaner")
+                setWorkflowAction(
+                  room.assigneeId ? "mark-clean" : "assign-cleaner",
+                )
               }
               className="h-9 rounded-lg bg-brand-500 px-4 text-xs font-semibold text-white transition-colors hover:bg-brand-600 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand-500/25"
             >
-              {room.cleaner ? "Mark clean" : "Assign cleaner"}
+              {room.assigneeId ? "Mark clean" : "Assign cleaner"}
             </button>
           ) : null}
-          {room.condition === "Clean" ? (
+          {room.condition === "CLEAN" && canWrite ? (
             <button
               type="button"
-              disabled={room.blocker !== null || !allChecksPassed}
+              disabled={room.blocked || !allChecksPassed}
               onClick={() => setWorkflowAction("confirm-ready")}
               className="h-9 rounded-lg bg-brand-500 px-4 text-xs font-semibold text-white transition-colors hover:bg-brand-600 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand-500/25 disabled:cursor-not-allowed disabled:opacity-50"
             >
               Confirm ready
             </button>
           ) : null}
-          {room.condition === null ? (
+          {room.condition === "NOT_ASSESSED" && canWrite ? (
             <Link
-              href={`/properties/${propertyId}/housekeeping/assessment`}
+              href={`/properties/${routeKey}/housekeeping/assessment`}
               className="inline-flex h-9 items-center rounded-lg bg-brand-500 px-4 text-xs font-semibold text-white hover:bg-brand-600"
             >
               Assess room
@@ -276,24 +241,22 @@ export function HousekeepingRoomDetail({
           <span
             className={cn(
               "mt-2 w-fit rounded-full px-3 py-1 text-xs font-semibold",
-              room.condition
-                ? conditionStyles[room.condition]
-                : "bg-canvas text-ink-muted",
+              conditionStyles[room.condition],
             )}
           >
-            {room.condition ?? "Not assessed"}
+            {conditionLabels[room.condition]}
           </span>
           <p className="mt-2 text-sm text-ink-muted">{statusDescription}</p>
           <div className="mt-4 grid grid-cols-2 border-t border-line pt-3">
             <div>
               <p className="text-xs text-ink-muted">Occupancy</p>
               <p className="mt-1 text-sm font-semibold text-ink">
-                {room.occupancy}
+                {room.occupancy ? humanize(room.occupancy) : "—"}
               </p>
             </div>
             <div className="border-l border-line pl-4">
               <p className="text-xs text-ink-muted">Active blocker</p>
-              {room.blocker ? (
+              {room.blocked ? (
                 <p className="mt-1 flex items-center gap-1.5 text-sm font-semibold text-danger">
                   <Wrench className="size-4" aria-hidden="true" />
                   Maintenance block
@@ -306,7 +269,7 @@ export function HousekeepingRoomDetail({
               )}
             </div>
           </div>
-          {room.blocker ? (
+          {room.blocked ? (
             <Link
               href={maintenanceHref}
               className="mt-2 w-fit text-xs font-semibold text-brand-500 hover:text-brand-700"
@@ -317,16 +280,19 @@ export function HousekeepingRoomDetail({
         </div>
       </section>
 
-      {room.blocker ? (
+      {room.blocked ? (
         <div
           role="alert"
           className="flex items-start gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3"
         >
           <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600" />
           <div>
-            <p className="text-xs font-bold text-amber-900">Readiness is blocked</p>
+            <p className="text-xs font-bold text-amber-900">
+              Readiness is blocked
+            </p>
             <p className="mt-0.5 text-xs text-amber-800">
-              Resolve the maintenance block before confirming this room is ready.
+              Resolve the maintenance block before confirming this room is
+              ready.
             </p>
           </div>
         </div>
@@ -340,19 +306,25 @@ export function HousekeepingRoomDetail({
             </h2>
             <div className="mt-2 flex flex-wrap items-center gap-3 text-xs">
               <span className="rounded-full bg-amber-50 px-2.5 py-1 font-semibold text-amber-800">
-                {latestIssue.status}
+                {statusLabels[latestIssue.status]}
               </span>
-              <span className="font-semibold text-ink">{latestIssue.title}</span>
-              <span className="text-ink-muted">Awaiting review by Maintenance</span>
+              <span className="font-semibold text-ink">
+                {latestIssue.title}
+              </span>
+              {latestIssue.status === "REPORTED" ? (
+                <span className="text-ink-muted">
+                  Awaiting review by Maintenance
+                </span>
+              ) : null}
             </div>
-            {latestIssue.photoName ? (
+            {latestIssue.evidence[0] ? (
               <p className="mt-1 text-[11px] text-ink-muted">
-                Attachment: {latestIssue.photoName}
+                Attachment: {latestIssue.evidence[0].name}
               </p>
             ) : null}
           </div>
           <Link
-            href={maintenanceHref}
+            href={`${maintenanceHref}/issues/${latestIssue.id}`}
             className="text-xs font-semibold text-brand-500 hover:text-brand-700"
           >
             View issue →
@@ -364,71 +336,66 @@ export function HousekeepingRoomDetail({
         <article className="rounded-xl border border-line bg-surface p-4">
           <div className="flex items-center justify-between gap-3 border-b border-line pb-3">
             <h2 className="text-sm font-bold text-ink">
-              {room.condition === "Ready"
+              {room.condition === "READY"
                 ? "Last cleaning assignment"
                 : "Cleaning assignment"}
             </h2>
-            {room.condition !== "Ready" ? (
+            {room.condition !== "READY" && canWrite && room.taskId ? (
               <button
                 type="button"
                 onClick={() => setWorkflowAction("assign-cleaner")}
                 className="h-8 rounded-md border border-brand-500 px-3 text-xs font-semibold text-brand-500 hover:bg-brand-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30"
               >
-                {room.cleaner ? "Reassign cleaner" : "Assign cleaner"}
+                {room.assigneeName ? "Reassign cleaner" : "Assign cleaner"}
               </button>
             ) : null}
           </div>
 
           <div className="mt-3 flex items-center gap-3">
             <span className="flex size-9 items-center justify-center rounded-full bg-brand-50 text-sm font-bold text-brand-700">
-              {room.cleaner?.charAt(0) ?? "—"}
+              {room.assigneeName?.charAt(0) ?? "—"}
             </span>
             <div className="min-w-0 flex-1">
               <p className="text-sm font-semibold text-ink">
-                {room.cleaner ?? "Unassigned"}
+                {room.assigneeName ?? "Unassigned"}
               </p>
               <p className="text-xs text-ink-muted">
-                {room.condition === "Ready"
+                {room.condition === "READY"
                   ? "Cleaning completed"
-                  : room.condition === "Clean"
+                  : room.condition === "CLEAN"
                     ? "Cleaning complete"
-                    : room.cleaner
+                    : room.assigneeName
                       ? `${assignedDirtyCount} ${assignedDirtyCount === 1 ? "room" : "rooms"} to clean · includes this room`
                       : "Assign a cleaner to begin cleaning."}
               </p>
             </div>
-            {room.condition === "Clean" || room.condition === "Ready" ? (
+            {room.condition === "CLEAN" || room.condition === "READY" ? (
               <span className="rounded-full bg-success-50 px-2.5 py-1 text-[11px] font-semibold text-success">
                 Cleaning complete
               </span>
             ) : null}
           </div>
 
-          {room.condition === "Clean" ? (
+          {room.condition === "CLEAN" && canWrite ? (
             <div className="mt-4 border-t border-line pt-3">
               <h3 className="text-xs font-semibold text-ink">
                 Final housekeeping check
               </h3>
               <div className="mt-2 space-y-2">
-                {checkItems.map(({ key, label }) => (
+                {readiness.checks.map((check) => (
                   <label
-                    key={key}
+                    key={check}
                     className="flex items-center gap-2 text-xs text-ink"
                   >
                     <input
                       type="checkbox"
-                      checked={checks[key]}
+                      checked={!unchecked.includes(check)}
                       onChange={(event) =>
-                        updateRoom({
-                          housekeepingChecks: {
-                            ...checks,
-                            [key]: event.target.checked,
-                          },
-                        })
+                        toggleCheck(check, event.target.checked)
                       }
                       className="size-4 accent-[var(--color-brand-500)]"
                     />
-                    {label}
+                    {checkLabel(check)}
                   </label>
                 ))}
               </div>
@@ -440,21 +407,21 @@ export function HousekeepingRoomDetail({
                 Send back for cleaning
               </button>
             </div>
-          ) : room.condition === "Ready" ? (
+          ) : room.condition === "READY" ? (
             <div className="mt-4 flex items-center gap-2 rounded-lg bg-success-50 px-3 py-2 text-xs font-semibold text-success">
               <CheckCircle2 className="size-4" aria-hidden="true" />
               All housekeeping checks passed
             </div>
           ) : null}
 
-          {room.sendBackReason ? (
+          {sendBackReason ? (
             <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900">
               <Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
               <span>
                 <strong className="block font-semibold">
                   Reason for further cleaning
                 </strong>
-                {room.sendBackReason}
+                {sendBackReason}
               </span>
             </div>
           ) : null}
@@ -470,50 +437,35 @@ export function HousekeepingRoomDetail({
               View history
             </Link>
           </div>
-          {roomActivities.length ? (
+          {activity.isError ? (
+            <LoadError
+              error={activity.error}
+              onRetry={() => activity.refetch()}
+              retrying={activity.isFetching}
+              className="py-8"
+            />
+          ) : activity.isPending ? (
+            <PageSpinner />
+          ) : roomActivities.length ? (
             <ol className="divide-y divide-line">
-              {roomActivities.map((activity) => (
-                <li
-                  key={activity.id}
-                  className="flex items-start gap-3 px-4 py-3"
-                >
+              {roomActivities.map((item) => (
+                <li key={item.id} className="flex items-start gap-3 px-4 py-3">
                   <span className="mt-1.5 size-2 shrink-0 rounded-full bg-brand-500" />
                   <div className="min-w-0 flex-1">
                     <p className="text-xs font-semibold text-ink">
-                      {activity.activity}
+                      {item.title}
                     </p>
                     <p className="mt-0.5 text-[11px] text-ink-muted">
-                      {activity.cleaner ?? "—"} · {activity.updatedBy}
+                      {item.cleaner ?? "—"} · {item.updatedBy ?? "—"}
                     </p>
-                    {activity.note ? (
+                    {item.note ? (
                       <p className="mt-1 text-[11px] text-ink-muted">
-                        {activity.note}
+                        {item.note}
                       </p>
                     ) : null}
                   </div>
                   <time className="whitespace-nowrap text-[11px] text-ink-muted">
-                    {formatActivityDate(activity.createdAt)}
-                  </time>
-                </li>
-              ))}
-            </ol>
-          ) : fallbackActivities.length ? (
-            <ol className="divide-y divide-line">
-              {fallbackActivities.map((activity) => (
-                <li
-                  key={activity.id}
-                  className="flex items-start justify-between gap-3 px-4 py-3"
-                >
-                  <div>
-                    <p className="text-xs font-semibold text-ink">
-                      {activity.activity}
-                    </p>
-                    <p className="mt-0.5 text-[11px] text-ink-muted">
-                      {activity.cleaner} · {activity.updatedBy}
-                    </p>
-                  </div>
-                  <time className="whitespace-nowrap text-[11px] text-ink-muted">
-                    {activity.date}
+                    {formatActivityDate(item.at)}
                   </time>
                 </li>
               ))}
@@ -526,39 +478,22 @@ export function HousekeepingRoomDetail({
         </article>
       </section>
 
-      {toast ? (
-        <div
-          role="status"
-          className="fixed right-5 bottom-5 z-40 flex items-center gap-3 rounded-lg border border-success/20 bg-success-50 px-4 py-3 text-xs font-semibold text-success shadow-lg"
-        >
-          {toast}
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            aria-label="Dismiss notification"
-            className="text-success hover:opacity-70"
-          >
-            ×
-          </button>
-        </div>
-      ) : null}
-
       {workflowAction ? (
         <RoomWorkflowDialog
-          propertyId={propertyId}
           action={workflowAction}
           room={room}
-          rooms={rooms}
-          cleaners={cleaners}
+          checks={workflowAction === "confirm-ready" ? checks : undefined}
           onClose={() => setWorkflowAction(null)}
-          onSave={saveWorkflow}
         />
       ) : null}
       {issueDialogOpen ? (
         <MaintenanceIssueDialog
           room={room}
           onClose={() => setIssueDialogOpen(false)}
-          onReport={reportIssue}
+          onReported={() => {
+            setIssueDialogOpen(false);
+            toast({ title: "Issue reported to Maintenance." });
+          }}
         />
       ) : null}
     </div>

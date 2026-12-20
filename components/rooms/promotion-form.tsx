@@ -1,47 +1,50 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { fieldError } from "@/lib/api/errors";
 import {
-  nextVersion,
-  promotionState,
-  versionAt,
-  type PromotionRecord,
+  promotionRevisions,
+  promotionTerms,
+  rateKeys,
+  ratesApi,
+  type Promotion,
+  type PromotionInput,
   type PromotionTerms,
-} from "@/lib/data/promotion-records";
-import { longDayLabel, shiftDay } from "@/lib/data/restriction-records";
-import type { ApprovedRoomType } from "@/lib/data/room-registration";
-import {
-  revisePromotion,
-  savePromotion,
-  setPromotionDraft,
-  usePromotionDraft,
-} from "@/lib/rooms/promotion-store";
-import { useAccount } from "@/lib/settings/settings-store";
+} from "@/lib/api/rates";
 import { toast } from "@/lib/toast/toast-store";
-import { cn } from "@/lib/utils/cn";
 import { parseDateKey, toDateKey } from "@/lib/utils/dates";
-import { wait } from "@/lib/utils/wait";
 import { DateField } from "../reservations/new/date-field";
+import { FormAlert } from "../ui/form-alert";
 import { ModalButton } from "../ui/modal";
 import { PageSpinner } from "../ui/page-spinner";
-import { NotFound, PricingFrame } from "./pricing-parts";
 import {
-  DiscountPreview,
+  Loading,
+  NotFound,
+  PricingFrame,
+  formatMoney,
+  longDayLabel,
+  offerName,
+  shiftDay,
+  useOffers,
+  useRefreshPricing,
+  useToday,
+} from "./pricing-parts";
+import {
   EligibilityNotes,
   FundedNote,
   RoomTypePicker,
-  promotionHrefs,
-  usePromotionContext,
 } from "./promotion-parts";
-import { cardClasses, fieldInput, fieldLabel } from "./type-parts";
-
-type Props = { propertyId: string; roomTypes: ApprovedRoomType[] };
+import { promotionLinks, usePromotion } from "./promotion-list";
+import { SummaryRows, cardClasses, fieldInput, fieldLabel } from "./type-parts";
 
 type Values = {
   name: string;
+  description: string;
   discount: string;
-  roomTypeIds: string[];
+  offerIds: string[];
   bookingFrom: string | null;
   bookingTo: string | null;
   stayFrom: string | null;
@@ -49,63 +52,47 @@ type Values = {
   minNights: string;
 };
 
-type Errors = Partial<Record<keyof Values | "effective", string>>;
-
 function toValues(terms: PromotionTerms): Values {
   return {
-    ...terms,
-    discount: String(terms.discount),
-    minNights: terms.minNights ? String(terms.minNights) : "",
+    name: terms.name,
+    description: terms.description ?? "",
+    discount: String(terms.discountPercent),
+    offerIds: terms.offerIds,
+    bookingFrom: terms.bookingStartDate,
+    bookingTo: terms.bookingEndDate,
+    stayFrom: terms.stayStartDate,
+    stayTo: terms.stayEndDate,
+    minNights: terms.minimumNights ? String(terms.minimumNights) : "",
   };
 }
 
-function toTerms(values: Values): PromotionTerms {
+function toInput(values: Values): PromotionInput {
   return {
     name: values.name.trim(),
-    discount: Number(values.discount),
-    roomTypeIds: values.roomTypeIds,
-    bookingFrom: values.bookingFrom!,
-    bookingTo: values.bookingTo!,
-    stayFrom: values.stayFrom!,
-    stayTo: values.stayTo!,
-    minNights: values.minNights ? Number(values.minNights) : null,
+    description: values.description.trim() || undefined,
+    discountPercent: Number(values.discount),
+    offerIds: values.offerIds,
+    bookingStartDate: values.bookingFrom!,
+    bookingEndDate: values.bookingTo!,
+    stayStartDate: values.stayFrom!,
+    stayEndDate: values.stayTo!,
+    minimumNights: values.minNights ? Number(values.minNights) : null,
   };
 }
 
-function validate(values: Values, today: string, lockedFrom: boolean) {
-  const errors: Errors = {};
-  const discount = Number(values.discount);
-  if (!values.name.trim()) errors.name = "Enter a promotion name.";
-  if (!Number.isInteger(discount) || discount < 1 || discount > 99)
-    errors.discount = "Enter a whole number from 1 to 99.";
-  if (!values.roomTypeIds.length)
-    errors.roomTypeIds = "Select at least one room type.";
-  if (!values.bookingFrom)
-    errors.bookingFrom = "Choose the first booking date.";
-  else if (!lockedFrom && values.bookingFrom < today)
-    errors.bookingFrom = "The first booking date can't be in the past.";
-  if (!values.bookingTo) errors.bookingTo = "Choose the last booking date.";
-  else if (values.bookingFrom && values.bookingTo < values.bookingFrom)
-    errors.bookingTo = "The last booking date must be on or after the first.";
-  else if (values.bookingTo < today)
-    errors.bookingTo = "The last booking date can't be in the past.";
-  if (!values.stayFrom)
-    errors.stayFrom = "Choose the first eligible stay night.";
-  if (!values.stayTo) errors.stayTo = "Choose the last eligible stay night.";
-  else if (values.stayFrom && values.stayTo < values.stayFrom)
-    errors.stayTo = "The last stay night must be on or after the first.";
-  else if (values.bookingFrom && values.stayTo < values.bookingFrom)
-    errors.stayTo =
-      "Eligible stay nights must end on or after the first booking date.";
-  if (values.minNights) {
-    const nights = Number(values.minNights);
-    if (!Number.isInteger(nights) || nights < 1 || nights > 30)
-      errors.minNights = "Enter a whole number of nights from 1 to 30.";
-  }
-  return errors;
+function complete(values: Values) {
+  return Boolean(
+    values.name.trim() &&
+    values.discount &&
+    values.offerIds.length &&
+    values.bookingFrom &&
+    values.bookingTo &&
+    values.stayFrom &&
+    values.stayTo,
+  );
 }
 
-function FieldError({ message }: { message?: string }) {
+function ErrorText({ message }: { message?: string }) {
   return message ? (
     <p role="alert" className="mt-1 text-xs text-danger">
       {message}
@@ -145,23 +132,25 @@ const keyDate = (key: string | null) => (key ? parseDateKey(key) : null);
 
 function TermsFields({
   values,
-  errors,
-  types,
+  error,
   today,
-  lockedFrom,
   discountSlot,
   onChange,
 }: {
   values: Values;
-  errors: Errors;
-  types: { id: string; name: string }[];
+  error: unknown;
   today: string;
-  lockedFrom: boolean;
   discountSlot: ReactNode;
   onChange: (patch: Partial<Values>) => void;
 }) {
+  const offers = useOffers();
+  const types = (offers.data ?? []).map((offer) => ({
+    id: offer.id,
+    name: offerName(offer),
+  }));
   const date = (
     field: "bookingFrom" | "bookingTo" | "stayFrom" | "stayTo",
+    path: string,
     label: string,
     min: string | null,
     rangeStart?: string | null,
@@ -176,7 +165,7 @@ function TermsFields({
         onChange={(value) => onChange({ [field]: toDateKey(value) })}
         className="sm:w-full"
       />
-      <FieldError message={errors[field]} />
+      <ErrorText message={fieldError(error, path)} />
     </div>
   );
   return (
@@ -190,14 +179,28 @@ function TermsFields({
         <input
           id="promotion-name"
           type="text"
-          maxLength={60}
+          maxLength={80}
+          required
           value={values.name}
-          aria-invalid={Boolean(errors.name) || undefined}
           onChange={(event) => onChange({ name: event.target.value })}
           placeholder="e.g. New Year escape"
           className={fieldInput}
         />
-        <FieldError message={errors.name} />
+        <ErrorText message={fieldError(error, "name")} />
+      </div>
+      <div className="mt-4">
+        <label htmlFor="promotion-description" className={fieldLabel}>
+          Description (optional)
+        </label>
+        <input
+          id="promotion-description"
+          type="text"
+          maxLength={200}
+          value={values.description}
+          onChange={(event) => onChange({ description: event.target.value })}
+          className={fieldInput}
+        />
+        <ErrorText message={fieldError(error, "description")} />
       </div>
       <div className="mt-4 grid gap-4 sm:grid-cols-2">{discountSlot}</div>
 
@@ -209,32 +212,27 @@ function TermsFields({
         </p>
         <RoomTypePicker
           types={types}
-          value={values.roomTypeIds}
-          invalid={Boolean(errors.roomTypeIds)}
-          onChange={(roomTypeIds) => onChange({ roomTypeIds })}
+          value={values.offerIds}
+          invalid={Boolean(fieldError(error, "offerIds"))}
+          onChange={(offerIds) => onChange({ offerIds })}
         />
-        <FieldError message={errors.roomTypeIds} />
+        <ErrorText message={fieldError(error, "offerIds")} />
       </div>
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
-        {lockedFrom ? (
-          <ReadOnly
-            label="First booking date"
-            value={values.bookingFrom ? longDayLabel(values.bookingFrom) : "—"}
-          />
-        ) : (
-          date("bookingFrom", "First booking date", today)
-        )}
+        {date("bookingFrom", "bookingStartDate", "First booking date", today)}
         {date(
           "bookingTo",
+          "bookingEndDate",
           "Last booking date",
           values.bookingFrom && values.bookingFrom > today
             ? values.bookingFrom
             : today,
           values.bookingFrom,
         )}
-        {date("stayFrom", "First eligible stay night", today)}
+        {date("stayFrom", "stayStartDate", "First eligible stay night", today)}
         {date(
           "stayTo",
+          "stayEndDate",
           "Last eligible stay night",
           values.stayFrom ?? today,
           values.stayFrom,
@@ -247,14 +245,12 @@ function TermsFields({
             id="promotion-min"
             type="number"
             min={1}
-            max={30}
             value={values.minNights}
-            aria-invalid={Boolean(errors.minNights) || undefined}
             onChange={(event) => onChange({ minNights: event.target.value })}
             placeholder="No minimum"
             className={fieldInput}
           />
-          <FieldError message={errors.minNights} />
+          <ErrorText message={fieldError(error, "minimumNights")} />
         </div>
         <ReadOnly label="Application method" value="Automatic" />
       </div>
@@ -270,14 +266,15 @@ function TermsFields({
 function DiscountInput({
   label,
   values,
-  errors,
+  error,
   onChange,
 }: {
   label: string;
   values: Values;
-  errors: Errors;
+  error: unknown;
   onChange: (patch: Partial<Values>) => void;
 }) {
+  const message = fieldError(error, "discountPercent");
   return (
     <div>
       <Required htmlFor="promotion-discount">{label}</Required>
@@ -286,13 +283,13 @@ function DiscountInput({
         type="number"
         min={1}
         max={99}
+        required
         value={values.discount}
-        aria-invalid={Boolean(errors.discount) || undefined}
         onChange={(event) => onChange({ discount: event.target.value })}
         className={fieldInput}
       />
-      {errors.discount ? (
-        <FieldError message={errors.discount} />
+      {message ? (
+        <ErrorText message={message} />
       ) : (
         <p className="mt-1 text-xs text-ink-muted">
           Enter a whole number from 1 to 99.
@@ -302,152 +299,234 @@ function DiscountInput({
   );
 }
 
-function previewFor(
-  values: Values,
+function ReasonInput({
+  value,
+  error,
+  onChange,
+}: {
+  value: string;
+  error: unknown;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <div className="sm:col-span-2">
+      <Required htmlFor="promotion-reason">Reason for change</Required>
+      <input
+        id="promotion-reason"
+        type="text"
+        maxLength={200}
+        required
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        className={fieldInput}
+      />
+      <ErrorText message={fieldError(error, "reason")} />
+    </div>
+  );
+}
+
+export function DiscountPreview({
+  offerId,
+  night,
+  discount,
+  discountLabel = "Promotion discount",
+  children,
+}: {
+  offerId: string | undefined;
+  night: string | null;
+  discount: number | null;
+  discountLabel?: string;
+  children?: ReactNode;
+}) {
+  const { propertyId } = useWorkspace();
+  const offers = useOffers();
+  const offer = offers.data?.find((item) => item.id === offerId);
+  const ready = Boolean(offerId && night && discount);
+  const until = night ? shiftDay(night, 1) : "";
+  const calendar = useQuery({
+    queryKey: rateKeys.calendar(propertyId, night ?? "", until, offerId),
+    queryFn: () => ratesApi.calendar(propertyId, night!, until, offerId),
+    enabled: ready,
+  });
+  const day = calendar.data
+    ?.find((row) => row.offerId === offerId)
+    ?.days.find((item) => item.date === night);
+  const rate = Number(day?.baseAmount ?? 0);
+  const amount = Math.round((rate * (discount ?? 0)) / 100);
+  const currency = offer?.currency ?? "NGN";
+
+  return (
+    <section className={cardClasses}>
+      <h2 className="text-lg font-bold text-ink">Discount preview</h2>
+      <p className="text-xs text-ink-muted">Example for one eligible night.</p>
+      {!ready ? (
+        <p className="mt-4 rounded-lg bg-canvas px-3.5 py-6 text-center text-xs text-ink-muted">
+          Choose a room type, stay nights and discount to see an example.
+        </p>
+      ) : calendar.isPending ? (
+        <PageSpinner />
+      ) : calendar.error ? (
+        <FormAlert error={calendar.error} className="mt-4" />
+      ) : day ? (
+        <>
+          <p className="mt-3 text-[13px] font-bold text-ink">
+            {offer ? offerName(offer) : ""} · {longDayLabel(night!)}
+          </p>
+          <SummaryRows
+            className="mt-1"
+            rows={[
+              {
+                label: "Applicable nightly rate",
+                value: formatMoney(rate, currency),
+              },
+              {
+                label: discountLabel,
+                value: `-${formatMoney(amount, currency)}${discountLabel === "Promotion discount" ? ` (${discount}%)` : ""}`,
+              },
+            ]}
+          />
+          <div className="mt-2 rounded-lg bg-success-50 px-3.5 py-3">
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-[13px] font-semibold text-success">
+                Discounted night
+              </p>
+              <p className="text-xl font-bold text-success">
+                {formatMoney(rate - amount, currency)}
+              </p>
+            </div>
+            <p className="mt-0.5 text-[11px] text-success">
+              Illustrative, before applicable fees and taxes
+            </p>
+          </div>
+        </>
+      ) : (
+        <p className="mt-4 rounded-lg bg-canvas px-3.5 py-6 text-center text-xs text-ink-muted">
+          No rate is published for this night.
+        </p>
+      )}
+      {children}
+    </section>
+  );
+}
+
+export function exampleNight(
+  stayFrom: string | null,
+  stayTo: string | null,
   today: string,
-  context: ReturnType<typeof usePromotionContext>,
 ) {
-  const typeId = values.roomTypeIds[0];
-  const night =
-    values.stayFrom && values.stayTo
-      ? values.stayFrom < today
-        ? today <= values.stayTo
-          ? today
-          : null
-        : values.stayFrom
-      : values.stayFrom;
-  const discount = Number(values.discount);
-  return {
-    typeName: context.typeList.find((type) => type.id === typeId)?.name,
-    night: typeId ? night : null,
-    rate: typeId && night ? context.rateFor(typeId, night) : 0,
-    discount:
-      Number.isInteger(discount) && discount >= 1 && discount <= 99
-        ? discount
-        : null,
-  };
+  if (!stayFrom) return null;
+  if (stayFrom >= today) return stayFrom;
+  return stayTo && today <= stayTo ? today : null;
 }
 
 const createNotes = [
-  "Only the active room types you select qualify.",
+  "Only the room types you select qualify. New room types are never added automatically.",
   "The booking date and stay nights must both qualify. Start and end dates are inclusive in local property time.",
   "The highest eligible discount applies per qualifying night. Discounts do not stack.",
 ];
 
-export function PromotionForm({
-  propertyId,
-  roomTypes,
-  editing,
-}: Props & { editing?: string }) {
-  const context = usePromotionContext(propertyId, roomTypes);
-  const { today, promotions } = context;
-  const draft = usePromotionDraft(propertyId);
-  if (!today) return <PageSpinner />;
-  const hrefs = promotionHrefs(propertyId);
-  const existing = editing
-    ? promotions.find((item) => item.reference === editing)
-    : undefined;
-  if (editing && (!existing || !existing.draft))
+export function PromotionForm({ editing }: { editing?: string }) {
+  const today = useToday();
+  const { routeKey } = useWorkspace();
+  const existing = usePromotion(editing);
+  const hrefs = promotionLinks(routeKey);
+  if (!today || (editing && existing.isPending)) return <PageSpinner />;
+  if (editing)
     return (
-      <NotFound
-        title="Draft not found"
-        text="Only draft promotions can be edited here."
-        href={hrefs.list}
-        label="Back to Promotions & discounts"
-      />
+      <Loading queries={[existing]}>
+        {() =>
+          existing.data!.status !== "DRAFT" ? (
+            <NotFound
+              title="Draft not found"
+              text="Only draft promotions can be edited here."
+              href={hrefs.detail(existing.data!.id)}
+              label="Back to promotion details"
+            />
+          ) : (
+            <CreateForm
+              today={today}
+              initial={toValues(promotionTerms(existing.data!))}
+              editing={existing.data!}
+            />
+          )
+        }
+      </Loading>
     );
-  const fromDraft = draft && draft.editing === editing ? draft : null;
-  const initial: Values = fromDraft
-    ? toValues(fromDraft)
-    : existing
-      ? toValues(existing.versions[0].terms)
-      : {
-          name: "",
-          discount: "",
-          roomTypeIds: [],
-          bookingFrom: today,
-          bookingTo: null,
-          stayFrom: null,
-          stayTo: null,
-          minNights: "",
-        };
   return (
     <CreateForm
-      propertyId={propertyId}
-      context={context}
       today={today}
-      initial={initial}
-      editing={editing}
+      initial={{
+        name: "",
+        description: "",
+        discount: "",
+        offerIds: [],
+        bookingFrom: today,
+        bookingTo: null,
+        stayFrom: null,
+        stayTo: null,
+        minNights: "",
+      }}
     />
   );
 }
 
+function useSavePromotion(editing: Promotion | undefined) {
+  const { propertyId } = useWorkspace();
+  const refresh = useRefreshPricing();
+  return useMutation({
+    mutationFn: ({ values, reason }: { values: Values; reason: string }) =>
+      editing
+        ? ratesApi.revisePromotion(propertyId, editing.id, {
+            ...toInput(values),
+            reason: reason.trim(),
+          })
+        : ratesApi.createPromotion(propertyId, toInput(values)),
+    onSuccess: () => refresh(),
+  });
+}
+
 function CreateForm({
-  propertyId,
-  context,
   today,
   initial,
   editing,
 }: {
-  propertyId: string;
-  context: ReturnType<typeof usePromotionContext>;
   today: string;
   initial: Values;
-  editing?: string;
+  editing?: Promotion;
 }) {
   const router = useRouter();
-  const account = useAccount();
+  const { routeKey } = useWorkspace();
   const [values, setValues] = useState<Values>(initial);
-  const [errors, setErrors] = useState<Errors>({});
-  const [pending, setPending] = useState(false);
-  const hrefs = promotionHrefs(propertyId);
+  const [reason, setReason] = useState("");
+  const [next, setNext] = useState<"draft" | "review" | null>(null);
+  const hrefs = promotionLinks(routeKey);
+  const save = useSavePromotion(editing);
 
-  const change = (patch: Partial<Values>) => {
+  const change = (patch: Partial<Values>) =>
     setValues((current) => ({ ...current, ...patch }));
-    setErrors((current) => {
-      const next = { ...current };
-      for (const key of Object.keys(patch)) delete next[key as keyof Values];
-      return next;
-    });
-  };
 
-  const check = () => {
-    const next = validate(values, today, false);
-    setErrors(next);
-    return Object.keys(next).length === 0;
-  };
-
-  const saveDraft = async () => {
-    if (!check()) return;
-    setPending(true);
-    await wait(900);
-    const reference = savePromotion(
-      propertyId,
-      today,
-      toTerms(values),
-      account.name,
+  const submit = (target: "draft" | "review") => {
+    setNext(target);
+    save.mutate(
+      { values, reason },
       {
-        editing,
-        activate: false,
+        onSuccess: (saved) => {
+          const id = saved?.id ?? editing?.id;
+          if (!id) return router.push(hrefs.list);
+          if (target === "draft")
+            toast({
+              title: "Draft saved",
+              description: `${values.name.trim()} has no effect on quotes yet.`,
+              tone: "success",
+            });
+          router.push(target === "draft" ? hrefs.detail(id) : hrefs.review(id));
+        },
       },
     );
-    setPromotionDraft(propertyId, null);
-    toast({
-      title: "Draft saved",
-      description: `${values.name.trim()} · ${reference} has no effect on quotes yet.`,
-      tone: "success",
-    });
-    router.push(hrefs.detail(reference));
-    setPending(false);
   };
 
-  const review = () => {
-    if (!check()) return;
-    setPromotionDraft(propertyId, { ...toTerms(values), editing });
-    router.push(hrefs.review);
-  };
-
-  const preview = previewFor(values, today, context);
+  const ready = complete(values) && (!editing || reason.trim());
+  const discount = Number(values.discount);
 
   return (
     <PricingFrame
@@ -463,10 +542,8 @@ function CreateForm({
         <section className={cardClasses}>
           <TermsFields
             values={values}
-            errors={errors}
-            types={context.typeList}
+            error={save.error}
             today={today}
-            lockedFrom={false}
             onChange={change}
             discountSlot={
               <>
@@ -474,32 +551,53 @@ function CreateForm({
                 <DiscountInput
                   label="Discount percentage (%)"
                   values={values}
-                  errors={errors}
+                  error={save.error}
                   onChange={change}
                 />
+                {editing ? (
+                  <ReasonInput
+                    value={reason}
+                    error={save.error}
+                    onChange={setReason}
+                  />
+                ) : null}
               </>
             }
           />
+          <FormAlert error={save.error} className="mt-5" />
           <div className="mt-5 flex flex-wrap justify-end gap-3 border-t border-line pt-4">
             <ModalButton
               tone="secondary"
-              disabled={pending}
+              disabled={save.isPending}
               onClick={() =>
-                router.push(editing ? hrefs.detail(editing) : hrefs.list)
+                router.push(editing ? hrefs.detail(editing.id) : hrefs.list)
               }
             >
               Cancel
             </ModalButton>
-            <ModalButton tone="secondary" pending={pending} onClick={saveDraft}>
+            <ModalButton
+              tone="secondary"
+              pending={save.isPending && next === "draft"}
+              disabled={!ready || save.isPending}
+              onClick={() => submit("draft")}
+            >
               Save draft
             </ModalButton>
-            <ModalButton disabled={pending} onClick={review}>
+            <ModalButton
+              pending={save.isPending && next === "review"}
+              disabled={!ready || save.isPending}
+              onClick={() => submit("review")}
+            >
               Review promotion
             </ModalButton>
           </div>
         </section>
         <div className="flex flex-col gap-4">
-          <DiscountPreview {...preview} />
+          <DiscountPreview
+            offerId={values.offerIds[0]}
+            night={exampleNight(values.stayFrom, values.stayTo, today)}
+            discount={discount >= 1 && discount <= 99 ? discount : null}
+          />
           <FundedNote />
           <EligibilityNotes items={createNotes} />
         </div>
@@ -514,159 +612,95 @@ const editNotes = [
   "An ended promotion stays ended.",
 ];
 
-export function PromotionEdit({
-  propertyId,
-  roomTypes,
-  reference,
-}: Props & { reference: string }) {
-  const context = usePromotionContext(propertyId, roomTypes);
-  const { today, promotions } = context;
-  if (!today) return <PageSpinner />;
-  const hrefs = promotionHrefs(propertyId);
-  const promotion = promotions.find(
-    (item) => item.reference.toLowerCase() === reference.toLowerCase(),
-  );
-  if (!promotion)
-    return (
-      <NotFound
-        title="Promotion not found"
-        text="This promotion isn't recorded for this property."
-        href={hrefs.list}
-        label="Back to Promotions & discounts"
-      />
-    );
-  const state = promotionState(promotion, today);
-  if (state === "draft")
-    return (
-      <PromotionForm
-        propertyId={propertyId}
-        roomTypes={roomTypes}
-        editing={promotion.reference}
-      />
-    );
-  if (state === "ended")
-    return (
-      <NotFound
-        title="Promotion has ended"
-        text="An ended promotion stays ended. Create a new campaign to run it again."
-        href={hrefs.detail(promotion.reference)}
-        label="Back to promotion details"
-      />
-    );
+export function PromotionEdit({ promotionId }: { promotionId: string }) {
+  const today = useToday();
+  const { routeKey } = useWorkspace();
+  const promotion = usePromotion(promotionId);
+  const hrefs = promotionLinks(routeKey);
   return (
-    <EditForm
-      propertyId={propertyId}
-      context={context}
-      today={today}
-      promotion={promotion}
-      live={state === "active"}
-    />
+    <Loading queries={[promotion]}>
+      {() => {
+        if (!today) return null;
+        const data = promotion.data!;
+        if (data.status === "DRAFT") return <PromotionForm editing={data.id} />;
+        if (data.status === "ENDED")
+          return (
+            <NotFound
+              title="Promotion has ended"
+              text="An ended promotion stays ended. Create a new campaign to run it again."
+              href={hrefs.detail(data.id)}
+              label="Back to promotion details"
+            />
+          );
+        return <EditForm today={today} promotion={data} />;
+      }}
+    </Loading>
   );
 }
 
 function EditForm({
-  propertyId,
-  context,
   today,
   promotion,
-  live,
 }: {
-  propertyId: string;
-  context: ReturnType<typeof usePromotionContext>;
   today: string;
-  promotion: PromotionRecord;
-  live: boolean;
+  promotion: Promotion;
 }) {
   const router = useRouter();
-  const account = useAccount();
-  const current = versionAt(promotion, today);
-  const pendingVersion = nextVersion(promotion, today);
-  const base = pendingVersion ?? current;
-  const [values, setValues] = useState<Values>(toValues(base.terms));
-  const [effective, setEffective] = useState<string>(
-    pendingVersion?.from ?? shiftDay(today, 1),
-  );
-  const [errors, setErrors] = useState<Errors>({});
-  const [pending, setPending] = useState(false);
-  const hrefs = promotionHrefs(propertyId);
-  const name = current.terms.name;
-  const nextNumber = live
-    ? Math.max(...promotion.versions.map((item) => item.version)) +
-      (pendingVersion ? 0 : 1)
-    : current.version;
+  const { routeKey } = useWorkspace();
+  const current = promotionTerms(promotion);
+  const live = promotion.status === "ACTIVE";
+  const [values, setValues] = useState<Values>(toValues(current));
+  const [reason, setReason] = useState("");
+  const hrefs = promotionLinks(routeKey);
+  const save = useSavePromotion(promotion);
+  const versions = promotionRevisions(promotion);
+  const currentNumber = versions[0]?.number ?? promotion.version ?? 1;
+  const discount = Number(values.discount);
 
-  const change = (patch: Partial<Values>) => {
+  const change = (patch: Partial<Values>) =>
     setValues((existing) => ({ ...existing, ...patch }));
-    setErrors((existing) => {
-      const next = { ...existing };
-      for (const key of Object.keys(patch)) delete next[key as keyof Values];
-      return next;
-    });
-  };
 
-  const save = async () => {
-    const next = validate(values, today, live);
-    if (live) {
-      if (effective <= today) next.effective = "Choose a date after today.";
-      else if (values.bookingTo && effective > values.bookingTo)
-        next.effective =
-          "The new version must start within the booking window.";
-    }
-    const terms = toTerms(values);
-    if (
-      Object.keys(next).length === 0 &&
-      JSON.stringify(terms) === JSON.stringify(base.terms) &&
-      (!live || effective === (pendingVersion?.from ?? effective))
-    )
-      next.name = "Change at least one term before saving.";
-    setErrors(next);
-    if (Object.keys(next).length) return;
-    setPending(true);
-    await wait(900);
-    const version = revisePromotion(
-      propertyId,
-      today,
-      promotion.reference,
-      terms,
-      live ? effective : terms.bookingFrom,
-      account.name,
+  const submit = () =>
+    save.mutate(
+      { values, reason },
+      {
+        onSuccess: () => {
+          toast({
+            title: live ? "New version saved" : "Promotion updated",
+            description: live
+              ? `${values.name.trim()} · ${discount}% from ${longDayLabel(today)}.`
+              : `${values.name.trim()} · changes apply when the booking window opens.`,
+            tone: "success",
+          });
+          router.push(hrefs.detail(promotion.id));
+        },
+      },
     );
-    toast({
-      title: live ? "New version scheduled" : "Promotion updated",
-      description: live
-        ? `${terms.name} v${version} · ${terms.discount}% from ${longDayLabel(effective)}.`
-        : `${terms.name} · changes apply when the booking window opens.`,
-      tone: "success",
-    });
-    router.push(hrefs.detail(promotion.reference));
-    setPending(false);
-  };
-
-  const preview = previewFor(values, today, context);
 
   return (
     <PricingFrame
       crumbs={[
         { label: "Rooms & Inventory", href: hrefs.rooms },
         { label: "Promotions & discounts", href: hrefs.list },
-        { label: promotion.reference, href: hrefs.detail(promotion.reference) },
+        {
+          label: promotion.reference ?? current.name,
+          href: hrefs.detail(promotion.id),
+        },
         { label: "Edit promotion" },
       ]}
       title={live ? "Edit active promotion" : "Edit scheduled promotion"}
       description={
         live
-          ? `Schedule a new version of ${name}. Example as of ${longDayLabel(today)}.`
-          : `Update ${name} before its booking window opens.`
+          ? `Save a new version of ${current.name}. It takes effect from today.`
+          : `Update ${current.name} before its booking window opens.`
       }
     >
       <div className="mt-5 grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,340px)]">
         <section className={cardClasses}>
           <TermsFields
             values={values}
-            errors={errors}
-            types={context.typeList}
+            error={save.error}
             today={today}
-            lockedFrom={live}
             onChange={change}
             discountSlot={
               <>
@@ -674,46 +708,37 @@ function EditForm({
                 <DiscountInput
                   label={live ? "New discount (%)" : "Discount percentage (%)"}
                   values={values}
-                  errors={errors}
+                  error={save.error}
                   onChange={change}
                 />
                 {live ? (
-                  <>
-                    <ReadOnly
-                      label="Current discount"
-                      value={`${current.terms.discount}%`}
-                    />
-                    <div>
-                      <DateField
-                        label="Effective from"
-                        required
-                        value={parseDateKey(effective)}
-                        minDate={parseDateKey(shiftDay(today, 1))}
-                        onChange={(value) => {
-                          setEffective(toDateKey(value));
-                          setErrors((existing) => ({
-                            ...existing,
-                            effective: undefined,
-                          }));
-                        }}
-                        className="sm:w-full"
-                      />
-                      <FieldError message={errors.effective} />
-                    </div>
-                  </>
+                  <ReadOnly
+                    label="Current discount"
+                    value={`${current.discountPercent}%`}
+                  />
                 ) : null}
+                <ReasonInput
+                  value={reason}
+                  error={save.error}
+                  onChange={setReason}
+                />
               </>
             }
           />
+          <FormAlert error={save.error} className="mt-5" />
           <div className="mt-5 flex flex-wrap justify-end gap-3 border-t border-line pt-4">
             <ModalButton
               tone="secondary"
-              disabled={pending}
-              onClick={() => router.push(hrefs.detail(promotion.reference))}
+              disabled={save.isPending}
+              onClick={() => router.push(hrefs.detail(promotion.id))}
             >
               Cancel
             </ModalButton>
-            <ModalButton pending={pending} onClick={save}>
+            <ModalButton
+              pending={save.isPending}
+              disabled={!complete(values) || !reason.trim()}
+              onClick={submit}
+            >
               Save changes
             </ModalButton>
           </div>
@@ -722,51 +747,51 @@ function EditForm({
           {live ? (
             <section className={cardClasses}>
               <h2 className="text-lg font-bold text-ink">Version preview</h2>
-              <p className="text-xs text-ink-muted">{name}</p>
+              <p className="text-xs text-ink-muted">{current.name}</p>
               <div className="mt-3 flex items-start justify-between gap-3 rounded-lg border border-line px-3.5 py-3">
                 <div>
                   <p className="text-[13px] font-bold text-ink">
-                    Current version (v{current.version})
+                    Current version (v{currentNumber})
                   </p>
                   <p className="text-xs text-ink-muted">
-                    Applies through {longDayLabel(shiftDay(effective, -1))}
+                    Stays readable with what it already gave
                   </p>
                 </div>
                 <p className="text-lg font-bold text-ink">
-                  {current.terms.discount}%
+                  {current.discountPercent}%
                 </p>
               </div>
-              <div
-                className={cn(
-                  "mt-2 flex items-start justify-between gap-3 rounded-lg bg-success-50 px-3.5 py-3",
-                )}
-              >
+              <div className="mt-2 flex items-start justify-between gap-3 rounded-lg bg-success-50 px-3.5 py-3">
                 <div>
                   <p className="text-[13px] font-bold text-success">
-                    New version (v{nextNumber})
+                    New version (v{currentNumber + 1})
                   </p>
                   <p className="text-xs text-success">
-                    Effective from {longDayLabel(effective)}
+                    Effective from {longDayLabel(today)}
                   </p>
                 </div>
                 <p className="text-xl font-bold text-success">
-                  {preview.discount ? `${preview.discount}%` : "—"}
+                  {discount >= 1 && discount <= 99 ? `${discount}%` : "—"}
                 </p>
               </div>
               <p className="mt-3 text-xs text-ink-muted">
-                Version history keeps v{current.version}.
+                Version history keeps v{currentNumber}.
               </p>
             </section>
           ) : (
-            <DiscountPreview {...preview} />
+            <DiscountPreview
+              offerId={values.offerIds[0]}
+              night={exampleNight(values.stayFrom, values.stayTo, today)}
+              discount={discount >= 1 && discount <= 99 ? discount : null}
+            />
           )}
           <FundedNote>
             <p>
               {live
-                ? "The new version applies to eligible new Direct and Marketplace bookings from its effective date."
+                ? "The new version applies to eligible new Direct and Marketplace bookings from today."
                 : "Updated terms apply to eligible Direct and Marketplace bookings once the booking window opens."}
             </p>
-            <p>Confirmed bookings and valid holds keep their prices.</p>
+            <p>Bookings already made keep their price.</p>
           </FundedNote>
           <EligibilityNotes items={editNotes} />
         </div>
