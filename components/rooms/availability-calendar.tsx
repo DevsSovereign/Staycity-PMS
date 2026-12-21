@@ -283,9 +283,7 @@ function CalendarView({
               Rooms &amp; Inventory
             </Link>
           </li>
-          <li aria-hidden="true">
-            <ChevronRight className="size-3.5" />
-          </li>
+          <li aria-hidden="true">/</li>
           <li aria-current="page">Calendar</li>
         </ol>
       </nav>

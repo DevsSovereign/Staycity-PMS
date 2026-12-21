@@ -193,7 +193,6 @@ export function PhysicalRoomDetail({
   return (
     <div className="flex flex-1 flex-col px-4 pt-5 pb-10 sm:px-6">
       <Breadcrumb
-        separator="slash"
         items={[
           { label: "Rooms & Inventory", href: roomsHref },
           { label: "Physical rooms", href: `${roomsHref}/physical` },
@@ -503,7 +502,6 @@ export function PhysicalRoomHistory({ propertyId, room }: PhysicalRoomProps) {
   return (
     <div className="flex flex-1 flex-col px-4 pt-5 pb-10 sm:px-6">
       <Breadcrumb
-        separator="slash"
         items={[
           { label: "Rooms & Inventory", href: roomsHref },
           { label: "Physical rooms", href: `${roomsHref}/physical` },

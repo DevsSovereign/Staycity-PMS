@@ -178,7 +178,7 @@ function Review({
 
   return (
     <div className="flex flex-1 flex-col px-4 pt-5 pb-10 sm:px-6">
-      <Breadcrumb separator="slash" items={crumbs} />
+      <Breadcrumb items={crumbs} />
       <header className="mt-2">
         <h1 className="text-heading font-bold text-ink">
           {canSave ? "Review block impact" : "Block cannot be saved"}

@@ -612,7 +612,6 @@ function RecordView({
   return (
     <PageShell>
       <Breadcrumb
-        separator="slash"
         items={[
           { label: "Rooms & Inventory", href: hrefs.rooms },
           { label: words.many, href: hrefs.offers },

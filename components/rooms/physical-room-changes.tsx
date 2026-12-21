@@ -85,7 +85,6 @@ function PageHeader({
   return (
     <>
       <Breadcrumb
-        separator="slash"
         items={[
           {
             label: "Rooms & Inventory",

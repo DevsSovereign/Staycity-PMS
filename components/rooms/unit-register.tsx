@@ -205,7 +205,6 @@ function RegisterView({
   return (
     <PageShell>
       <Breadcrumb
-        separator="slash"
         items={[
           { label: "Rooms & Inventory", href: hrefs.rooms },
           { label: offerWords[offer.kind].many, href: hrefs.offers },

@@ -44,10 +44,8 @@ export const fieldInput =
 
 export function Breadcrumb({
   items,
-  separator = "chevron",
 }: {
   items: { label: string; href?: string }[];
-  separator?: "chevron" | "slash";
 }) {
   return (
     <nav
@@ -57,16 +55,9 @@ export function Breadcrumb({
       {items.map((item, index) => (
         <Fragment key={item.label}>
           {index > 0 ? (
-            separator === "chevron" ? (
-              <ChevronRight
-                className="size-3.5 text-ink-muted"
-                aria-hidden="true"
-              />
-            ) : (
-              <span aria-hidden="true" className="px-0.5 text-ink-muted">
-                /
-              </span>
-            )
+            <span aria-hidden="true" className="px-0.5 text-ink-muted">
+              /
+            </span>
           ) : null}
           {item.href ? (
             <Link

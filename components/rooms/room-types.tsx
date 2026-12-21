@@ -112,7 +112,9 @@ function RoomTypeList({
         >
           Rooms &amp; Inventory
         </Link>
-        <ChevronRight className="size-3.5 text-ink-muted" aria-hidden="true" />
+        <span aria-hidden="true" className="px-0.5 text-ink-muted">
+          /
+        </span>
         <span aria-current="page" className="text-ink-muted">
           Room types
         </span>

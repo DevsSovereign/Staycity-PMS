@@ -280,7 +280,6 @@ function CalendarView({
   return (
     <PageShell>
       <Breadcrumb
-        separator="slash"
         items={[
           { label: "Rooms & Inventory", href: hrefs.rooms },
           { label: "Availability calendar" },
@@ -713,7 +712,6 @@ function BreakdownView({
   const header = (
     <>
       <Breadcrumb
-        separator="slash"
         items={[
           { label: "Rooms & Inventory", href: hrefs.calendar },
           { label: title },

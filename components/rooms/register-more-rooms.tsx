@@ -419,7 +419,6 @@ export function RoomsRegistered({ propertyId }: { propertyId: string }) {
     return (
       <div className="flex flex-1 flex-col px-4 pt-5 pb-10 sm:px-6">
         <Breadcrumb
-          separator="slash"
           items={[
             { label: "Rooms & Inventory", href: roomsHref },
             { label: "Rooms registered" },
@@ -464,7 +463,6 @@ export function RoomsRegistered({ propertyId }: { propertyId: string }) {
   return (
     <div className="flex flex-1 flex-col px-4 pt-5 pb-10 sm:px-6">
       <Breadcrumb
-        separator="slash"
         items={[
           { label: "Rooms & Inventory", href: roomsHref },
           { label: "Rooms registered" },

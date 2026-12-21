@@ -336,7 +336,6 @@ function NightlyView({ propertyId, today }: CalendarProps & { today: string }) {
   return (
     <div className="flex flex-1 flex-col px-4 pt-5 pb-10 sm:px-6">
       <Breadcrumb
-        separator="slash"
         items={[
           { label: "Rooms & Inventory", href: roomsHref },
           { label: "Availability calendar" },
@@ -807,7 +806,6 @@ export function AvailabilityBreakdown({
   return (
     <div className="flex flex-1 flex-col px-4 pt-5 pb-10 sm:px-6">
       <Breadcrumb
-        separator="slash"
         items={[
           { label: "Rooms & Inventory", href: roomsHref },
           { label: "Availability calendar", href: `${roomsHref}/calendar` },
