@@ -70,6 +70,7 @@ import {
 import {
   ActivityDetailsModal,
   ActivityRow,
+  ActivityTable,
   Breadcrumb,
   CheckChips,
   GalleryModal,
@@ -1084,15 +1085,7 @@ function ActivityTab({
       ) : !activities.data ? (
         <PageSpinner />
       ) : items.length ? (
-        <ul className="mt-2 divide-y divide-line">
-          {items.map((item) => (
-            <ActivityRow
-              key={item.id}
-              activity={item}
-              onOpen={() => onOpenActivity(item)}
-            />
-          ))}
-        </ul>
+        <ActivityTable items={items} onOpen={onOpenActivity} />
       ) : (
         <div className="mt-4 flex flex-col items-center rounded-lg bg-canvas px-4 py-10 text-center">
           <CircleCheck

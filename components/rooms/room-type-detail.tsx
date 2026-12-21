@@ -78,6 +78,7 @@ import {
 import {
   ActivityDetailsModal,
   ActivityRow,
+  ActivityTable,
   Breadcrumb,
   CheckChips,
   GalleryModal,
@@ -1281,15 +1282,7 @@ function ActivityTab({
         <PageSpinner />
       ) : items.length ? (
         <>
-          <ul className="mt-2 divide-y divide-line">
-            {items.map((item) => (
-              <ActivityRow
-                key={item.id}
-                activity={item}
-                onOpen={() => onOpenActivity(item)}
-              />
-            ))}
-          </ul>
+          <ActivityTable items={items} onOpen={onOpenActivity} />
           {pages > 1 ? (
             <div className="mt-3 flex items-center justify-end gap-1.5">
               <button

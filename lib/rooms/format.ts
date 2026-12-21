@@ -88,10 +88,6 @@ export function longStamp(iso: string) {
   return `${longDay.format(new Date(iso))} · ${timeLabel(iso)}`;
 }
 
-export function stampDate(iso: string) {
-  return longDay.format(new Date(iso));
-}
-
 const numberWords = [
   "No",
   "One",

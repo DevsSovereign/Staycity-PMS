@@ -4,14 +4,10 @@ import { useState } from "react";
 import {
   Archive,
   ArrowLeftRight,
-  BedDouble,
-  BrushCleaning,
-  DoorOpen,
   Info,
   Lock,
   MoreHorizontal,
   Pencil,
-  Wrench,
   type LucideIcon,
 } from "lucide-react";
 import Link from "next/link";
@@ -19,13 +15,11 @@ import { useMutation } from "@tanstack/react-query";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import {
   inventoryApi,
-  type Activity,
   type Space,
   type SpaceCondition,
   type SpaceUpdate,
 } from "@/lib/api/inventory";
 import { fieldError } from "@/lib/api/errors";
-import { humanize } from "@/lib/api/labels";
 import {
   conditionLabel,
   isOccupiedSpace,
@@ -423,35 +417,4 @@ export function EditRoomModal({
       </ModalFooter>
     </Modal>
   );
-}
-
-const moduleIcons: Record<string, LucideIcon> = {
-  FRONT_DESK: DoorOpen,
-  HOUSEKEEPING: BrushCleaning,
-  MAINTENANCE: Wrench,
-  INVENTORY: BedDouble,
-};
-
-export function EventIcon({
-  activity,
-  className,
-}: {
-  activity: Activity;
-  className?: string;
-}) {
-  const Icon = moduleIcons[activity.module] ?? Pencil;
-  return (
-    <span
-      className={cn(
-        "flex size-8 shrink-0 items-center justify-center rounded-full bg-brand-50 text-brand-600",
-        className,
-      )}
-    >
-      <Icon className="size-4" strokeWidth={1.75} aria-hidden="true" />
-    </span>
-  );
-}
-
-export function activityBy(activity: Activity) {
-  return activity.actorName ?? humanize(activity.actorType);
 }

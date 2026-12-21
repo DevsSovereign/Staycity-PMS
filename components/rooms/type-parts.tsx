@@ -8,6 +8,7 @@ import {
   ChevronRight,
   CircleAlert,
   Image as ImageIcon,
+  FileText,
   Info,
   Pencil,
   Plus,
@@ -19,6 +20,7 @@ import Image from "next/image";
 import Link from "next/link";
 import type { Activity } from "@/lib/api/inventory";
 import { humanize } from "@/lib/api/labels";
+import { stamp } from "@/lib/front-desk/format";
 import { longStamp } from "@/lib/rooms/format";
 import { cn } from "@/lib/utils/cn";
 import { Modal, ModalButton, ModalFooter } from "../ui/modal";
@@ -527,6 +529,86 @@ export function ActivityRow({
         <ChevronRight className="size-3.5" aria-hidden="true" />
       </button>
     </li>
+  );
+}
+
+const activityColumns = ["Date & time", "Activity", "Performed by", "Action"];
+
+export function ActivityTable({
+  items,
+  onOpen,
+}: {
+  items: Activity[];
+  onOpen: (activity: Activity) => void;
+}) {
+  return (
+    <div className="mt-3 overflow-x-auto">
+      <table className="w-full min-w-[720px] border-collapse text-left text-[13px]">
+        <thead>
+          <tr className="bg-[#eef1f5] text-xs text-ink-muted">
+            {activityColumns.map((label, index) => (
+              <th
+                key={label}
+                scope="col"
+                className={cn(
+                  "px-3 py-2.5 font-medium whitespace-nowrap",
+                  index === 0 && "rounded-l-md",
+                  index === activityColumns.length - 1 && "rounded-r-md",
+                )}
+              >
+                {label}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((activity) => (
+            <tr key={activity.id} className="border-b border-line">
+              <td className="px-3 py-2.5 whitespace-nowrap text-ink">
+                {stamp(activity.occurredAt)}
+              </td>
+              <td className="px-3 py-2.5">
+                <div className="flex items-center gap-2.5">
+                  <FileText
+                    className="size-5 shrink-0 text-brand-500"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0">
+                    <p className="font-semibold text-ink">{activity.title}</p>
+                    {activity.description ? (
+                      <p className="text-[11px] text-ink-muted">
+                        {activity.description}
+                      </p>
+                    ) : null}
+                  </div>
+                </div>
+              </td>
+              <td className="px-3 py-2.5 whitespace-nowrap text-ink">
+                {activityActor(activity)}
+              </td>
+              <td className="px-3 py-2.5">
+                <button
+                  type="button"
+                  onClick={() => onOpen(activity)}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded text-xs font-semibold whitespace-nowrap text-brand-500 hover:text-brand-700 hover:underline",
+                    focusRing,
+                  )}
+                >
+                  View details
+                  <ChevronRight
+                    className="size-3.5"
+                    strokeWidth={2}
+                    aria-hidden="true"
+                  />
+                </button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 

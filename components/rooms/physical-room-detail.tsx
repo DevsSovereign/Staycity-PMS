@@ -4,7 +4,6 @@ import { useState, type ReactNode } from "react";
 import {
   ArrowRight,
   BedDouble,
-  ChevronRight,
   LoaderCircle,
   Pencil,
   Search,
@@ -24,8 +23,6 @@ import {
   longStamp,
   shiftDay,
   shortStamp,
-  stampDate,
-  timeLabel,
 } from "@/lib/rooms/format";
 import { cn } from "@/lib/utils/cn";
 import { Pagination } from "../reservations/pagination";
@@ -35,16 +32,15 @@ import {
   BlockValue,
   ConditionPill,
   EditRoomModal,
-  EventIcon,
   InventoryPill,
   OccupancyPill,
-  activityBy,
   roomHref,
   spaceBlock,
 } from "./physical-parts";
 import { primaryButton } from "./room-parts";
 import {
   ActivityDetailsModal,
+  ActivityTable,
   Breadcrumb,
   Note,
   Pill,
@@ -464,8 +460,6 @@ const rangeOptions = [
   { value: "90", label: "Last 90 days" },
 ];
 
-const historyColumns = ["Activity", "Performed by", "Date", "Time", "Action"];
-
 export function PhysicalRoomHistory({ propertyId, room }: PhysicalRoomProps) {
   const today = useToday();
   const [search, setSearch] = useState("");
@@ -573,87 +567,16 @@ export function PhysicalRoomHistory({ propertyId, room }: PhysicalRoomProps) {
             />
           </div>
         ) : (
-          <div className="mt-4 overflow-x-auto">
-            <table className="w-full min-w-[760px] text-left text-[13px]">
-              <thead>
-                <tr className="bg-canvas text-xs text-ink-muted">
-                  {historyColumns.map((column, index) => (
-                    <th
-                      key={column}
-                      scope="col"
-                      className={cn(
-                        "px-3 py-2.5 font-semibold",
-                        index === 0 && "rounded-l-lg",
-                        index === historyColumns.length - 1 &&
-                          "rounded-r-lg text-right",
-                      )}
-                    >
-                      {column}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {items.map((event) => (
-                  <tr
-                    key={event.id}
-                    className="border-b border-line last:border-b-0"
-                  >
-                    <td className="px-3 py-3">
-                      <div className="flex items-center gap-3">
-                        <EventIcon activity={event} />
-                        <div className="min-w-0">
-                          <p className="font-semibold text-ink">
-                            {event.title}
-                          </p>
-                          {event.description ? (
-                            <p className="mt-0.5 text-xs text-ink-muted">
-                              {event.description}
-                            </p>
-                          ) : null}
-                        </div>
-                      </div>
-                    </td>
-                    <td className="px-3 py-3">
-                      <p className="text-ink">{activityBy(event)}</p>
-                      <p className="mt-0.5 text-xs text-ink-muted">
-                        {humanize(event.module)}
-                      </p>
-                    </td>
-                    <td className="px-3 py-3 text-ink">
-                      {stampDate(event.occurredAt)}
-                    </td>
-                    <td className="px-3 py-3 text-ink">
-                      {timeLabel(event.occurredAt)}
-                    </td>
-                    <td className="px-3 py-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => setOpen(event)}
-                        aria-label={`View ${event.title}`}
-                        className={linkClasses}
-                      >
-                        View
-                        <ChevronRight className="size-3.5" aria-hidden="true" />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-                {items.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={historyColumns.length}
-                      className="px-3 py-10 text-center text-[13px] text-ink-muted"
-                    >
-                      {filtered
-                        ? "No activity matches your search or filters."
-                        : "No activity has been recorded for this room yet."}
-                    </td>
-                  </tr>
-                ) : null}
-              </tbody>
-            </table>
-          </div>
+          <>
+            <ActivityTable items={items} onOpen={setOpen} />
+            {items.length === 0 ? (
+              <p className="px-3 py-10 text-center text-[13px] text-ink-muted">
+                {filtered
+                  ? "No activity matches your search or filters."
+                  : "No activity has been recorded for this room yet."}
+              </p>
+            ) : null}
+          </>
         )}
 
         {history.data ? (
