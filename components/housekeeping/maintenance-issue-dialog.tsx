@@ -1,38 +1,66 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { ImagePlus, X } from "lucide-react";
-import type { RoomInventoryRecord } from "@/lib/data/room-inventory";
+import { ImagePlus, LoaderCircle, X } from "lucide-react";
+import { useMutation } from "@tanstack/react-query";
+import { FormAlert } from "@/components/ui/form-alert";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { maintenanceApi, type HkRoom } from "@/lib/api/operations";
+import { useOperationReference } from "@/lib/api/use-operation";
+import { uploadPropertyAssets } from "@/lib/api/upload";
+import { useRefreshHousekeeping } from "./hk-shared";
 
 type Props = {
-  room: RoomInventoryRecord;
+  room: HkRoom;
   onClose: () => void;
-  onReport: (issue: {
-    title: string;
-    description: string;
-    photoName: string | null;
-  }) => void;
+  onReported: () => void;
 };
 
-export function MaintenanceIssueDialog({
-  room,
-  onClose,
-  onReport,
-}: Props) {
+export function MaintenanceIssueDialog({ room, onClose, onReported }: Props) {
+  const { propertyId } = useWorkspace();
+  const refresh = useRefreshHousekeeping();
+  const op = useOperationReference("OP-ISSUE");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
-  const [photoName, setPhotoName] = useState<string | null>(null);
+  const [photo, setPhoto] = useState<File | null>(null);
+
+  const report = useMutation({
+    mutationFn: async () => {
+      const uploaded = photo
+        ? await uploadPropertyAssets(propertyId, [photo])
+        : [];
+      const evidence = uploaded.length
+        ? {
+            files: uploaded.map((file) => ({
+              name: file.originalName || file.filename,
+              size: file.sizeBytes,
+              type: file.mimeType,
+              url: file.url,
+              stage: "REPORT" as const,
+            })),
+          }
+        : undefined;
+      return maintenanceApi.report(propertyId, {
+        title: title.trim(),
+        description: description.trim(),
+        locationType: "SPACE",
+        spaceId: room.spaceId,
+        ...(evidence ? { evidence } : {}),
+        operationReference: op.current(),
+      });
+    },
+    onSuccess: async () => {
+      op.settle();
+      await refresh();
+      onReported();
+    },
+    onError: (error) => op.settle(error),
+  });
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const issueTitle = title.trim();
-    const issueDescription = description.trim();
-    if (!issueTitle || !issueDescription) return;
-    onReport({
-      title: issueTitle,
-      description: issueDescription,
-      photoName,
-    });
+    if (!title.trim() || !description.trim()) return;
+    report.mutate();
   };
 
   return (
@@ -57,7 +85,9 @@ export function MaintenanceIssueDialog({
               Report maintenance issue
             </h2>
             <p className="mt-1 text-xs text-ink-muted">
-              Room {room.number} · {room.roomType}
+              {[`Room ${room.identifier}`, room.roomType]
+                .filter(Boolean)
+                .join(" · ")}
             </p>
           </div>
           <button
@@ -101,22 +131,21 @@ export function MaintenanceIssueDialog({
           <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-dashed border-line-strong px-3 py-2.5 text-xs text-ink-muted hover:border-brand-500">
             <span className="flex items-center gap-2">
               <ImagePlus className="size-4" aria-hidden="true" />
-              {photoName ?? "Add photo (optional)"}
+              {photo?.name ?? "Add photo (optional)"}
             </span>
             <span className="font-semibold text-brand-500">Choose file</span>
             <input
               type="file"
               accept="image/*"
               className="sr-only"
-              onChange={(event) =>
-                setPhotoName(event.target.files?.[0]?.name ?? null)
-              }
+              onChange={(event) => setPhoto(event.target.files?.[0] ?? null)}
             />
           </label>
           <p className="border-t border-line pt-3 text-[11px] text-ink-muted">
             Maintenance will review this issue and manage any required room
             block.
           </p>
+          <FormAlert error={report.error} />
           <div className="flex justify-end gap-2">
             <button
               type="button"
@@ -127,9 +156,17 @@ export function MaintenanceIssueDialog({
             </button>
             <button
               type="submit"
-              className="h-9 rounded-lg bg-brand-500 px-4 text-xs font-semibold text-white hover:bg-brand-600 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand-500/25"
+              disabled={report.isPending}
+              className="inline-flex h-9 items-center justify-center rounded-lg bg-brand-500 px-4 text-xs font-semibold text-white hover:bg-brand-600 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand-500/25 disabled:opacity-50"
             >
-              Report issue
+              {report.isPending ? (
+                <LoaderCircle
+                  className="size-4 animate-spin"
+                  aria-label="Loading"
+                />
+              ) : (
+                "Report issue"
+              )}
             </button>
           </div>
         </form>

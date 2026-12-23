@@ -1,28 +1,45 @@
+"use client";
+
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { ChevronRight, LoaderCircle, type LucideIcon } from "lucide-react";
+import { FormAlert } from "@/components/ui/form-alert";
+import { OptionSelect } from "@/components/ui/option-select";
+import { LoadError } from "@/components/ui/load-error";
 import { Modal, ModalButton, ModalFooter } from "@/components/ui/modal";
+import { PageSpinner } from "@/components/ui/page-spinner";
 import { SelectMenu } from "@/components/ui/select-menu";
-import type { ChangeRow } from "@/lib/settings/settings-store";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import type { OptionGroup } from "@/lib/api/options";
+import { useOptionGroup } from "@/lib/api/use-options";
 import { cn } from "@/lib/utils/cn";
 import { focusRing } from "../maintenance/maintenance-parts";
 import { outlineButton, primaryButton } from "../rooms/room-parts";
 
+export type ChangeRow = {
+  setting: string;
+  before: string;
+  after: string;
+};
+
+export function useSettingsBase() {
+  return `/properties/${useWorkspace().routeKey}/settings`;
+}
+
 export function SettingsPage({
-  propertyId,
   crumb,
   title,
   description,
   action,
   children,
 }: {
-  propertyId: string;
   crumb?: string;
   title: string;
   description: string;
   action?: ReactNode;
   children: ReactNode;
 }) {
+  const base = useSettingsBase();
   return (
     <div className="flex flex-1 flex-col px-4 pt-5 pb-10 sm:px-6">
       <nav
@@ -32,7 +49,7 @@ export function SettingsPage({
         {crumb ? (
           <>
             <Link
-              href={`/properties/${propertyId}/settings`}
+              href={base}
               className={cn("rounded hover:text-brand-700", focusRing)}
             >
               Settings
@@ -55,27 +72,6 @@ export function SettingsPage({
     </div>
   );
 }
-
-export const SettingsFrame = ({
-  propertyId,
-  title,
-  description,
-  children,
-}: {
-  propertyId: string;
-  title: string;
-  description: string;
-  children: ReactNode;
-}) => (
-  <SettingsPage
-    propertyId={propertyId}
-    crumb={title}
-    title={title}
-    description={description}
-  >
-    {children}
-  </SettingsPage>
-);
 
 export function IconCircle({
   icon: Icon,
@@ -343,6 +339,9 @@ export function ReviewChangesModal({
   description,
   changes,
   pending,
+  error,
+  reason,
+  onReasonChange,
   onBack,
   onConfirm,
 }: {
@@ -350,6 +349,9 @@ export function ReviewChangesModal({
   description: string;
   changes: ChangeRow[];
   pending: boolean;
+  error?: unknown;
+  reason?: string;
+  onReasonChange?: (value: string) => void;
   onBack: () => void;
   onConfirm: () => void;
 }) {
@@ -387,10 +389,23 @@ export function ReviewChangesModal({
           ))}
         </tbody>
       </table>
-      <Notice title="Existing bookings stay unchanged" className="mt-10">
+      {onReasonChange ? (
+        <label className="mt-6 block">
+          <span className={fieldLabel}>Reason for change</span>
+          <textarea
+            value={reason ?? ""}
+            rows={2}
+            disabled={pending}
+            onChange={(event) => onReasonChange(event.target.value)}
+            className={cn(fieldInput, "h-auto resize-none py-2.5")}
+          />
+        </label>
+      ) : null}
+      <Notice title="Existing bookings stay unchanged" className="mt-6">
         Previously agreed arrival and departure times and actual occupancy
         remain authoritative. No new fee is created.
       </Notice>
+      <FormAlert error={error} className="mt-4" />
       <ModalFooter>
         <ModalButton tone="secondary" onClick={onBack} disabled={pending}>
           Back
@@ -444,5 +459,124 @@ export function FormActions({
         )}
       </button>
     </div>
+  );
+}
+
+export function QueryState({
+  query,
+}: {
+  query: {
+    isPending: boolean;
+    error: unknown;
+    isFetching: boolean;
+    refetch: () => unknown;
+  };
+}) {
+  if (query.isPending && !query.error) return <PageSpinner />;
+  return (
+    <LoadError
+      error={query.error}
+      onRetry={() => query.refetch()}
+      retrying={query.isFetching}
+    />
+  );
+}
+
+export function TimeField({
+  label,
+  value,
+  onChange,
+  error,
+  hint,
+  id,
+  group,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  error?: string;
+  hint?: string;
+  id: string;
+  group?: OptionGroup;
+}) {
+  return (
+    <label className="block">
+      <span className={fieldLabel}>{label}</span>
+      {group ? (
+        <OptionField
+          group={group}
+          value={value}
+          onChange={onChange}
+          describedBy={`${id}-message`}
+          fallbackType="time"
+        />
+      ) : (
+        <input
+          type="time"
+          value={value}
+          aria-describedby={`${id}-message`}
+          onChange={(event) => onChange(event.target.value)}
+          className={fieldInput}
+        />
+      )}
+      {error ? (
+        <span
+          id={`${id}-message`}
+          role="alert"
+          className="mt-1.5 block text-xs font-medium text-danger"
+        >
+          {error}
+        </span>
+      ) : hint ? (
+        <span
+          id={`${id}-message`}
+          className="mt-1.5 block text-xs text-ink-muted"
+        >
+          {hint}
+        </span>
+      ) : null}
+    </label>
+  );
+}
+
+export function OptionField({
+  group,
+  value,
+  onChange,
+  describedBy,
+  fallbackType,
+}: {
+  group: OptionGroup;
+  value: string;
+  onChange: (value: string) => void;
+  describedBy: string;
+  fallbackType: "time" | "number";
+}) {
+  const { available, pending } = useOptionGroup(group);
+  if (available || pending) {
+    return (
+      <OptionSelect
+        group={group}
+        value={value}
+        onChange={onChange}
+        aria-describedby={describedBy}
+        placeholder="Not configured"
+        className={fieldInput}
+      />
+    );
+  }
+  return (
+    <input
+      type={fallbackType}
+      min={fallbackType === "number" ? 0 : undefined}
+      inputMode={fallbackType === "number" ? "numeric" : undefined}
+      value={value}
+      aria-describedby={describedBy}
+      onChange={(event) => onChange(event.target.value)}
+      className={cn(
+        fieldInput,
+        "[appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none",
+      )}
+    />
   );
 }

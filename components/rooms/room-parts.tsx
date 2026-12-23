@@ -3,10 +3,8 @@ import { ChevronLeft, CircleCheck } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import roomTypePhoto from "@/assets/brand/room-type.jpg";
-import {
-  housekeepingLabels,
-  type HousekeepingState,
-} from "@/lib/data/room-registration";
+import type { SpaceCondition } from "@/lib/api/inventory";
+import { conditionLabel } from "@/lib/rooms/inventory";
 import { cn } from "@/lib/utils/cn";
 import { focusRing } from "../maintenance/maintenance-parts";
 
@@ -22,23 +20,36 @@ export const outlineButton = cn(
 
 export function RoomTypePhoto({
   name,
+  src,
   className,
   sizes,
 }: {
   name: string;
+  src?: string | null;
   className?: string;
   sizes: string;
 }) {
   return (
     <span className={cn("relative block overflow-hidden bg-canvas", className)}>
-      <Image
-        src={roomTypePhoto}
-        alt={name}
-        fill
-        sizes={sizes}
-        placeholder="blur"
-        className="object-cover"
-      />
+      {src ? (
+        <Image
+          src={src}
+          alt={name}
+          fill
+          sizes={sizes}
+          unoptimized
+          className="object-cover"
+        />
+      ) : (
+        <Image
+          src={roomTypePhoto}
+          alt={name}
+          fill
+          sizes={sizes}
+          placeholder="blur"
+          className="object-cover"
+        />
+      )}
     </span>
   );
 }
@@ -145,21 +156,27 @@ export function ProgressRing({ percent }: { percent: number }) {
   );
 }
 
-export function HousekeepingPill({ state }: { state: HousekeepingState }) {
+export function HousekeepingPill({
+  state,
+  label,
+}: {
+  state: SpaceCondition;
+  label?: string | null;
+}) {
   return (
     <span
       className={cn(
         "inline-flex h-6 items-center rounded-full px-2.5 text-[11px] font-semibold",
-        state === "ready"
+        state === "READY"
           ? "bg-success-50 text-success"
-          : state === "clean"
+          : state === "CLEAN"
             ? "bg-brand-50 text-brand-700"
-            : state === "dirty"
+            : state === "DIRTY"
               ? "bg-[#fef3e6] text-[#b25e09]"
               : "bg-[#f2f4f7] text-ink-muted",
       )}
     >
-      {housekeepingLabels[state]}
+      {conditionLabel(state, label)}
     </span>
   );
 }

@@ -1,47 +1,45 @@
 "use client";
 
-import { useState, useSyncExternalStore } from "react";
-import { ArrowRight, Bell, Search } from "lucide-react";
+import { useState } from "react";
+import { ArrowRight, Bell } from "lucide-react";
 import Link from "next/link";
-import { SelectMenu } from "@/components/ui/select-menu";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { FormAlert } from "@/components/ui/form-alert";
+import { LoadError } from "@/components/ui/load-error";
 import { PageSpinner } from "@/components/ui/page-spinner";
+import { SelectMenu } from "@/components/ui/select-menu";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { humanize } from "@/lib/api/labels";
 import {
-  markAllNotificationsRead,
-  markNotificationRead,
-  notificationCategories,
-  useNotifications,
-  type PmsNotification,
-} from "@/lib/notifications/notification-store";
+  notificationKeys,
+  notificationsApi,
+  unreadOf,
+  type NotificationQuery,
+} from "@/lib/api/notifications";
+import { settingsApi, settingsKeys } from "@/lib/api/settings";
 import { cn } from "@/lib/utils/cn";
 import { Pagination } from "../reservations/pagination";
 import {
   KindIcon,
   TagPill,
-  filterByTab,
   focusRing,
   groupByDay,
   notificationTabs,
   stampLabel,
+  toNotificationView,
+  useMarkNotificationsRead,
   type NotificationTabId,
+  type NotificationView,
 } from "./notification-parts";
 
 const pageSize = 10;
-const noop = () => () => {};
-
-const categoryOptions = [
-  { value: "all", label: "All categories" },
-  ...notificationCategories.map((category) => ({
-    value: category,
-    label: category,
-  })),
-];
 
 function NotificationRow({
   item,
-  propertyId,
+  onOpen,
 }: {
-  item: PmsNotification;
-  propertyId: string;
+  item: NotificationView;
+  onOpen: () => void;
 }) {
   return (
     <li
@@ -53,64 +51,96 @@ function NotificationRow({
       )}
     >
       <div className="flex min-w-0 flex-1 items-start gap-3.5">
-        <KindIcon kind={item.kind} />
+        <KindIcon category={item.category} />
         <div className="min-w-0">
           <p className="text-sm font-semibold text-ink">
             {item.title}
             {!item.read ? <span className="sr-only"> (unread)</span> : null}
           </p>
-          <p className="mt-1 text-xs leading-relaxed text-ink-muted">
-            {item.message}
-          </p>
+          {item.message ? (
+            <p className="mt-1 text-xs leading-relaxed text-ink-muted">
+              {item.message}
+            </p>
+          ) : null}
           <p className="mt-1 text-xs text-ink-muted">{stampLabel(item)}</p>
         </div>
       </div>
       <div className="flex items-center justify-between gap-4 pl-[50px] sm:w-[300px] sm:shrink-0 sm:pl-0">
-        <TagPill tag={item.tag} />
-        <Link
-          href={`/properties/${propertyId}/${item.link.path}`}
-          onClick={() => markNotificationRead(propertyId, item.id)}
-          className={cn(
-            "flex items-center gap-1.5 rounded text-[13px] font-semibold whitespace-nowrap text-brand-600 hover:text-brand-700",
-            focusRing,
-          )}
-        >
-          {item.link.label}
-          <ArrowRight className="size-4" aria-hidden="true" />
-        </Link>
+        {item.tag ? <TagPill tag={item.tag} /> : <span />}
+        {item.link ? (
+          <Link
+            href={item.link.href}
+            onClick={onOpen}
+            className={cn(
+              "flex items-center gap-1.5 rounded text-[13px] font-semibold whitespace-nowrap text-brand-600 hover:text-brand-700",
+              focusRing,
+            )}
+          >
+            {item.link.label}
+            <ArrowRight className="size-4" aria-hidden="true" />
+          </Link>
+        ) : null}
       </div>
     </li>
   );
 }
 
-export function NotificationsPage({ propertyId }: { propertyId: string }) {
-  const mounted = useSyncExternalStore(
-    noop,
-    () => true,
-    () => false,
-  );
-  const notifications = useNotifications(propertyId);
+export function NotificationsPage() {
+  const { propertyId, routeKey } = useWorkspace();
   const [tab, setTab] = useState<NotificationTabId>("all");
-  const [search, setSearch] = useState("");
   const [category, setCategory] = useState("all");
   const [page, setPage] = useState(1);
+  const markRead = useMarkNotificationsRead();
 
-  if (!mounted) return <PageSpinner />;
+  const query: NotificationQuery = {
+    page,
+    pageSize,
+    unreadOnly: tab === "unread" ? true : undefined,
+    category: category === "all" ? undefined : category,
+  };
+  const listQuery = useQuery({
+    queryKey: notificationKeys.list(propertyId, query),
+    queryFn: () => notificationsApi.list(propertyId, query),
+    placeholderData: keepPreviousData,
+  });
+  const listUnread = unreadOf(listQuery.data);
+  const unreadQuery = useQuery({
+    queryKey: notificationKeys.unread(propertyId),
+    queryFn: () =>
+      notificationsApi.list(propertyId, { unreadOnly: true, pageSize: 1 }),
+    enabled: listQuery.isSuccess && listUnread === undefined,
+  });
+  const preferencesQuery = useQuery({
+    queryKey: settingsKeys.notifications(propertyId),
+    queryFn: () => settingsApi.notificationPreferences(propertyId),
+  });
 
-  const unread = notifications.filter((item) => !item.read).length;
-  const term = search.trim().toLowerCase();
-  const results = filterByTab(notifications, tab).filter(
-    (item) =>
-      (category === "all" || item.module === category) &&
-      (!term ||
-        item.title.toLowerCase().includes(term) ||
-        item.message.toLowerCase().includes(term)),
+  const categoryOptions = [
+    { value: "all", label: "All categories" },
+    ...[
+      ...new Map(
+        (preferencesQuery.data ?? []).map((row) => [
+          row.category,
+          row.label ?? humanize(row.category),
+        ]),
+      ),
+    ].map(([value, label]) => ({ value, label })),
+  ];
+
+  const unread =
+    listUnread ??
+    unreadOf(unreadQuery.data) ??
+    unreadQuery.data?.pagination.total ??
+    0;
+  const items = (listQuery.data?.items ?? []).map((item) =>
+    toNotificationView(item, routeKey),
   );
-  const pageCount = Math.max(1, Math.ceil(results.length / pageSize));
+  const total = listQuery.data?.pagination.total ?? items.length;
+  const pageCount = Math.max(1, listQuery.data?.pagination.totalPages ?? 1);
   const currentPage = Math.min(page, pageCount);
   const start = (currentPage - 1) * pageSize;
-  const groups = groupByDay(results.slice(start, start + pageSize));
-  const filtered = term.length > 0 || category !== "all" || tab !== "all";
+  const groups = groupByDay(items);
+  const filtered = category !== "all" || tab !== "all";
 
   const resetPage =
     <T,>(setter: (value: T) => void) =>
@@ -131,8 +161,8 @@ export function NotificationsPage({ propertyId }: { propertyId: string }) {
         </div>
         <button
           type="button"
-          onClick={() => markAllNotificationsRead(propertyId)}
-          disabled={unread === 0}
+          onClick={() => markRead.mutate({ all: true })}
+          disabled={unread === 0 || markRead.isPending}
           className={cn(
             "mt-2 rounded text-[13px] font-semibold text-brand-600 hover:text-brand-700 disabled:pointer-events-none disabled:text-ink-muted",
             focusRing,
@@ -171,33 +201,31 @@ export function NotificationsPage({ propertyId }: { propertyId: string }) {
           })}
         </div>
         <div className="flex w-full flex-wrap gap-3 sm:w-auto">
-          <label className="relative min-w-0 flex-1 sm:w-[260px] sm:flex-none">
-            <span className="sr-only">Search notifications</span>
-            <Search
-              className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-muted"
-              aria-hidden="true"
+          {categoryOptions.length > 1 ? (
+            <SelectMenu
+              label="Category"
+              value={category}
+              onChange={resetPage(setCategory)}
+              options={categoryOptions}
+              align="end"
+              className="w-[170px] [&>button]:h-10"
             />
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => resetPage(setSearch)(e.target.value)}
-              placeholder="Search"
-              className="h-10 w-full rounded-lg border border-line bg-surface pr-3 pl-9 text-[13px] text-ink outline-none transition-colors placeholder:text-ink-placeholder hover:border-line-strong focus:border-brand-500"
-            />
-          </label>
-          <SelectMenu
-            label="Category"
-            value={category}
-            onChange={resetPage(setCategory)}
-            options={categoryOptions}
-            align="end"
-            className="w-[170px] [&>button]:h-10"
-          />
+          ) : null}
         </div>
       </div>
 
+      <FormAlert error={markRead.error} className="mt-4" />
+
       <section className="mt-4 rounded-xl border border-line bg-surface p-4 sm:p-5">
-        {groups.length === 0 ? (
+        {listQuery.isPending ? (
+          <PageSpinner />
+        ) : listQuery.isError ? (
+          <LoadError
+            error={listQuery.error}
+            onRetry={() => listQuery.refetch()}
+            retrying={listQuery.isFetching}
+          />
+        ) : groups.length === 0 ? (
           <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
             <span className="flex size-14 items-center justify-center rounded-full bg-brand-50 text-brand-600">
               <Bell className="size-6" strokeWidth={1.75} aria-hidden="true" />
@@ -207,7 +235,7 @@ export function NotificationsPage({ propertyId }: { propertyId: string }) {
             </p>
             <p className="mt-2 text-xs leading-relaxed text-ink-muted">
               {filtered ? (
-                "Try a different search, tab or category."
+                "Try a different tab or category."
               ) : (
                 <>
                   There are no new notifications at the moment.
@@ -229,7 +257,10 @@ export function NotificationsPage({ propertyId }: { propertyId: string }) {
                     <NotificationRow
                       key={item.id}
                       item={item}
-                      propertyId={propertyId}
+                      onOpen={() => {
+                        if (!item.read)
+                          markRead.mutate({ notificationIds: [item.id] });
+                      }}
                     />
                   ))}
                 </ul>
@@ -238,12 +269,11 @@ export function NotificationsPage({ propertyId }: { propertyId: string }) {
           </div>
         )}
 
-        {results.length > 0 ? (
+        {listQuery.isSuccess && total > 0 ? (
           <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
             <p className="text-xs text-ink-muted">
-              Showing {start + 1} to{" "}
-              {Math.min(start + pageSize, results.length)} of {results.length}{" "}
-              notifications
+              Showing {start + 1} to {Math.min(start + items.length, total)} of{" "}
+              {total} notifications
             </p>
             <Pagination
               page={currentPage}

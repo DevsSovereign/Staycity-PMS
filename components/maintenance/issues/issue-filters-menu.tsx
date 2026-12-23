@@ -6,9 +6,9 @@ import { Menu } from "@/components/ui/menu";
 import { SelectMenu } from "@/components/ui/select-menu";
 import {
   emptyIssueFilters,
-  issueFilterGroups,
+  type IssueFilterGroup,
   type IssueFilters,
-} from "@/lib/data/maintenance-issues";
+} from "@/lib/maintenance/model";
 import { cn } from "@/lib/utils/cn";
 import {
   PanelFooter,
@@ -24,10 +24,15 @@ export function countIssueFilters(filters: IssueFilters) {
 
 type IssueFiltersMenuProps = {
   value: IssueFilters;
+  groups: IssueFilterGroup[];
   onChange: (value: IssueFilters) => void;
 };
 
-export function IssueFiltersMenu({ value, onChange }: IssueFiltersMenuProps) {
+export function IssueFiltersMenu({
+  value,
+  groups,
+  onChange,
+}: IssueFiltersMenuProps) {
   const count = countIssueFilters(value);
 
   return (
@@ -48,6 +53,7 @@ export function IssueFiltersMenu({ value, onChange }: IssueFiltersMenuProps) {
       {(close) => (
         <IssueFiltersPanel
           value={value}
+          groups={groups}
           onClose={close}
           onApply={(next) => {
             onChange(next);
@@ -61,10 +67,12 @@ export function IssueFiltersMenu({ value, onChange }: IssueFiltersMenuProps) {
 
 function IssueFiltersPanel({
   value,
+  groups,
   onClose,
   onApply,
 }: {
   value: IssueFilters;
+  groups: IssueFilterGroup[];
   onClose: () => void;
   onApply: (value: IssueFilters) => void;
 }) {
@@ -74,7 +82,7 @@ function IssueFiltersPanel({
     <>
       <PanelHeader title="Filter maintenance issues" onClose={onClose} />
       <div className="mt-3 flex flex-col gap-2.5">
-        {issueFilterGroups.map((group) => (
+        {groups.map((group) => (
           <div key={group.key}>
             <p className="mb-1 text-xs font-semibold text-ink">{group.label}</p>
             <SelectMenu

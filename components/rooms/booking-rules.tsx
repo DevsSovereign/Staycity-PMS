@@ -1,131 +1,183 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
+import { useMutation } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
-import {
-  cutOffOptions,
-  defaultRestrictions,
-  formatCutOff,
-  type BookingRestrictions,
-} from "@/lib/data/property-setup";
-import {
-  advanceOptions,
-  scopeChannels,
-  scopeLabels,
-  overrideScopeOptions,
-  scopeShort,
-  type RuleScope,
-} from "@/lib/data/pricing-records";
-import type { ApprovedRoomType } from "@/lib/data/room-registration";
-import {
-  setBookingRules,
-  useStoredBookingRules,
-  type BookingRules,
-} from "@/lib/rooms/pricing-store";
-import {
-  completeRegistration,
-  resetRegistration,
-  useSetupComplete,
-} from "@/lib/rooms/registration-store";
-import { useSavedRestrictions } from "@/lib/rooms/setup-store";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { fieldError } from "@/lib/api/errors";
+import type { OptionGroup } from "@/lib/api/options";
+import { ratesApi, type BookingRules } from "@/lib/api/rates";
+import { useOptionGroup } from "@/lib/api/use-options";
 import { toast } from "@/lib/toast/toast-store";
-import { wait } from "@/lib/utils/wait";
 import { Checkbox } from "../ui/checkbox";
+import { FormAlert } from "../ui/form-alert";
 import { ModalButton } from "../ui/modal";
 import { SelectMenu } from "../ui/select-menu";
 import { BookingRestrictions as SetupRestrictions } from "./booking-restrictions";
-import { DetailsCard, PricingFrame } from "./pricing-parts";
-import { SetupToggle } from "./rooms-overview";
-import { Note, Pill, cardClasses, fieldLabel } from "./type-parts";
+import {
+  DetailsCard,
+  Loading,
+  PricingFrame,
+  formatCutOff,
+  nightsWord,
+  useBookingRules,
+  useRefreshPricing,
+} from "./pricing-parts";
+import { Note, Pill, cardClasses, fieldInput, fieldLabel } from "./type-parts";
 
-type Props = { propertyId: string; roomTypes: ApprovedRoomType[] };
-
-export function RestrictionsRoute({ propertyId, roomTypes }: Props) {
-  const done = useSetupComplete(propertyId, roomTypes);
-  return (
-    <>
-      {done ? (
-        <BookingRulesPage propertyId={propertyId} />
-      ) : (
-        <SetupRestrictions propertyId={propertyId} roomTypes={roomTypes} />
-      )}
-      <SetupToggle
-        complete={done}
-        onSetup={() => resetRegistration(propertyId)}
-        onComplete={() => completeRegistration(propertyId, roomTypes)}
-      />
-    </>
+export function RestrictionsRoute() {
+  const { property } = useWorkspace();
+  return property.dashboardStage === "OPERATIONS" ? (
+    <BookingRulesPage />
+  ) : (
+    <SetupRestrictions />
   );
 }
 
-export function useBookingRules(propertyId: string): BookingRules {
-  const stored = useStoredBookingRules(propertyId);
-  const setup = useSavedRestrictions(propertyId);
-  return useMemo(() => {
-    if (stored) return stored;
-    const direct = setup ?? defaultRestrictions;
-    return { direct, marketplace: { ...direct, latestDays: 90 } };
-  }, [stored, setup]);
+const cutOffs = Array.from(
+  { length: 12 },
+  (_, index) => `${String(index + 12).padStart(2, "0")}:00`,
+);
+const windows = [30, 60, 90, 180, 365];
+
+function useServedValues(group: OptionGroup) {
+  const { options, available } = useOptionGroup(group);
+  if (!available) return null;
+  return options
+    .filter((option) => option.selectable !== false)
+    .map((option) => option.value);
+}
+
+function withCurrent(values: string[], current: string) {
+  return !current || values.includes(current) ? values : [...values, current];
+}
+
+export function useCutOffOptions(current: string, format = formatCutOff) {
+  const served = useServedValues("bookingRules.sameDayCutOffTimes");
+  const values = withCurrent(served ?? cutOffs, current);
+  return [...values].sort().map((value) => ({ value, label: format(value) }));
+}
+
+export function useWindowOptions(
+  current: number,
+  format: (days: number) => string,
+) {
+  const served = useServedValues("bookingRules.advanceWindowDays");
+  const values = withCurrent(
+    served ?? windows.map(String),
+    current ? String(current) : "",
+  );
+  return [...values]
+    .sort((a, b) => Number(a) - Number(b))
+    .map((value) => ({ value, label: format(Number(value)) }));
+}
+
+export function useMinimumStayOptions(current: number) {
+  const served = useServedValues("bookingRules.minimumStayNights");
+  if (!served) return null;
+  return withCurrent(served, current ? String(current) : "")
+    .sort((a, b) => Number(a) - Number(b))
+    .map((value) => ({ value, label: nightsWord(Number(value)) }));
+}
+
+export function MinimumStayField({
+  id,
+  value,
+  onChange,
+  className,
+  selectClassName,
+}: {
+  id: string;
+  value: number;
+  onChange: (nights: number) => void;
+  className: string;
+  selectClassName: string;
+}) {
+  const options = useMinimumStayOptions(value);
+  if (options)
+    return (
+      <SelectMenu
+        label="Minimum stay"
+        value={value ? String(value) : ""}
+        options={options}
+        onChange={(next) => onChange(Number(next))}
+        className={selectClassName}
+      />
+    );
+  return (
+    <input
+      id={id}
+      type="number"
+      min={1}
+      required
+      value={value || ""}
+      onChange={(event) => onChange(Number(event.target.value))}
+      className={className}
+    />
+  );
+}
+
+export function useSaveBookingRules(onSaved: (rules: BookingRules) => void) {
+  const { propertyId } = useWorkspace();
+  const refresh = useRefreshPricing();
+  return useMutation({
+    mutationFn: (rules: BookingRules) =>
+      ratesApi.updateBookingRules(propertyId, {
+        sameDayBookingAllowed: rules.sameDayBookingAllowed,
+        sameDayCutOffTime: rules.sameDayCutOffTime,
+        minimumStayNights: rules.minimumStayNights,
+        advanceWindowDays: rules.advanceWindowDays,
+      }),
+    onSuccess: async (saved, sent) => {
+      await refresh();
+      onSaved(saved ?? sent);
+    },
+  });
 }
 
 const selectClasses = "[&>button]:h-10";
 
-const scopeNotes: Record<RuleScope, { title: string; text: string }> = {
-  marketplace: {
-    title: "Direct booking rules",
-    text: "Marketplace-only restrictions do not automatically apply to direct, phone or walk-in reservations. Choose scope explicitly.",
-  },
-  direct: {
-    title: "Marketplace booking rules",
-    text: "Direct-only restrictions do not apply to Marketplace bookings. Choose scope explicitly.",
-  },
-  both: {
-    title: "All booking sources",
-    text: "These rules apply to direct, phone, walk-in and Marketplace reservations.",
-  },
-};
+function ErrorText({ message }: { message?: string }) {
+  return message ? (
+    <p role="alert" className="mt-1 text-xs text-danger">
+      {message}
+    </p>
+  ) : null;
+}
 
-function same(a: BookingRestrictions, b: BookingRestrictions) {
+function BookingRulesPage() {
+  const rules = useBookingRules();
   return (
-    a.sameDay === b.sameDay &&
-    a.cutOff === b.cutOff &&
-    a.latestDays === b.latestDays
+    <Loading queries={[rules]}>
+      {() => <BookingRulesForm initial={rules.data!} />}
+    </Loading>
   );
 }
 
-function BookingRulesPage({ propertyId }: { propertyId: string }) {
+function BookingRulesForm({ initial }: { initial: BookingRules }) {
   const router = useRouter();
-  const saved = useBookingRules(propertyId);
-  const [rules, setRules] = useState<BookingRules>(saved);
-  const [scope, setScope] = useState<RuleScope>("marketplace");
-  const [pending, setPending] = useState(false);
-  const roomsHref = `/properties/${propertyId}/rooms`;
-  const channels = scopeChannels(scope);
-  const values = rules[scope === "direct" ? "direct" : "marketplace"];
-  const differs = scope === "both" && !same(rules.direct, rules.marketplace);
+  const { routeKey, can } = useWorkspace();
+  const [values, setValues] = useState<BookingRules>(initial);
+  const roomsHref = `/properties/${routeKey}/rooms`;
+  const set = (patch: Partial<BookingRules>) =>
+    setValues((current) => ({ ...current, ...patch }));
+  const cutOffChoices = useCutOffOptions(
+    values.sameDayCutOffTime,
+    (value) => `${formatCutOff(value).toLowerCase()} (property local)`,
+  );
+  const windowChoices = useWindowOptions(
+    values.advanceWindowDays,
+    (days) => `${days} days`,
+  );
 
-  const set = (patch: Partial<BookingRestrictions>) =>
-    setRules((current) => {
-      const next = { ...current };
-      for (const channel of channels) next[channel] = { ...values, ...patch };
-      return next;
-    });
-
-  const save = async () => {
-    setPending(true);
-    await wait(900);
-    const next = { ...saved };
-    for (const channel of channels) next[channel] = { ...values };
-    setBookingRules(propertyId, next);
+  const save = useSaveBookingRules((saved) => {
     toast({
       title: "Booking restrictions saved",
-      description: `${scopeLabels[scope]} · ${values.sameDay ? `same-day before ${formatCutOff(values.cutOff)}` : "no same-day arrivals"} · ${values.latestDays} days ahead.`,
+      description: `${saved.sameDayBookingAllowed ? `Same-day before ${formatCutOff(saved.sameDayCutOffTime)}` : "No same-day arrivals"} · ${saved.advanceWindowDays} days ahead.`,
       tone: "success",
     });
     router.push(`${roomsHref}/rates`);
-    setPending(false);
-    setRules(next);
-  };
+  });
 
   return (
     <PricingFrame
@@ -135,40 +187,29 @@ function BookingRulesPage({ propertyId }: { propertyId: string }) {
         { label: "Booking restrictions" },
       ]}
       title="Booking restrictions"
-      description="Configure rules for the intended channel without changing existing bookings."
+      description="Configure booking rules without changing existing bookings."
     >
       <div className="mt-5 grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,340px)]">
         <section className={cardClasses}>
-          <h2 className="text-lg font-bold text-ink">Sales channel rules</h2>
-          <div className="mt-4">
-            <p className={fieldLabel}>Scope</p>
-            <SelectMenu
-              label="Scope"
-              value={scope}
-              options={overrideScopeOptions}
-              onChange={(value) => setScope(value as RuleScope)}
-              className={selectClasses}
-            />
-          </div>
+          <h2 className="text-lg font-bold text-ink">Booking rules</h2>
           <label className="mt-4 flex w-fit cursor-pointer items-center gap-2.5 text-[13px] text-ink">
             <Checkbox
-              checked={values.sameDay}
-              onChange={(event) => set({ sameDay: event.target.checked })}
+              checked={values.sameDayBookingAllowed}
+              onChange={(event) =>
+                set({ sameDayBookingAllowed: event.target.checked })
+              }
             />
             Allow same-day bookings
           </label>
           <div className="mt-4 grid gap-4 sm:grid-cols-2">
             <div>
               <p className={fieldLabel}>Same-day cut-off</p>
-              {values.sameDay ? (
+              {values.sameDayBookingAllowed ? (
                 <SelectMenu
                   label="Same-day cut-off"
-                  value={values.cutOff}
-                  options={cutOffOptions.map((value) => ({
-                    value,
-                    label: `${formatCutOff(value).toLowerCase()} (property local)`,
-                  }))}
-                  onChange={(value) => set({ cutOff: value })}
+                  value={values.sameDayCutOffTime}
+                  options={cutOffChoices}
+                  onChange={(value) => set({ sameDayCutOffTime: value })}
                   className={selectClasses}
                 />
               ) : (
@@ -179,18 +220,36 @@ function BookingRulesPage({ propertyId }: { propertyId: string }) {
                   Not applicable
                 </p>
               )}
+              <ErrorText
+                message={fieldError(save.error, "sameDayCutOffTime")}
+              />
             </div>
             <div>
               <p className={fieldLabel}>Advance booking window</p>
               <SelectMenu
                 label="Advance booking window"
-                value={String(values.latestDays)}
-                options={advanceOptions.map((days) => ({
-                  value: String(days),
-                  label: `${days} days`,
-                }))}
-                onChange={(value) => set({ latestDays: Number(value) })}
+                value={String(values.advanceWindowDays)}
+                options={windowChoices}
+                onChange={(value) => set({ advanceWindowDays: Number(value) })}
                 className={selectClasses}
+              />
+              <ErrorText
+                message={fieldError(save.error, "advanceWindowDays")}
+              />
+            </div>
+            <div>
+              <label htmlFor="rules-min-stay" className={fieldLabel}>
+                Minimum stay (nights)
+              </label>
+              <MinimumStayField
+                id="rules-min-stay"
+                value={values.minimumStayNights}
+                onChange={(nights) => set({ minimumStayNights: nights })}
+                className={fieldInput}
+                selectClassName={selectClasses}
+              />
+              <ErrorText
+                message={fieldError(save.error, "minimumStayNights")}
               />
             </div>
           </div>
@@ -198,30 +257,19 @@ function BookingRulesPage({ propertyId }: { propertyId: string }) {
             Latest check-in date uses the property-local booking date. Before
             the cutoff only; same-day inventory must be vacant and Ready.
           </p>
-          {differs ? (
-            <Note
-              tone="warning"
-              title="Channels currently differ"
-              className="mt-5"
-            >
-              Direct allows {rules.direct.latestDays} days ahead
-              {rules.direct.sameDay
-                ? " with same-day bookings"
-                : " without same-day bookings"}
-              . Saving applies the values shown to both channels.
-            </Note>
-          ) : null}
-          <Note tone="info" title={scopeNotes[scope].title} className="mt-5">
-            {scopeNotes[scope].text}
+          <Note tone="info" title="All booking sources" className="mt-5">
+            These rules apply to direct, phone, walk-in and Marketplace
+            reservations. Room type minimum stays are checked as well.
           </Note>
+          <FormAlert error={save.error} className="mt-5" />
         </section>
         <DetailsCard
           title="Current effect"
           rows={[
-            { label: "Scope", value: scopeShort[scope] },
+            { label: "Scope", value: "All booking sources" },
             {
               label: "Same-day arrival",
-              value: values.sameDay ? (
+              value: values.sameDayBookingAllowed ? (
                 <Pill tone="green">Allowed</Pill>
               ) : (
                 <Pill tone="amber">Not allowed</Pill>
@@ -229,9 +277,21 @@ function BookingRulesPage({ propertyId }: { propertyId: string }) {
             },
             {
               label: "Earliest check-in",
-              value: values.sameDay ? "Today before cutoff" : "Tomorrow",
+              value: values.sameDayBookingAllowed
+                ? "Today before cutoff"
+                : "Tomorrow",
             },
-            { label: "Advance window", value: `${values.latestDays} days` },
+            {
+              label: "Advance window",
+              value: `${values.advanceWindowDays} days`,
+            },
+            {
+              label: "Minimum stay",
+              value: values.minimumStayNights
+                ? nightsWord(values.minimumStayNights)
+                : "—",
+            },
+            { label: "Time zone", value: values.timezone },
             { label: "Existing stays", value: "Unchanged" },
           ]}
         />
@@ -239,14 +299,21 @@ function BookingRulesPage({ propertyId }: { propertyId: string }) {
       <div className="mt-5 flex flex-wrap justify-end gap-3">
         <ModalButton
           tone="secondary"
-          disabled={pending}
+          disabled={save.isPending}
           onClick={() => router.push(`${roomsHref}/rates`)}
         >
           Cancel
         </ModalButton>
-        <ModalButton pending={pending} onClick={save} className="min-w-[150px]">
-          Save restrictions
-        </ModalButton>
+        {can("inventory.write") ? (
+          <ModalButton
+            pending={save.isPending}
+            disabled={!values.minimumStayNights}
+            onClick={() => save.mutate(values)}
+            className="min-w-[150px]"
+          >
+            Save restrictions
+          </ModalButton>
+        ) : null}
       </div>
     </PricingFrame>
   );

@@ -1,260 +1,257 @@
 "use client";
 
-import { useState, useTransition } from "react";
-import { Calendar as CalendarIcon } from "lucide-react";
-import { Calendar } from "@/components/ui/calendar";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Menu } from "@/components/ui/menu";
+import { useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Info } from "lucide-react";
+import { FormAlert } from "@/components/ui/form-alert";
+import { LoadError } from "@/components/ui/load-error";
+import { Menu, menuItemClasses } from "@/components/ui/menu";
 import {
   Modal,
   ModalButton,
   ModalFooter,
+  modalFieldClasses,
   modalLabelClasses,
 } from "@/components/ui/modal";
-import { SelectMenu } from "@/components/ui/select-menu";
-import { getProperty } from "@/lib/data/properties";
-import { getApprovedRoomTypes } from "@/lib/data/room-registration";
+import { PageSpinner } from "@/components/ui/page-spinner";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { humanize } from "@/lib/api/labels";
 import {
-  checkExport,
-  createExportReference,
-  definitions,
-  downloadReport,
+  exportFailed,
+  exportFailureReason,
+  exportReady,
+  reportKeys,
+  reportsApi,
   type ExportFormat,
-} from "@/lib/reports/export-file";
-import { generatedLabel, getTerms, longDate } from "@/lib/reports/performance";
-import { presetLabels, presetRange, rangeError } from "@/lib/reports/periods";
-import {
-  applyReportFilters,
-  type PeriodPreset,
-} from "@/lib/reports/report-filters";
-import { toast } from "@/lib/toast/toast-store";
+  type ExportInput,
+  type MetricDefinition,
+  type ReportCatalogue,
+  type ReportExport,
+  type ReportPeriod,
+  type ReportPeriodKey,
+  type ReportPeriodQuery,
+} from "@/lib/api/reports";
+import { formatDateKey } from "@/lib/reports/format";
 import { cn } from "@/lib/utils/cn";
-import { startOfMonth, toDateKey } from "@/lib/utils/dates";
-import { wait } from "@/lib/utils/wait";
 import { focusRing } from "../maintenance/maintenance-parts";
-import { Banner, type ReportContext } from "./report-parts";
+import { primaryButton } from "../rooms/room-parts";
+import { Banner, PeriodTrigger, periodTriggerClass } from "./report-parts";
+import {
+  definitionLabel,
+  useDefinitions,
+  useDownloadExport,
+} from "./report-queries";
 
-function DateField({
-  label,
-  value,
-  yesterday,
-  today,
+export function periodLabel(
+  query: ReportPeriodQuery,
+  period?: ReportPeriod | null,
+) {
+  if (period?.from && period.to) {
+    const range =
+      period.from === period.to
+        ? formatDateKey(period.from)
+        : `${formatDateKey(period.from)} – ${formatDateKey(period.to)}`;
+    return period.key === "custom"
+      ? range
+      : `${period.label ?? humanize(period.key)} · ${range}`;
+  }
+  if (query.period === "custom" && query.from && query.to) {
+    return `${formatDateKey(query.from)} – ${formatDateKey(query.to)}`;
+  }
+  return humanize(query.period);
+}
+
+export function PeriodPicker({
+  catalogue,
+  query,
+  period,
   onChange,
 }: {
-  label: string;
-  value: Date;
-  yesterday: Date;
-  today: Date;
-  onChange: (date: Date) => void;
+  catalogue: ReportCatalogue;
+  query: ReportPeriodQuery;
+  period?: ReportPeriod | null;
+  onChange: (
+    period: ReportPeriodKey,
+    range?: { from: string; to: string },
+  ) => void;
 }) {
-  const [month, setMonth] = useState(() => startOfMonth(value));
+  const label = periodLabel(query, period);
+  return (
+    <Menu
+      floating
+      panelRole="dialog"
+      triggerLabel={`Period: ${label}`}
+      triggerClassName={periodTriggerClass}
+      trigger={<PeriodTrigger label={label} />}
+      panelClassName="z-50 w-[300px] p-2"
+    >
+      {(close) => (
+        <PeriodOptions
+          catalogue={catalogue}
+          query={query}
+          onChange={(key, range) => {
+            onChange(key, range);
+            close();
+          }}
+        />
+      )}
+    </Menu>
+  );
+}
+
+function PeriodOptions({
+  catalogue,
+  query,
+  onChange,
+}: {
+  catalogue: ReportCatalogue;
+  query: ReportPeriodQuery;
+  onChange: (
+    period: ReportPeriodKey,
+    range?: { from: string; to: string },
+  ) => void;
+}) {
+  const [custom, setCustom] = useState<ReportPeriodKey | null>(
+    catalogue.periods.find(
+      (item) => item.key === query.period && item.requiresDates,
+    )?.key ?? null,
+  );
+  const [from, setFrom] = useState(query.from ?? "");
+  const [to, setTo] = useState(query.to ?? "");
+  const today = catalogue.property.today;
+
   return (
     <div>
-      <span className={modalLabelClasses}>{label}</span>
-      <Menu
-        floating
-        panelRole="dialog"
-        triggerLabel={`${label}: ${longDate(value)}`}
-        triggerClassName={(open) =>
-          cn(
-            "flex h-10 w-full items-center justify-between gap-2 rounded-lg border bg-surface px-3 text-left text-[13px] text-ink transition-colors",
-            open ? "border-brand-500" : "border-line hover:border-line-strong",
-            focusRing,
-          )
-        }
-        panelClassName="z-50 w-[296px] p-4"
-        trigger={
-          <>
-            {longDate(value)}
-            <CalendarIcon
-              className="size-4 text-ink-muted"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-          </>
-        }
-      >
-        {(close) => (
-          <Calendar
-            month={month}
-            onMonthChange={setMonth}
-            start={value}
-            end={null}
-            today={today}
-            isDisabled={(day) => day > yesterday}
-            onSelect={(day) => {
-              onChange(day);
-              close();
-            }}
-          />
-        )}
-      </Menu>
+      <ul>
+        {catalogue.periods.map((item) => (
+          <li key={item.key}>
+            <button
+              type="button"
+              aria-pressed={
+                item.key === query.period || item.key === custom || undefined
+              }
+              onClick={() =>
+                item.requiresDates ? setCustom(item.key) : onChange(item.key)
+              }
+              className={cn(
+                menuItemClasses,
+                (custom ? item.key === custom : item.key === query.period) &&
+                  "font-semibold text-brand-600",
+              )}
+            >
+              {humanize(item.key)}
+            </button>
+          </li>
+        ))}
+      </ul>
+      {custom ? (
+        <div className="mt-2 border-t border-line px-1 pt-3 pb-1">
+          <div className="grid grid-cols-2 gap-2">
+            <label>
+              <span className={modalLabelClasses}>From</span>
+              <input
+                type="date"
+                value={from}
+                max={to || today}
+                onChange={(event) => setFrom(event.target.value)}
+                className={modalFieldClasses}
+              />
+            </label>
+            <label>
+              <span className={modalLabelClasses}>To</span>
+              <input
+                type="date"
+                value={to}
+                min={from || undefined}
+                max={today}
+                onChange={(event) => setTo(event.target.value)}
+                className={modalFieldClasses}
+              />
+            </label>
+          </div>
+          <button
+            type="button"
+            disabled={!from || !to}
+            onClick={() => onChange(custom, { from, to })}
+            className={cn(primaryButton, "mt-3 h-9 w-full text-[13px]")}
+          >
+            Apply
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }
 
-export function ReportFiltersModal({
-  propertyId,
-  context,
-  withYesterday,
-  withRoomType,
-  withCompare,
-  onClose,
-}: {
-  propertyId: string;
-  context: ReportContext;
-  withYesterday: boolean;
-  withRoomType: boolean;
-  withCompare: boolean;
-  onClose: () => void;
-}) {
-  const terms = getTerms(propertyId);
-  const [preset, setPreset] = useState<PeriodPreset>(
-    context.daily && withYesterday
-      ? "yesterday"
-      : context.preset === "yesterday"
-        ? "last-30"
-        : context.preset,
-  );
-  const [start, setStart] = useState(
-    context.daily ? context.yesterday : context.start,
-  );
-  const [end, setEnd] = useState(
-    context.daily ? context.yesterday : context.end,
-  );
-  const [typeId, setTypeId] = useState(context.typeId ?? "all");
-  const [compare, setCompare] = useState(context.compare);
-  const error = rangeError(start, end, context.yesterday);
+function listText(value: string[] | string | undefined) {
+  if (!value) return null;
+  return Array.isArray(value) ? value.join(", ") : value;
+}
 
-  const presets: PeriodPreset[] = [
-    ...(withYesterday ? (["yesterday"] as const) : []),
-    "last-7",
-    "last-30",
-    "last-90",
-    "this-month",
-    "last-month",
-    "custom",
-  ];
-
-  const choosePreset = (value: PeriodPreset) => {
-    setPreset(value);
-    if (value === "custom") return;
-    const range = presetRange(value, context.yesterday);
-    setStart(range.start);
-    setEnd(range.end);
-  };
-
+function DefinitionBody({ definition }: { definition: MetricDefinition }) {
+  const rows = [
+    ["Unit", definition.unit ? humanize(definition.unit) : null],
+    [
+      "Basis",
+      (definition.eventBasis ?? definition.basis)
+        ? humanize(definition.eventBasis ?? definition.basis)
+        : null,
+    ],
+    ["Includes", listText(definition.includes ?? definition.inclusions)],
+    ["Excludes", listText(definition.excludes ?? definition.exclusions)],
+    ["Denominator", definition.denominator ?? null],
+  ].filter((row): row is [string, string] => Boolean(row[1]));
   return (
-    <Modal
-      size="lg"
-      onClose={onClose}
-      title="Report filters"
-      description="Choose a valid property-local date range and relevant filters."
-    >
-      <div className="border-t border-line pt-5">
-        <div className="grid gap-x-5 gap-y-4 sm:grid-cols-2">
-          <div>
-            <span className={modalLabelClasses}>Period</span>
-            <SelectMenu
-              floating
-              label="Period"
-              value={preset}
-              options={presets.map((value) => ({
-                value,
-                label: presetLabels[value],
-              }))}
-              onChange={(value) => choosePreset(value as PeriodPreset)}
-              className="[&>button]:h-10"
-              panelClassName="z-50"
-            />
-          </div>
-          {withRoomType ? (
-            <div>
-              <span className={modalLabelClasses}>{terms.Type}</span>
-              <SelectMenu
-                floating
-                label={terms.Type}
-                value={typeId}
-                options={[
-                  { value: "all", label: `All ${terms.unit} types` },
-                  ...getApprovedRoomTypes(propertyId).map((type) => ({
-                    value: type.id,
-                    label: type.name,
-                  })),
-                ]}
-                onChange={setTypeId}
-                className="[&>button]:h-10"
-                panelClassName="z-50"
-              />
+    <>
+      {(definition.definition ?? definition.description) ? (
+        <p className="mt-1 text-xs text-ink-muted">
+          {definition.definition ?? definition.description}
+        </p>
+      ) : null}
+      {rows.length ? (
+        <dl className="mt-2 space-y-1 text-xs">
+          {rows.map(([label, value]) => (
+            <div key={label} className="flex gap-2">
+              <dt className="shrink-0 font-semibold text-ink">{label}</dt>
+              <dd className="text-ink-muted">{value}</dd>
             </div>
-          ) : null}
-          <DateField
-            label="Start date"
-            value={start}
-            today={context.today}
-            yesterday={context.yesterday}
-            onChange={(date) => {
-              setStart(date);
-              setPreset("custom");
-            }}
-          />
-          <DateField
-            label="End date"
-            value={end}
-            today={context.today}
-            yesterday={context.yesterday}
-            onChange={(date) => {
-              setEnd(date);
-              setPreset("custom");
-            }}
-          />
+          ))}
+        </dl>
+      ) : null}
+    </>
+  );
+}
+
+export function DefinitionPopover({
+  definition,
+}: {
+  definition: MetricDefinition;
+}) {
+  const label = definitionLabel(definition);
+  return (
+    <Menu
+      floating
+      panelRole="dialog"
+      triggerLabel={`What does ${label} mean?`}
+      triggerClassName={cn(
+        "inline-flex size-5 items-center justify-center rounded-full text-ink-muted hover:text-brand-600",
+        focusRing,
+      )}
+      trigger={<Info className="size-3.5" aria-hidden="true" />}
+      panelClassName="z-50 w-[300px] p-4"
+    >
+      {() => (
+        <div>
+          <p className="text-sm font-bold text-ink">{label}</p>
+          <DefinitionBody definition={definition} />
         </div>
-        {error ? (
-          <p role="alert" className="mt-2 text-xs font-medium text-danger">
-            {error}
-          </p>
-        ) : null}
-        {withCompare ? (
-          <label className="mt-5 flex w-fit cursor-pointer items-center gap-2.5 text-[13px] text-ink">
-            <Checkbox
-              checked={compare}
-              onChange={(event) => setCompare(event.target.checked)}
-            />
-            Compare to preceding equivalent period
-          </label>
-        ) : null}
-        <Banner title="Completed reporting dates" className="mt-5 min-h-[92px]">
-          Report uses the appropriate date basis for each metric and the
-          selected property timezone.
-        </Banner>
-      </div>
-      <ModalFooter className="mt-10">
-        <ModalButton tone="secondary" onClick={onClose} className="w-[140px]">
-          Cancel
-        </ModalButton>
-        <ModalButton
-          disabled={Boolean(error)}
-          onClick={() => {
-            applyReportFilters({
-              preset,
-              start: toDateKey(start),
-              end: toDateKey(end),
-              typeId: typeId === "all" ? null : typeId,
-              compare,
-              daily: withYesterday && preset === "yesterday",
-            });
-            onClose();
-          }}
-          className="w-[180px]"
-        >
-          Apply filters
-        </ModalButton>
-      </ModalFooter>
-    </Modal>
+      )}
+    </Menu>
   );
 }
 
 export function DefinitionsModal({ onClose }: { onClose: () => void }) {
+  const definitions = useDefinitions();
   return (
     <Modal
       size="lg"
@@ -262,18 +259,29 @@ export function DefinitionsModal({ onClose }: { onClose: () => void }) {
       title="How these metrics are calculated"
       description="Definitions, denominators and dates for the selected report."
     >
-      <dl className="border-t border-line">
-        {definitions.map((item) => (
-          <div key={item.title} className="border-b border-line py-4">
-            <dt className="text-sm font-bold text-ink">{item.title}</dt>
-            <dd className="mt-1 text-xs text-ink-muted">{item.text}</dd>
-          </div>
-        ))}
-      </dl>
-      <p className="border-b border-line py-5 text-xs text-ink-muted">
-        Current and future occupancy use separately labelled bases. If a
-        numerator or denominator is missing, show N/A.
-      </p>
+      {definitions.isPending ? (
+        <PageSpinner />
+      ) : definitions.isError ? (
+        <LoadError
+          error={definitions.error}
+          onRetry={() => definitions.refetch()}
+          retrying={definitions.isFetching}
+          className="py-10"
+        />
+      ) : (
+        <dl className="border-t border-line">
+          {[...definitions.data.values()].map((item) => (
+            <div key={item.key} className="border-b border-line py-4">
+              <dt className="text-sm font-bold text-ink">
+                {definitionLabel(item)}
+              </dt>
+              <dd>
+                <DefinitionBody definition={item} />
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
       <ModalFooter className="mt-0 border-t-0">
         <ModalButton onClick={onClose} className="w-[140px]">
           Done
@@ -283,69 +291,132 @@ export function DefinitionsModal({ onClose }: { onClose: () => void }) {
   );
 }
 
-type ExportStep = "choose" | "preparing" | "ready" | "failed";
-
-const stepTitles: Record<ExportStep, string> = {
-  choose: "Export report",
-  preparing: "Preparing your report",
-  ready: "Report ready",
-  failed: "Unable to generate report",
-};
+export function DefinitionsLink() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className={cn(
+          "rounded font-semibold text-brand-600 underline-offset-2 hover:underline",
+          focusRing,
+        )}
+      >
+        Definitions
+      </button>
+      {open ? <DefinitionsModal onClose={() => setOpen(false)} /> : null}
+    </>
+  );
+}
 
 const formats: { value: ExportFormat; label: string; text: string }[] = [
-  { value: "csv", label: "CSV", text: "Complete filtered report rows" },
+  { value: "CSV", label: "CSV", text: "Complete filtered report rows" },
   {
-    value: "pdf",
+    value: "PDF",
     label: "PDF summary",
     text: "Human-readable management report",
   },
 ];
 
-export function ExportModal({
-  propertyId,
+export function exportStatusLabel(item: ReportExport) {
+  if (exportReady(item)) return "Ready";
+  if (exportFailed(item)) return "Failed";
+  return humanize(item.status);
+}
+
+export function ExportButton(props: {
+  title: string;
+  description: string;
+  input: Omit<ExportInput, "format" | "period" | "from" | "to">;
+  query: ReportPeriodQuery;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className={cn(primaryButton, "h-11 min-w-[136px] px-6 text-sm")}
+      >
+        Export report
+      </button>
+      {open ? <ExportModal {...props} onClose={() => setOpen(false)} /> : null}
+    </>
+  );
+}
+
+function ExportModal({
   title,
-  period,
-  generatedAt,
+  description,
+  input,
+  query,
   onClose,
 }: {
-  propertyId: string;
   title: string;
-  period: string;
-  generatedAt: Date;
+  description: string;
+  input: Omit<ExportInput, "format" | "period" | "from" | "to">;
+  query: ReportPeriodQuery;
   onClose: () => void;
 }) {
-  const [step, setStep] = useState<ExportStep>("choose");
-  const [format, setFormat] = useState<ExportFormat>("csv");
-  const [reference, setReference] = useState("");
-  const [pending, startTransition] = useTransition();
-  const property = getProperty(propertyId)?.name ?? "Property";
-  const formatLabel = format === "csv" ? "CSV" : "PDF";
-  const range = period.replace(" - ", " – ");
+  const { propertyId } = useWorkspace();
+  const client = useQueryClient();
+  const [format, setFormat] = useState<ExportFormat>("CSV");
+  const [result, setResult] = useState<ReportExport | null>(null);
+  const download = useDownloadExport();
 
-  const prepare = (nextReference: string) =>
-    startTransition(async () => {
-      await wait(900);
-      setReference(nextReference);
-      setStep("preparing");
-    });
+  const settle = (item: ReportExport) => {
+    setResult(item);
+    client.invalidateQueries({ queryKey: reportKeys.exports(propertyId) });
+  };
 
-  const status = {
-    choose: "",
-    preparing: "Preparing",
-    ready: "Ready",
-    failed: "Failed",
-  }[step];
+  const create = useMutation({
+    mutationFn: () =>
+      reportsApi.createExport(propertyId, {
+        ...input,
+        format,
+        period: query.period ?? "last-30-days",
+        from: query.from ?? null,
+        to: query.to ?? null,
+      }),
+    onSuccess: settle,
+  });
+  const retry = useMutation({
+    mutationFn: (id: string) => reportsApi.retryExport(propertyId, id),
+    onSuccess: settle,
+  });
+  const check = useMutation({
+    mutationFn: (id: string) => reportsApi.exportStatus(propertyId, id),
+    onSuccess: settle,
+  });
+
+  const pending =
+    create.isPending ||
+    retry.isPending ||
+    check.isPending ||
+    download.isPending;
+  const error = create.error ?? retry.error ?? check.error ?? download.error;
+  const ready = result ? exportReady(result) : false;
+  const failed = result ? exportFailed(result) : false;
 
   return (
     <Modal
       size="lg"
       busy={pending}
       onClose={onClose}
-      title={stepTitles[step]}
-      description={`Reports · ${property} · ${range}`}
+      title={
+        !result
+          ? "Export report"
+          : ready
+            ? "Report ready"
+            : failed
+              ? "Unable to generate report"
+              : "Preparing your report"
+      }
+      description={`${title} · ${description}`}
     >
       <div className="border-t border-line pt-5">
-        {step === "choose" ? (
+        {!result ? (
           <>
             <fieldset>
               <legend className="text-sm font-bold text-ink">
@@ -389,11 +460,7 @@ export function ExportModal({
           </>
         ) : (
           <>
-            {step === "preparing" ? (
-              <Banner title="Still preparing">
-                You can check status. No completed file is available yet.
-              </Banner>
-            ) : step === "ready" ? (
+            {ready ? (
               <Banner
                 tone="success"
                 title="Verified export successfully generated"
@@ -401,17 +468,20 @@ export function ExportModal({
                 The file contains the authorised filtered dataset, including all
                 rows rather than just this page.
               </Banner>
-            ) : (
+            ) : failed ? (
               <Banner tone="danger" title="Export not available">
-                The requested report could not be generated. No partial or
-                unauthorised file will be downloaded.
+                {exportFailureReason(result)}
+              </Banner>
+            ) : (
+              <Banner title="Still preparing">
+                You can check status. No completed file is available yet.
               </Banner>
             )}
             <dl className="mt-5 text-[13px]">
               {[
-                ["Export reference", reference],
-                ["Format", formatLabel],
-                ["Status", status],
+                ["Export reference", result.reference ?? result.id],
+                ["Format", result.format],
+                ["Status", exportStatusLabel(result)],
               ].map(([label, value]) => (
                 <div
                   key={label}
@@ -424,6 +494,7 @@ export function ExportModal({
             </dl>
           </>
         )}
+        <FormAlert error={error} className="mt-4" />
       </div>
       <ModalFooter className="mt-8">
         <ModalButton
@@ -432,55 +503,43 @@ export function ExportModal({
           disabled={pending}
           className="w-[140px]"
         >
-          {step === "choose" ? "Cancel" : "Close"}
+          {result ? "Close" : "Cancel"}
         </ModalButton>
-        {step === "choose" ? (
+        {!result ? (
           <ModalButton
-            pending={pending}
-            onClick={() => prepare(createExportReference())}
+            pending={create.isPending}
+            onClick={() => create.mutate()}
             className="w-[180px]"
           >
             Generate export
           </ModalButton>
-        ) : step === "preparing" ? (
+        ) : ready ? (
           <ModalButton
-            pending={pending}
+            pending={download.isPending}
             onClick={() =>
-              startTransition(async () => {
-                await wait(900);
-                setStep(checkExport());
-              })
+              download.mutate(result, { onSuccess: () => onClose() })
             }
             className="w-[180px]"
           >
-            Check status
+            Download {result.format}
           </ModalButton>
-        ) : step === "ready" ? (
-          <ModalButton
-            onClick={() => {
-              downloadReport(format, {
-                title,
-                property,
-                period: range,
-                generated: generatedLabel(generatedAt),
-              });
-              toast({
-                title: "Report downloaded",
-                description: `${reference} was saved as a ${formatLabel} file.`,
-              });
-              onClose();
-            }}
-            className="w-[180px]"
-          >
-            Download {formatLabel}
-          </ModalButton>
+        ) : failed ? (
+          result.retryable === false ? null : (
+            <ModalButton
+              pending={retry.isPending}
+              onClick={() => retry.mutate(result.id)}
+              className="w-[180px]"
+            >
+              Try again
+            </ModalButton>
+          )
         ) : (
           <ModalButton
-            pending={pending}
-            onClick={() => prepare(reference)}
+            pending={check.isPending}
+            onClick={() => check.mutate(result.id)}
             className="w-[180px]"
           >
-            Try again
+            Check status
           </ModalButton>
         )}
       </ModalFooter>

@@ -1,4 +1,8 @@
+"use client";
+
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
+  Bell,
   CalendarDays,
   CalendarX2,
   CircleCheck,
@@ -9,11 +13,14 @@ import {
   Wrench,
   type LucideIcon,
 } from "lucide-react";
-import type {
-  NotificationKind,
-  NotificationTag,
-  PmsNotification,
-} from "@/lib/notifications/notification-store";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { humanize } from "@/lib/api/labels";
+import {
+  notificationKeys,
+  notificationsApi,
+  type HmsNotification,
+  type MarkRead,
+} from "@/lib/api/notifications";
 import { cn } from "@/lib/utils/cn";
 
 export const focusRing =
@@ -22,32 +29,62 @@ export const focusRing =
 export const notificationTabs = [
   { id: "all", label: "All" },
   { id: "unread", label: "Unread" },
-  { id: "action", label: "Action Required" },
 ] as const;
 
 export type NotificationTabId = (typeof notificationTabs)[number]["id"];
 
-const kindIcons: Record<NotificationKind, { icon: LucideIcon; tone: string }> =
-  {
-    reservation: { icon: CalendarDays, tone: "bg-brand-50 text-brand-600" },
-    "arrival-risk": { icon: TriangleAlert, tone: "bg-[#fdecec] text-danger" },
-    "housekeeping-done": {
-      icon: CircleCheck,
-      tone: "bg-success-50 text-success",
-    },
-    maintenance: { icon: Wrench, tone: "bg-[#eaf2fb] text-brand-600" },
-    payment: { icon: Wallet, tone: "bg-[#eaf2fb] text-brand-600" },
-    cancellation: { icon: CalendarX2, tone: "bg-[#fdecec] text-danger" },
-    checkout: { icon: LogOut, tone: "bg-[#f1ebfd] text-[#7c3aed]" },
-    rate: { icon: Tag, tone: "bg-[#f1ebfd] text-[#7c3aed]" },
-  };
-
-const tagStyles: Record<NotificationTag, { label: string; tone: string }> = {
-  new: { label: "New", tone: "bg-brand-50 text-brand-600" },
-  urgent: { label: "Urgent", tone: "bg-[#fdecec] text-danger" },
-  done: { label: "Done", tone: "bg-success-50 text-success" },
-  due: { label: "Due", tone: "bg-[#fef3e6] text-[#b25e09]" },
+export type NotificationView = {
+  id: string;
+  title: string;
+  message: string | null;
+  at: string | null;
+  module: string | null;
+  category: string;
+  tag: string | null;
+  read: boolean;
+  link: { label: string; href: string } | null;
 };
+
+const kindIcons: { match: RegExp; icon: LucideIcon; tone: string }[] = [
+  { match: /CANCEL/, icon: CalendarX2, tone: "bg-[#fdecec] text-danger" },
+  {
+    match: /RISK|ALERT|URGENT/,
+    icon: TriangleAlert,
+    tone: "bg-[#fdecec] text-danger",
+  },
+  {
+    match: /CHECK_?OUT|DEPART/,
+    icon: LogOut,
+    tone: "bg-[#f1ebfd] text-[#7c3aed]",
+  },
+  {
+    match: /RESERV|BOOK|ARRIV|FRONT/,
+    icon: CalendarDays,
+    tone: "bg-brand-50 text-brand-600",
+  },
+  {
+    match: /HOUSEKEEP|CLEAN/,
+    icon: CircleCheck,
+    tone: "bg-success-50 text-success",
+  },
+  {
+    match: /MAINT|ISSUE|BLOCK/,
+    icon: Wrench,
+    tone: "bg-[#eaf2fb] text-brand-600",
+  },
+  {
+    match: /PAY|FINANCE|REFUND|PAYOUT|BILL/,
+    icon: Wallet,
+    tone: "bg-[#eaf2fb] text-brand-600",
+  },
+  {
+    match: /RATE|PROMO|INVENT|ROOM/,
+    icon: Tag,
+    tone: "bg-[#f1ebfd] text-[#7c3aed]",
+  },
+];
+
+const urgentTag = /URGENT|HIGH|CRITICAL|ACTION/;
 
 const timeFormat = new Intl.DateTimeFormat("en-US", {
   hour: "2-digit",
@@ -61,6 +98,38 @@ const dateFormat = new Intl.DateTimeFormat("en-GB", {
   year: "numeric",
 });
 
+function linkFor(item: HmsNotification, routeKey: string) {
+  const raw =
+    item.link?.href ?? item.link?.path ?? item.href ?? item.actionUrl ?? null;
+  if (!raw) return null;
+  const href =
+    raw.startsWith("/") || /^https?:/.test(raw)
+      ? raw
+      : `/properties/${routeKey}/${raw}`;
+  return { label: item.link?.label ?? item.actionLabel ?? "View", href };
+}
+
+export function toNotificationView(
+  item: HmsNotification,
+  routeKey: string,
+): NotificationView {
+  const tag =
+    item.severity ??
+    item.priority ??
+    (item.actionRequired ? "ACTION_REQUIRED" : null);
+  return {
+    id: item.id,
+    title: item.title,
+    message: item.message ?? item.body ?? null,
+    at: item.createdAt ?? item.at ?? null,
+    module: item.module ?? (item.category ? humanize(item.category) : null),
+    category: (item.category ?? "").toUpperCase(),
+    tag,
+    read: item.read ?? Boolean(item.readAt),
+    link: linkFor(item, routeKey),
+  };
+}
+
 function dayOffset(iso: string) {
   const date = new Date(iso);
   const today = new Date();
@@ -69,34 +138,26 @@ function dayOffset(iso: string) {
   return Math.round((today.getTime() - date.getTime()) / 86400000);
 }
 
-function groupLabel(iso: string) {
+function groupLabel(iso: string | null) {
+  if (!iso) return "Earlier";
   const offset = dayOffset(iso);
   if (offset === 0) return "Today";
   if (offset === 1) return "Yesterday";
   return dateFormat.format(new Date(iso));
 }
 
-export function stampLabel(item: PmsNotification) {
+export function stampLabel(item: NotificationView) {
+  const suffix = item.module ? ` · ${item.module}` : "";
+  if (!item.at) return item.module ?? "";
   const offset = dayOffset(item.at);
   const time = timeFormat.format(new Date(item.at));
-  if (offset === 0) return `${time} · ${item.module}`;
-  if (offset === 1)
-    return `Yesterday, ${time.replace(/^0/, "")} · ${item.module}`;
-  return `${dateFormat.format(new Date(item.at))}, ${time.replace(/^0/, "")} · ${item.module}`;
+  if (offset === 0) return `${time}${suffix}`;
+  if (offset === 1) return `Yesterday, ${time.replace(/^0/, "")}${suffix}`;
+  return `${dateFormat.format(new Date(item.at))}, ${time.replace(/^0/, "")}${suffix}`;
 }
 
-export function filterByTab(items: PmsNotification[], tab: NotificationTabId) {
-  return items.filter((item) =>
-    tab === "unread"
-      ? !item.read
-      : tab === "action"
-        ? item.actionRequired
-        : true,
-  );
-}
-
-export function groupByDay(items: PmsNotification[]) {
-  const groups: { label: string; items: PmsNotification[] }[] = [];
+export function groupByDay(items: NotificationView[]) {
+  const groups: { label: string; items: NotificationView[] }[] = [];
   for (const item of items) {
     const label = groupLabel(item.at);
     const group = groups.find((entry) => entry.label === label);
@@ -106,13 +167,14 @@ export function groupByDay(items: PmsNotification[]) {
   return groups;
 }
 
-export function KindIcon({ kind }: { kind: NotificationKind }) {
-  const { icon: Icon, tone } = kindIcons[kind];
+export function KindIcon({ category }: { category: string }) {
+  const match = kindIcons.find((entry) => entry.match.test(category));
+  const Icon = match?.icon ?? Bell;
   return (
     <span
       className={cn(
         "flex size-9 shrink-0 items-center justify-center rounded-lg",
-        tone,
+        match?.tone ?? "bg-brand-50 text-brand-600",
       )}
     >
       <Icon className="size-[18px]" strokeWidth={1.75} aria-hidden="true" />
@@ -120,16 +182,29 @@ export function KindIcon({ kind }: { kind: NotificationKind }) {
   );
 }
 
-export function TagPill({ tag }: { tag: NotificationTag }) {
-  const style = tagStyles[tag];
+export function TagPill({ tag }: { tag: string }) {
   return (
     <span
       className={cn(
         "inline-flex h-5 shrink-0 items-center rounded-full px-2 text-[10px] font-semibold",
-        style.tone,
+        urgentTag.test(tag.toUpperCase())
+          ? "bg-[#fdecec] text-danger"
+          : "bg-brand-50 text-brand-600",
       )}
     >
-      {style.label}
+      {humanize(tag)}
     </span>
   );
+}
+
+export function useMarkNotificationsRead() {
+  const { propertyId } = useWorkspace();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: MarkRead) => notificationsApi.markRead(propertyId, body),
+    onSettled: () =>
+      queryClient.invalidateQueries({
+        queryKey: notificationKeys.all(propertyId),
+      }),
+  });
 }

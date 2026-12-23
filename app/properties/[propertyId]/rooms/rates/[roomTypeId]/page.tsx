@@ -2,7 +2,6 @@ import { Suspense } from "react";
 import type { Metadata } from "next";
 import { TypePricingRoute } from "@/components/rooms/pricing-overview";
 import { PageSpinner } from "@/components/ui/page-spinner";
-import { getApprovedRoomTypes } from "@/lib/data/room-registration";
 
 type Props = PageProps<"/properties/[propertyId]/rooms/rates/[roomTypeId]">;
 
@@ -23,8 +22,6 @@ async function Content({ params }: { params: Props["params"] }) {
   return (
     <TypePricingRoute
       key={`${propertyId}-${roomTypeId}`}
-      propertyId={propertyId}
-      roomTypes={getApprovedRoomTypes(propertyId)}
       roomTypeId={roomTypeId}
     />
   );

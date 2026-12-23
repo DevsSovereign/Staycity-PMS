@@ -11,35 +11,23 @@ import {
   Search,
 } from "lucide-react";
 import Link from "next/link";
-import type { ApprovedRoomType } from "@/lib/data/room-registration";
-import {
-  bedConfiguration,
-  guestCapacity,
-  type RoomTypeStatus,
-} from "@/lib/data/room-type-details";
-import { formatNaira } from "@/lib/data/room-rates";
-import { useRegisteredRooms } from "@/lib/rooms/registration-store";
-import {
-  useAllRoomTypeDetails,
-  useRoomTypeList,
-} from "@/lib/rooms/room-type-store";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import type { Offer } from "@/lib/api/inventory";
+import { humanize } from "@/lib/api/labels";
+import { plural } from "@/lib/rooms/format";
+import { formatMoney, offerName, useOffers } from "@/lib/rooms/inventory";
 import { cn } from "@/lib/utils/cn";
+import { LoadError } from "../ui/load-error";
+import { PageSpinner } from "../ui/page-spinner";
 import { SelectMenu } from "../ui/select-menu";
 import { StatCard, focusRing } from "../maintenance/maintenance-parts";
 import { primaryButton } from "./room-parts";
-
-const statusLabels: Record<RoomTypeStatus, string> = {
-  active: "Active",
-  inactive: "Inactive",
-  draft: "Draft",
-};
-
-const statusOptions = [
-  { value: "all", label: "All statuses" },
-  { value: "active", label: "Active" },
-  { value: "inactive", label: "Inactive" },
-  { value: "draft", label: "Draft" },
-];
+import {
+  bedSummary,
+  guestCapacity,
+  offerStatus,
+  offerToForm,
+} from "./room-type-form";
 
 const columns = [
   "Room type",
@@ -51,38 +39,62 @@ const columns = [
   "Action",
 ];
 
-const plural = (count: number, word: string) =>
-  `${count} ${count === 1 ? word : `${word}s`}`;
+function statusKey(offer: Offer) {
+  if (offer.status) return offer.status;
+  if (offer.isActive === undefined) return null;
+  return offer.isActive ? "ACTIVE" : "INACTIVE";
+}
 
-export function RoomTypes({
+export function RoomTypes({ propertyId }: { propertyId: string }) {
+  const offers = useOffers();
+  if (offers.isPending) return <PageSpinner />;
+  if (offers.error)
+    return (
+      <LoadError
+        error={offers.error}
+        onRetry={() => offers.refetch()}
+        retrying={offers.isFetching}
+      />
+    );
+  return <RoomTypeList propertyId={propertyId} offers={offers.data} />;
+}
+
+function RoomTypeList({
   propertyId,
-  roomTypes,
+  offers,
 }: {
   propertyId: string;
-  roomTypes: ApprovedRoomType[];
+  offers: Offer[];
 }) {
-  const rooms = useRegisteredRooms(propertyId);
-  const list = useRoomTypeList(propertyId, roomTypes);
-  const allDetails = useAllRoomTypeDetails(propertyId, list);
+  const { can } = useWorkspace();
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
   const roomsHref = `/properties/${propertyId}/rooms`;
 
-  const rows = list.map((type, index) => ({
-    ...type,
-    name: allDetails[index].name,
-    profile: allDetails[index],
-    registered: rooms.filter((room) => room.roomTypeId === type.id).length,
-    rate: allDetails[index].nightlyRate,
+  const rows = offers.map((offer) => ({
+    offer,
+    id: offer.id,
+    name: offerName(offer),
+    form: offerToForm(offer),
+    status: statusKey(offer),
+    registered: offer.registered,
   }));
-  const active = rows.filter((row) => row.profile.status === "active").length;
+  const statuses = [
+    ...new Set(rows.map((row) => row.status).filter(Boolean)),
+  ] as string[];
+  const statusOptions = [
+    { value: "all", label: "All statuses" },
+    ...statuses.map((value) => ({ value, label: humanize(value) })),
+  ];
+  const active = rows.filter((row) => row.status === "ACTIVE").length;
   const query = search.trim().toLowerCase();
   const visible = rows.filter(
     (row) =>
-      (status === "all" || row.profile.status === status) &&
+      (status === "all" || row.status === status) &&
       (!query ||
         row.name.toLowerCase().includes(query) ||
-        row.profile.reference.toLowerCase().includes(query)),
+        (row.offer.approvedName ?? "").toLowerCase().includes(query) ||
+        (row.offer.internalName ?? "").toLowerCase().includes(query)),
   );
 
   return (
@@ -100,7 +112,9 @@ export function RoomTypes({
         >
           Rooms &amp; Inventory
         </Link>
-        <ChevronRight className="size-3.5 text-ink-muted" aria-hidden="true" />
+        <span aria-hidden="true" className="px-0.5 text-ink-muted">
+          /
+        </span>
         <span aria-current="page" className="text-ink-muted">
           Room types
         </span>
@@ -113,13 +127,15 @@ export function RoomTypes({
             under each type.
           </p>
         </div>
-        <Link
-          href={`${roomsHref}/types/new`}
-          className={cn(primaryButton, "h-10 px-4 text-[13px]")}
-        >
-          <Plus className="size-4" aria-hidden="true" />
-          Add room type
-        </Link>
+        {can("inventory.write") ? (
+          <Link
+            href={`${roomsHref}/types/new`}
+            className={cn(primaryButton, "h-10 px-4 text-[13px]")}
+          >
+            <Plus className="size-4" aria-hidden="true" />
+            Add room type
+          </Link>
+        ) : null}
       </header>
 
       <dl className="mt-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -137,20 +153,24 @@ export function RoomTypes({
           icon={Building2}
           tone="bg-[#f1ebfd] text-[#7c3aed]"
         />
-        <StatCard
-          label="Active types"
-          value={active}
-          hint="Current operating offers"
-          icon={CircleCheck}
-          tone="bg-success-50 text-success"
-        />
-        <StatCard
-          label="Inactive types"
-          value={rows.length - active}
-          hint="Currently inactive offers"
-          icon={Lock}
-          tone="bg-[#f2f4f7] text-ink-muted"
-        />
+        {statuses.length ? (
+          <>
+            <StatCard
+              label="Active types"
+              value={active}
+              hint="Current operating offers"
+              icon={CircleCheck}
+              tone="bg-success-50 text-success"
+            />
+            <StatCard
+              label="Inactive types"
+              value={rows.filter((row) => row.status).length - active}
+              hint="Currently inactive offers"
+              icon={Lock}
+              tone="bg-[#f2f4f7] text-ink-muted"
+            />
+          </>
+        ) : null}
       </dl>
 
       <section className="mt-5 rounded-xl border border-line bg-surface p-4 sm:p-5">
@@ -166,8 +186,8 @@ export function RoomTypes({
               type="search"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search by name or reference"
-              aria-label="Search by name or reference"
+              placeholder="Search by name"
+              aria-label="Search by name"
               className="w-full bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-muted [&::-webkit-search-cancel-button]:hidden"
             />
           </label>
@@ -210,30 +230,18 @@ export function RoomTypes({
                     {row.name}
                   </td>
                   <td className="px-3 py-4 text-ink">
-                    {guestCapacity(row.profile)}
+                    {guestCapacity(row.form)}
                   </td>
-                  <td className="px-3 py-4 text-ink">
-                    {bedConfiguration(row.profile)}
-                  </td>
+                  <td className="px-3 py-4 text-ink">{bedSummary(row.form)}</td>
                   <td className="px-3 py-4 text-center text-ink">
                     {row.registered}
                   </td>
                   <td className="px-3 py-4 font-semibold text-ink">
-                    {formatNaira(row.rate)}
+                    {formatMoney(row.offer.nightlyRate, row.offer.currency) ??
+                      "—"}
                   </td>
                   <td className="px-3 py-4">
-                    <span
-                      className={cn(
-                        "inline-flex h-6 items-center rounded-full px-2.5 text-[11px] font-semibold",
-                        row.profile.status === "active"
-                          ? "bg-success-50 text-success"
-                          : row.profile.status === "draft"
-                            ? "bg-[#fef3e6] text-[#b25e09]"
-                            : "bg-[#f2f4f7] text-ink-muted",
-                      )}
-                    >
-                      {statusLabels[row.profile.status]}
-                    </span>
+                    <StatusBadge offer={row.offer} />
                   </td>
                   <td className="px-3 py-4 text-right">
                     <Link
@@ -255,7 +263,9 @@ export function RoomTypes({
                     colSpan={columns.length}
                     className="px-3 py-10 text-center text-[13px] text-ink-muted"
                   >
-                    No room types match your search or filter.
+                    {rows.length
+                      ? "No room types match your search or filter."
+                      : "No room types have been set up yet."}
                   </td>
                 </tr>
               ) : null}
@@ -267,5 +277,24 @@ export function RoomTypes({
         </p>
       </section>
     </div>
+  );
+}
+
+function StatusBadge({ offer }: { offer: Offer }) {
+  const status = offerStatus(offer);
+  if (!status) return <span className="text-ink-muted">—</span>;
+  return (
+    <span
+      className={cn(
+        "inline-flex h-6 items-center rounded-full px-2.5 text-[11px] font-semibold",
+        status.tone === "green"
+          ? "bg-success-50 text-success"
+          : status.tone === "red"
+            ? "bg-[#fdecec] text-danger"
+            : "bg-[#f2f4f7] text-ink-muted",
+      )}
+    >
+      {status.label}
+    </span>
   );
 }

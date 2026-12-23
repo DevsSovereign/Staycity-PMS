@@ -3,7 +3,7 @@
 import { useId, useState } from "react";
 import { ChevronDown, ListFilter } from "lucide-react";
 import { Menu } from "@/components/ui/menu";
-import { filterGroups, type FilterValues } from "@/lib/data/reservations";
+import type { ReservationSource } from "@/lib/api/reservations";
 import { cn } from "@/lib/utils/cn";
 import {
   PanelFooter,
@@ -14,12 +14,24 @@ import {
   panelLabelClasses,
 } from "./panel";
 import { toolbarButtonClasses } from "./toolbar-button";
+import { useSourceOptions } from "./use-sources";
 
-export const emptyFilters: FilterValues = {
-  bookingSource: null,
-  roomType: null,
-  payment: null,
-};
+export function useFilterGroups() {
+  const sources = useSourceOptions();
+  return [
+    {
+      key: "source" as const,
+      label: "Booking source",
+      chipLabel: "Source",
+      allLabel: "All booking sources",
+      options: sources,
+    },
+  ];
+}
+
+export type FilterValues = { source: ReservationSource | null };
+
+export const emptyFilters: FilterValues = { source: null };
 
 export function countFilters(values: FilterValues) {
   return Object.values(values).filter(Boolean).length;
@@ -71,6 +83,7 @@ type FiltersPanelProps = {
 function FiltersPanel({ values, onApply, onClose }: FiltersPanelProps) {
   const [draft, setDraft] = useState(values);
   const id = useId();
+  const filterGroups = useFilterGroups();
 
   return (
     <>
@@ -86,7 +99,11 @@ function FiltersPanel({ values, onApply, onClose }: FiltersPanelProps) {
                 id={`${id}-${group.key}`}
                 value={draft[group.key] ?? ""}
                 onChange={(e) =>
-                  setDraft({ ...draft, [group.key]: e.target.value || null })
+                  setDraft({
+                    ...draft,
+                    [group.key]: (e.target.value ||
+                      null) as ReservationSource | null,
+                  })
                 }
                 className={cn(
                   panelFieldClasses,

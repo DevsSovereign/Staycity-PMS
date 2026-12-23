@@ -1,16 +1,17 @@
 import type { ReactNode } from "react";
 import { Info } from "lucide-react";
 import { SubmitButton } from "@/components/ui/submit-button";
-import { nairaFormat } from "@/lib/data/room-types";
+import type { QuoteFigures } from "@/lib/api/reservations";
 import { cn } from "@/lib/utils/cn";
+import { formatMoney } from "../format";
 
 type BookingSummaryProps = {
   heading: string;
   details?: ReactNode;
   nightsLabel: string;
-  roomCharges: number;
-  taxes: number;
+  figures: QuoteFigures | null;
   amountReceived: number;
+  alert?: ReactNode;
   note?: string;
   actionLabel: string;
   ready?: boolean;
@@ -23,10 +24,12 @@ type BookingSummaryProps = {
 function Line({
   label,
   amount,
+  currency,
   strong = false,
 }: {
   label: string;
-  amount: number;
+  amount: number | null;
+  currency: string;
   strong?: boolean;
 }) {
   return (
@@ -38,7 +41,7 @@ function Line({
     >
       <dt>{label}</dt>
       <dd className={strong ? undefined : "text-ink"}>
-        {nairaFormat.format(amount)}
+        {formatMoney(amount, currency)}
       </dd>
     </div>
   );
@@ -48,9 +51,9 @@ export function BookingSummary({
   heading,
   details,
   nightsLabel,
-  roomCharges,
-  taxes,
+  figures,
   amountReceived,
+  alert,
   note,
   actionLabel,
   ready = true,
@@ -59,7 +62,8 @@ export function BookingSummary({
   backLabel,
   onBack,
 }: BookingSummaryProps) {
-  const total = roomCharges + taxes;
+  const currency = figures?.currency ?? "NGN";
+  const total = figures?.total ?? null;
 
   return (
     <aside className="rounded-xl border border-line bg-surface p-5 lg:sticky lg:top-20">
@@ -69,20 +73,44 @@ export function BookingSummary({
       </div>
 
       <dl className="flex flex-col gap-2 border-b border-line py-3">
-        <Line label={`Room charges · ${nightsLabel}`} amount={roomCharges} />
-        <Line label="Taxes & fees" amount={taxes} />
+        <Line
+          label={`Room charges · ${nightsLabel}`}
+          amount={figures?.roomCharges ?? null}
+          currency={currency}
+        />
+        {figures?.discount ? (
+          <Line
+            label="Discount"
+            amount={-Math.abs(figures.discount)}
+            currency={currency}
+          />
+        ) : null}
+        {figures?.taxes !== null && figures?.taxes !== undefined ? (
+          <Line
+            label="Taxes & fees"
+            amount={figures.taxes}
+            currency={currency}
+          />
+        ) : null}
       </dl>
       <dl className="border-b border-line py-3">
-        <Line label="Total stay" amount={total} strong />
+        <Line label="Total stay" amount={total} currency={currency} strong />
       </dl>
       <dl className="flex flex-col gap-3 py-3">
-        <Line label="Amount received" amount={amountReceived} />
+        <Line
+          label="Amount received"
+          amount={amountReceived}
+          currency={currency}
+        />
         <Line
           label="Due on arrival"
-          amount={Math.max(total - amountReceived, 0)}
+          amount={total === null ? null : Math.max(total - amountReceived, 0)}
+          currency={currency}
           strong
         />
       </dl>
+
+      {alert}
 
       {note ? (
         <p className="mt-1 mb-3 flex gap-2 rounded-lg bg-brand-50 px-3 py-2.5 text-xs/5 text-ink-muted">

@@ -1,103 +1,87 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { Modal, ModalButton } from "@/components/ui/modal";
+import { useDeferredValue, useState } from "react";
+import { LoaderCircle } from "lucide-react";
 import {
   formatGuestDate,
   relationshipLabel,
-  type PropertyGuest,
-} from "@/lib/data/guests";
+} from "@/components/guests/guests-ui";
+import { useGuestLookup } from "@/components/guests/use-guests";
+import { FormAlert } from "@/components/ui/form-alert";
+import { Modal, ModalButton } from "@/components/ui/modal";
+import type { GuestCandidate } from "@/lib/api/guests";
 import { cn } from "@/lib/utils/cn";
 
-function maskEmail(email: string | null) {
-  if (!email) return "No email";
-  const [local, domain] = email.split("@");
-  if (!domain) return email;
-  const visible = local.slice(0, 1);
-  return `${visible}***@${domain}`;
+function candidateMeta(guest: GuestCandidate) {
+  return [
+    guest.visits !== null
+      ? `${guest.visits} actual visit${guest.visits === 1 ? "" : "s"}`
+      : null,
+    guest.lastArrival
+      ? `Latest arrival ${formatGuestDate(guest.lastArrival)}`
+      : null,
+    relationshipLabel(guest.relationship) || null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
-function maskPhone(phone: string | null) {
-  if (!phone) return "No phone";
-  const digits = phone.replace(/\D/g, "");
-  if (digits.length < 4) return phone;
-  return `${phone.slice(0, 5)} **** ${digits.slice(-4)}`;
-}
-
-export function SelectGuestModal({
-  guests,
-  propertyName,
-  initialQuery = "",
-  onClose,
-  onSelect,
-  onContinueAsNew,
-}: {
-  guests: PropertyGuest[];
-  propertyName: string;
-  initialQuery?: string;
-  onClose: () => void;
-  onSelect: (guest: PropertyGuest) => void;
-  onContinueAsNew?: () => void;
-}) {
+export function useGuestCandidates(initialQuery = "", excludeId?: string) {
   const [query, setQuery] = useState(initialQuery);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const term = useDeferredValue(query.trim());
+  const lookup = useGuestLookup(term);
+  const searching = term.length >= 2;
+  const matches = searching
+    ? (lookup.data ?? []).filter((guest) => guest.id !== excludeId)
+    : [];
+  return { query, setQuery, lookup, searching, matches };
+}
 
-  const matches = useMemo(() => {
-    const term = query.trim().toLowerCase();
-    if (!term) return [];
-    return guests.filter((guest) =>
-      [
-        guest.fullName,
-        guest.reference,
-        guest.email ?? "",
-        guest.phone ?? "",
-      ].some((value) => value.toLowerCase().includes(term)),
-    );
-  }, [guests, query]);
-
-  const ambiguous =
-    matches.length > 1 &&
-    new Set(matches.map((guest) => guest.fullName.toLowerCase())).size === 1;
-
-  const selected = matches.find((guest) => guest.id === selectedId) ?? null;
+export function GuestCandidateList({
+  search,
+  selectedId,
+  onSelect,
+  scopeLabel,
+}: {
+  search: ReturnType<typeof useGuestCandidates>;
+  selectedId: string | null;
+  onSelect: (guest: GuestCandidate) => void;
+  scopeLabel?: string;
+}) {
+  const { query, setQuery, lookup, searching, matches } = search;
 
   return (
-    <Modal
-      onClose={onClose}
-      title="Select existing guest"
-      description={
-        ambiguous
-          ? "Two similar names were found. Review the details before choosing."
-          : "Search guest records belonging to this property"
-      }
-      size="md"
-    >
-      <div className="space-y-4">
-        <label className="block">
-          <span className="mb-1.5 block text-[13px] font-semibold text-ink">
-            Search guest
-          </span>
-          <input
-            value={query}
-            onChange={(event) => {
-              setQuery(event.target.value);
-              setSelectedId(null);
-            }}
-            placeholder="Search by name, email or phone"
-            className="h-10 w-full rounded-lg border border-line bg-surface px-3 text-[13px] text-ink outline-none placeholder:text-ink-placeholder focus:border-brand-500"
+    <div className="space-y-4">
+      <label className="block">
+        <span className="mb-1.5 block text-[13px] font-semibold text-ink">
+          Search guest
+        </span>
+        <input
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="Search by name, email or phone"
+          className="h-10 w-full rounded-lg border border-line bg-surface px-3 text-[13px] text-ink outline-none placeholder:text-ink-placeholder focus:border-brand-500"
+        />
+      </label>
+
+      {searching && lookup.isError ? (
+        <FormAlert error={lookup.error} />
+      ) : searching && lookup.isPending ? (
+        <div className="flex justify-center py-4">
+          <LoaderCircle
+            className="size-5 animate-spin text-brand-500"
+            aria-label="Loading"
           />
-        </label>
+        </div>
+      ) : searching ? (
+        <p className="text-[12px] text-ink-muted">
+          {matches.length} matching guest{matches.length === 1 ? "" : "s"}
+        </p>
+      ) : scopeLabel ? (
+        <p className="text-[12px] text-ink-muted">{scopeLabel}</p>
+      ) : null}
 
-        {query.trim() ? (
-          <p className="text-[12px] text-ink-muted">
-            {matches.length} matching guest{matches.length === 1 ? "" : "s"}
-          </p>
-        ) : (
-          <p className="text-[12px] text-ink-muted">
-            Lookup is scoped to {propertyName}.
-          </p>
-        )}
-
+      {matches.length > 0 ? (
         <div className="max-h-[240px] space-y-2 overflow-y-auto">
           {matches.map((guest) => {
             const active = selectedId === guest.id;
@@ -115,29 +99,73 @@ export function SelectGuestModal({
                   type="radio"
                   name="selected-guest"
                   checked={active}
-                  onChange={() => setSelectedId(guest.id)}
+                  onChange={() => onSelect(guest)}
                   className="mt-1"
                 />
                 <span className="min-w-0">
                   <span className="block text-[13px] font-semibold text-ink">
-                    {guest.fullName} · {guest.reference}
+                    {[guest.fullName, guest.reference]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </span>
                   <span className="mt-0.5 block text-[12px] text-ink-muted">
-                    {maskEmail(guest.email)} · {maskPhone(guest.phone)}
+                    {guest.email ?? "No email"} · {guest.phone ?? "No phone"}
                   </span>
-                  <span className="mt-0.5 block text-[12px] text-ink-muted">
-                    {guest.visits} actual visit{guest.visits === 1 ? "" : "s"}
-                    {guest.lastArrival
-                      ? ` · Latest arrival ${formatGuestDate(guest.lastArrival)}`
-                      : " · Upcoming booking"}
-                    {" · "}
-                    {relationshipLabel(guest.relationship)}
-                  </span>
+                  {candidateMeta(guest) ? (
+                    <span className="mt-0.5 block text-[12px] text-ink-muted">
+                      {candidateMeta(guest)}
+                    </span>
+                  ) : null}
                 </span>
               </label>
             );
           })}
         </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function SelectGuestModal({
+  propertyName,
+  initialQuery = "",
+  onClose,
+  onSelect,
+  onContinueAsNew,
+}: {
+  propertyName: string;
+  initialQuery?: string;
+  onClose: () => void;
+  onSelect: (guest: GuestCandidate) => void;
+  onContinueAsNew?: () => void;
+}) {
+  const search = useGuestCandidates(initialQuery);
+  const matches = search.matches;
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selected = matches.find((guest) => guest.id === selectedId) ?? null;
+
+  const ambiguous =
+    matches.length > 1 &&
+    new Set(matches.map((guest) => guest.fullName.toLowerCase())).size === 1;
+
+  return (
+    <Modal
+      onClose={onClose}
+      title="Select existing guest"
+      description={
+        ambiguous
+          ? "Two similar names were found. Review the details before choosing."
+          : "Search guest records belonging to this property"
+      }
+      size="md"
+    >
+      <div className="space-y-4">
+        <GuestCandidateList
+          search={search}
+          selectedId={selectedId}
+          onSelect={(guest) => setSelectedId(guest.id)}
+          scopeLabel={`Lookup is scoped to ${propertyName}.`}
+        />
 
         {matches.length === 1 ? (
           <div className="rounded-lg border border-brand-100 bg-brand-50 px-3 py-2.5 text-[12px] leading-5 text-brand-800">
@@ -156,7 +184,7 @@ export function SelectGuestModal({
         ) : null}
 
         <div className="flex flex-wrap items-center justify-between gap-2">
-          {ambiguous || matches.length > 1 ? (
+          {matches.length > 1 ? (
             <button
               type="button"
               onClick={() => {

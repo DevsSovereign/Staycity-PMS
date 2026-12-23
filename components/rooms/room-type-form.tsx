@@ -1,47 +1,168 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { type ReactNode } from "react";
 import { ChevronRight, Plus, X } from "lucide-react";
 import Link from "next/link";
-import { formatNaira, formatNights } from "@/lib/data/room-rates";
+import type {
+  Offer,
+  OfferInput,
+  OfferKind,
+  OfferUpdate,
+} from "@/lib/api/inventory";
+import { fieldError } from "@/lib/api/errors";
 import {
-  additionalBedTypes,
-  amenityOptions,
-  bedConfiguration,
-  bedTypes,
-  guestCapacity,
-  maxPhotos,
-  minPhotos,
-  placePhoto,
-  plural,
-  ruleOptions,
-  serviceOptions,
-  type DetailErrors,
-  type RoomTypeDetails,
-  type RoomTypePhoto,
-} from "@/lib/data/room-type-details";
+  formatMoney,
+  offerImages,
+  publicName,
+  useAmenities,
+} from "@/lib/rooms/inventory";
+import { plural } from "@/lib/rooms/format";
 import { cn } from "@/lib/utils/cn";
+import { FormAlert } from "../ui/form-alert";
+import { OptionSelect } from "../ui/option-select";
 import { Menu, menuItemClasses } from "../ui/menu";
 import { Modal, ModalButton, ModalFooter } from "../ui/modal";
-import { SelectMenu } from "../ui/select-menu";
 import { focusRing } from "../maintenance/maintenance-parts";
 import {
   AddPhotoTile,
-  Note,
-  PhotoCard,
   Pill,
+  PhotoCard,
   SummaryRows,
   TypePhoto,
   cardClasses,
   fieldInput,
   fieldLabel,
   linkClasses,
+  photoLabel,
+  type PillTone,
 } from "./type-parts";
 
 export const wideButton = cn(
   "flex h-9 w-full items-center rounded-lg border border-line-strong bg-surface px-3 text-[13px] font-semibold text-brand-600 transition-colors hover:bg-brand-50",
   focusRing,
 );
+
+export type BedRow = { type: string; quantity: string };
+
+export type OfferForm = {
+  name: string;
+  internalName: string;
+  description: string;
+  adults: string;
+  children: string;
+  maximumGuests: string;
+  beds: BedRow[];
+  amenities: string[];
+  images: string[];
+  nightlyRate: string;
+  weekendRate: string;
+};
+
+export function emptyOfferForm(): OfferForm {
+  return {
+    name: "",
+    internalName: "",
+    description: "",
+    adults: "",
+    children: "",
+    maximumGuests: "",
+    beds: [{ type: "", quantity: "1" }],
+    amenities: [],
+    images: [],
+    nightlyRate: "",
+    weekendRate: "",
+  };
+}
+
+const text = (value: string | number | null | undefined) =>
+  value === null || value === undefined ? "" : String(value);
+
+export function isApprovedOffer(offer: Pick<Offer, "approvedName" | "origin">) {
+  if (offer.origin) return offer.origin !== "PROPERTY";
+  return Boolean(offer.approvedName);
+}
+
+export function offerToForm(offer: Offer): OfferForm {
+  return {
+    name: isApprovedOffer(offer)
+      ? (offer.proposedPublicName ?? publicName(offer))
+      : publicName(offer),
+    internalName: offer.internalName ?? "",
+    description: offer.description ?? "",
+    adults: text(offer.adults),
+    children: text(offer.children),
+    maximumGuests: text(offer.maximumGuests),
+    beds: (offer.bedConfiguration ?? []).map((bed) => ({
+      type: bed.type,
+      quantity: String(bed.quantity),
+    })),
+    amenities: offer.amenities ?? [],
+    images: offerImages(offer).map((image) => image.url),
+    nightlyRate: text(offer.nightlyRate),
+    weekendRate: text(offer.weekendRate),
+  };
+}
+
+const toNumber = (value: string) =>
+  value.trim() === "" ? undefined : Number(value);
+
+function beds(form: OfferForm) {
+  return form.beds
+    .filter((bed) => bed.type.trim())
+    .map((bed) => ({
+      type: bed.type.trim(),
+      quantity: Number(bed.quantity) || 1,
+    }));
+}
+
+export function createBody(form: OfferForm, kind: OfferKind): OfferInput {
+  return {
+    kind,
+    publicName: form.name.trim(),
+    maximumGuests: Number(form.maximumGuests),
+    nightlyRate: Number(form.nightlyRate),
+    weekendRate: toNumber(form.weekendRate),
+    description: form.description.trim() || undefined,
+    adults: toNumber(form.adults),
+    children: toNumber(form.children),
+    bedConfiguration: beds(form),
+    amenities: form.amenities,
+    images: form.images,
+  };
+}
+
+export function updateBody(form: OfferForm, offer: Offer): OfferUpdate {
+  const before = offerToForm(offer);
+  const body: OfferUpdate = {};
+  const approved = isApprovedOffer(offer);
+  if (form.name.trim() !== before.name.trim()) {
+    if (approved) body.proposedPublicName = form.name.trim();
+    else body.publicName = form.name.trim();
+  }
+  if (form.internalName !== before.internalName)
+    body.internalName = form.internalName.trim();
+  if (form.description !== before.description)
+    body.description = form.description.trim();
+  if (form.adults !== before.adults) body.adults = toNumber(form.adults);
+  if (form.children !== before.children)
+    body.children = toNumber(form.children);
+  if (!approved && form.maximumGuests !== before.maximumGuests)
+    body.maximumGuests = toNumber(form.maximumGuests);
+  if (JSON.stringify(beds(form)) !== JSON.stringify(beds(before)))
+    body.bedConfiguration = beds(form);
+  if (form.amenities.join("|") !== before.amenities.join("|"))
+    body.amenities = form.amenities;
+  if (form.images.join("|") !== before.images.join("|"))
+    body.images = form.images;
+  return body;
+}
+
+export function formReady(form: OfferForm, mode: "add" | "edit") {
+  if (!form.name.trim()) return false;
+  if (mode === "add")
+    return Boolean(form.maximumGuests.trim() && form.nightlyRate.trim());
+  return true;
+}
 
 function Section({
   title,
@@ -155,52 +276,72 @@ function AddMenu({
   );
 }
 
-export function PhotoRequirementError({ count }: { count: number }) {
-  const tooFew = count < minPhotos;
+function AmenityPicker({
+  value,
+  onChange,
+}: {
+  value: string[];
+  onChange: (amenities: string[]) => void;
+}) {
+  const amenities = useAmenities();
   return (
-    <Note
-      tone="danger"
-      title={`${plural(count, "photo")} selected · ${tooFew ? `minimum ${minPhotos}` : `maximum ${maxPhotos}`}`}
-      className="mt-3"
-    >
-      {tooFew
-        ? "At least seven usable photos are required for a complete accommodation listing."
-        : "Remove photos so the listing stays within 15 photos."}
-    </Note>
+    <>
+      <div className="mt-2.5">
+        <EditableChips
+          items={value}
+          onRemove={(item) => onChange(value.filter((entry) => entry !== item))}
+        />
+      </div>
+      {amenities.error ? (
+        <FormAlert error={amenities.error} className="mt-2.5" />
+      ) : amenities.data ? (
+        <AddMenu
+          label="Add amenity"
+          options={amenities.data.amenities.filter(
+            (item) => !value.includes(item),
+          )}
+          onAdd={(item) => onChange([...value, item])}
+        />
+      ) : null}
+    </>
   );
 }
 
 export function ManagePhotosModal({
   name,
-  photos,
+  images,
   onChange,
   onClose,
 }: {
   name: string;
-  photos: RoomTypePhoto[];
-  onChange: (photos: RoomTypePhoto[]) => void;
+  images: string[];
+  onChange: (images: string[]) => void;
   onClose: () => void;
 }) {
   return (
     <Modal
       onClose={onClose}
       title={name ? `${name} photos` : "Listing photos"}
-      description={`${plural(photos.length, "photo")} · ${minPhotos}–${maxPhotos} photos required for a complete listing`}
+      description={plural(images.length, "photo")}
       size="xl"
     >
       <ul className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        {photos.map((photo) => (
-          <li key={photo.id}>
+        {images.map((url, index) => (
+          <li key={`${url}-${index}`}>
             <PhotoCard
-              photo={photo}
+              url={url}
+              label={photoLabel(index)}
               onRemove={() =>
-                onChange(photos.filter((item) => item.id !== photo.id))
+                onChange(images.filter((_, position) => position !== index))
               }
             />
           </li>
         ))}
         <li>
-          <AddPhotoTile onAdd={(photo) => onChange([...photos, photo])} />
+          <AddPhotoTile
+            count={images.length}
+            onAdd={(urls) => onChange([...images, ...urls])}
+          />
         </li>
       </ul>
       <ModalFooter>
@@ -209,33 +350,6 @@ export function ManagePhotosModal({
     </Modal>
   );
 }
-
-export type UnitFields = {
-  unitType: string;
-  bedrooms: string;
-  bathrooms: string;
-  typeOptions: string[];
-  errors: { bedrooms?: string; bathrooms?: string };
-  onChange: (
-    patch: Partial<Pick<UnitFields, "unitType" | "bedrooms" | "bathrooms">>,
-  ) => void;
-};
-
-type FormProps = {
-  unit?: UnitFields;
-  options?: { amenities: string[]; services: string[]; rules: string[] };
-  extraSection?: ReactNode;
-  propertyId: string;
-  mode: "add" | "edit";
-  value: RoomTypeDetails;
-  basePhotos: RoomTypePhoto[];
-  errors: DetailErrors;
-  photoError: boolean;
-  minStay: number;
-  managePhotos: ReactNode;
-  onChange: (patch: Partial<RoomTypeDetails>) => void;
-  onClearError: (key: keyof DetailErrors | "photos") => void;
-};
 
 export function FormSection({
   title,
@@ -247,81 +361,80 @@ export function FormSection({
   return <Section title={title}>{children}</Section>;
 }
 
+type FormProps = {
+  propertyId: string;
+  mode: "add" | "edit";
+  value: OfferForm;
+  error: unknown;
+  approved?: boolean;
+  unit?: boolean;
+  currency?: string;
+  minStayNights?: number | null;
+  extraSection?: ReactNode;
+  managePhotos: ReactNode;
+  onChange: (patch: Partial<OfferForm>) => void;
+};
+
 export function RoomTypeFormFields({
-  unit,
-  options,
-  extraSection,
   propertyId,
   mode,
   value,
-  basePhotos,
-  errors,
-  photoError,
-  minStay,
+  error,
+  approved = false,
+  unit = false,
+  currency = "NGN",
+  minStayNights,
+  extraSection,
   managePhotos,
   onChange,
-  onClearError,
 }: FormProps) {
-  const [numbers, setNumbers] = useState({
-    adults: String(value.maxAdults),
-    children: String(value.maxChildren),
-    beds: String(value.bedCount),
-    extraBeds: String(value.extraBedCount),
-    rate: value.nightlyRate ? String(value.nightlyRate) : "",
-  });
   const termsHref = `/properties/${propertyId}/settings/stay-policies`;
+  const nameField =
+    mode === "edit" && approved ? "proposedPublicName" : "publicName";
 
-  const parse = (text: string) =>
-    text.trim() === "" ? Number.NaN : Number(text);
-  const setNumber = (
-    key: keyof typeof numbers,
-    field:
-      | "maxAdults"
-      | "maxChildren"
-      | "bedCount"
-      | "extraBedCount"
-      | "nightlyRate",
-    text: string,
-  ) => {
-    setNumbers((previous) => ({ ...previous, [key]: text }));
-    onClearError(key);
-    onChange({ [field]: parse(text) });
-  };
-
-  const numberField = (
+  const input = (
     id: string,
     label: string,
-    key: "adults" | "children" | "beds" | "extraBeds",
-    field: "maxAdults" | "maxChildren" | "bedCount" | "extraBedCount",
+    key: "adults" | "children" | "maximumGuests",
+    path: string,
     required: boolean,
     min: number,
     disabled = false,
-  ) => (
-    <div>
-      <label htmlFor={id} className={fieldLabel}>
-        {label} {required ? <Required /> : null}
-      </label>
-      <input
-        id={id}
-        type="number"
-        min={min}
-        inputMode="numeric"
-        disabled={disabled}
-        value={disabled ? "" : numbers[key]}
-        aria-invalid={Boolean(errors[key])}
-        aria-describedby={errors[key] ? `${id}-error` : undefined}
-        onChange={(event) => setNumber(key, field, event.target.value)}
-        className={fieldInput}
-      />
-      <FieldError id={`${id}-error`} message={errors[key]} />
-    </div>
-  );
-
-  const photos = value.photos;
-  const setPhotos = (next: RoomTypePhoto[]) => {
-    onClearError("photos");
-    onChange({ photos: next });
+  ) => {
+    const message = fieldError(error, path);
+    return (
+      <div>
+        <label htmlFor={id} className={fieldLabel}>
+          {label} {required ? <Required /> : null}
+        </label>
+        <input
+          id={id}
+          type="number"
+          min={min}
+          inputMode="numeric"
+          required={required}
+          disabled={disabled}
+          value={value[key]}
+          aria-invalid={Boolean(message)}
+          aria-describedby={message ? `${id}-error` : undefined}
+          onChange={(event) => onChange({ [key]: event.target.value })}
+          className={fieldInput}
+        />
+        <FieldError id={`${id}-error`} message={message} />
+      </div>
+    );
   };
+
+  const setBed = (index: number, patch: Partial<BedRow>) =>
+    onChange({
+      beds: value.beds.map((bed, position) =>
+        position === index ? { ...bed, ...patch } : bed,
+      ),
+    });
+
+  const images = value.images;
+  const rateMessage = fieldError(error, "nightlyRate");
+  const weekendMessage = fieldError(error, "weekendRate");
 
   return (
     <div className={cardClasses}>
@@ -333,16 +446,19 @@ export function RoomTypeFormFields({
             </label>
             <input
               id="public-name"
+              required
               value={value.name}
-              aria-invalid={Boolean(errors.name)}
-              aria-describedby={errors.name ? "public-name-error" : undefined}
-              onChange={(event) => {
-                onClearError("name");
-                onChange({ name: event.target.value });
-              }}
+              aria-invalid={Boolean(fieldError(error, nameField))}
+              aria-describedby={
+                fieldError(error, nameField) ? "public-name-error" : undefined
+              }
+              onChange={(event) => onChange({ name: event.target.value })}
               className={fieldInput}
             />
-            <FieldError id="public-name-error" message={errors.name} />
+            <FieldError
+              id="public-name-error"
+              message={fieldError(error, nameField)}
+            />
           </div>
           <div>
             <label htmlFor="internal-label" className={fieldLabel}>
@@ -350,101 +466,40 @@ export function RoomTypeFormFields({
             </label>
             <input
               id="internal-label"
-              value={value.internalLabel}
+              value={value.internalName}
+              aria-invalid={Boolean(fieldError(error, "internalName"))}
               onChange={(event) =>
-                onChange({ internalLabel: event.target.value })
+                onChange({ internalName: event.target.value })
               }
               className={fieldInput}
             />
+            <FieldError
+              id="internal-label-error"
+              message={fieldError(error, "internalName")}
+            />
           </div>
-          {unit ? (
-            <>
-              <div>
-                <p className={fieldLabel}>
-                  Unit type <Required />
-                </p>
-                <SelectMenu
-                  label="Unit type"
-                  value={unit.unitType}
-                  options={unit.typeOptions.map((item) => ({
-                    value: item,
-                    label: item,
-                  }))}
-                  onChange={(unitType) => unit.onChange({ unitType })}
-                  className="[&>button]:h-10"
-                />
-              </div>
-              <div>
-                <label htmlFor="unit-bedrooms" className={fieldLabel}>
-                  Bedrooms <Required />
-                </label>
-                <input
-                  id="unit-bedrooms"
-                  type="number"
-                  min={0}
-                  inputMode="numeric"
-                  value={unit.bedrooms}
-                  aria-invalid={Boolean(unit.errors.bedrooms)}
-                  aria-describedby={
-                    unit.errors.bedrooms ? "unit-bedrooms-error" : undefined
-                  }
-                  onChange={(event) =>
-                    unit.onChange({ bedrooms: event.target.value })
-                  }
-                  className={fieldInput}
-                />
-                <FieldError
-                  id="unit-bedrooms-error"
-                  message={unit.errors.bedrooms}
-                />
-              </div>
-              <div>
-                <label htmlFor="unit-bathrooms" className={fieldLabel}>
-                  Bathrooms
-                </label>
-                <input
-                  id="unit-bathrooms"
-                  type="number"
-                  min={0}
-                  inputMode="numeric"
-                  value={unit.bathrooms}
-                  aria-invalid={Boolean(unit.errors.bathrooms)}
-                  aria-describedby={
-                    unit.errors.bathrooms ? "unit-bathrooms-error" : undefined
-                  }
-                  onChange={(event) =>
-                    unit.onChange({ bathrooms: event.target.value })
-                  }
-                  className={fieldInput}
-                />
-                <FieldError
-                  id="unit-bathrooms-error"
-                  message={unit.errors.bathrooms}
-                />
-              </div>
-            </>
-          ) : null}
           <div className="sm:col-span-2">
             <label htmlFor="public-description" className={fieldLabel}>
-              Public description <Required />
+              Public description
             </label>
             <textarea
               id="public-description"
               rows={3}
               value={value.description}
-              aria-invalid={Boolean(errors.description)}
+              aria-invalid={Boolean(fieldError(error, "description"))}
               aria-describedby={
-                errors.description ? "public-description-error" : undefined
+                fieldError(error, "description")
+                  ? "public-description-error"
+                  : undefined
               }
-              onChange={(event) => {
-                onClearError("description");
-                onChange({ description: event.target.value });
-              }}
+              onChange={(event) =>
+                onChange({ description: event.target.value })
+              }
               className={cn(fieldInput, "h-auto resize-none py-2.5")}
             />
             <FieldError
               id="public-description-error"
-              message={errors.description}
+              message={fieldError(error, "description")}
             />
           </div>
         </div>
@@ -452,175 +507,152 @@ export function RoomTypeFormFields({
 
       <Section title="Guest capacity & bed configuration">
         <div className="grid gap-4 sm:grid-cols-2">
-          {numberField(
-            "max-adults",
-            "Maximum adults",
-            "adults",
-            "maxAdults",
-            true,
-            1,
-          )}
-          {numberField(
+          {input("max-adults", "Maximum adults", "adults", "adults", false, 1)}
+          {input(
             "max-children",
             "Maximum children",
             "children",
-            "maxChildren",
-            true,
+            "children",
+            false,
             0,
           )}
-          <div>
-            <p className={fieldLabel}>
-              Bed type <Required />
-            </p>
-            <SelectMenu
-              label="Bed type"
-              value={value.bedType}
-              options={bedTypes.map((item) => ({ value: item, label: item }))}
-              onChange={(bedType) => onChange({ bedType })}
-              className="[&>button]:h-10"
-            />
-          </div>
-          {numberField(
-            "bed-count",
-            "Number of beds",
-            "beds",
-            "bedCount",
-            true,
+          {input(
+            "max-guests",
+            "Maximum guests",
+            "maximumGuests",
+            "maximumGuests",
+            mode === "add",
             1,
+            mode === "edit" && approved,
           )}
-          {mode === "add" && !unit ? (
-            <>
+        </div>
+        <ul className="mt-4 flex flex-col gap-3">
+          {value.beds.map((bed, index) => (
+            <li
+              key={index}
+              className="grid items-end gap-3 sm:grid-cols-[minmax(0,1fr)_160px_auto]"
+            >
               <div>
-                <p className={fieldLabel}>Additional bed type</p>
-                <SelectMenu
-                  label="Additional bed type"
-                  value={value.extraBedType || "None"}
-                  options={additionalBedTypes.map((item) => ({
-                    value: item,
-                    label: item,
-                  }))}
-                  onChange={(type) => {
-                    onClearError("extraBeds");
-                    if (type === "None") {
-                      onChange({ extraBedType: "", extraBedCount: 0 });
-                      return;
-                    }
-                    const count = parse(numbers.extraBeds);
-                    const next =
-                      Number.isInteger(count) && count > 0 ? count : 1;
-                    setNumbers((previous) => ({
-                      ...previous,
-                      extraBeds: String(next),
-                    }));
-                    onChange({ extraBedType: type, extraBedCount: next });
-                  }}
-                  className="[&>button]:h-10"
+                <label htmlFor={`bed-type-${index}`} className={fieldLabel}>
+                  Bed type
+                </label>
+                <OptionSelect
+                  group="inventory.bedTypes"
+                  id={`bed-type-${index}`}
+                  value={bed.type}
+                  aria-invalid={Boolean(
+                    fieldError(error, `bedConfiguration.${index}.type`),
+                  )}
+                  onChange={(type) => setBed(index, { type })}
+                  placeholder="Select bed type"
+                  className={fieldInput}
+                />
+                <FieldError
+                  id={`bed-type-${index}-error`}
+                  message={fieldError(error, `bedConfiguration.${index}.type`)}
                 />
               </div>
-              {numberField(
-                "extra-bed-count",
-                "Number of additional beds",
-                "extraBeds",
-                "extraBedCount",
-                false,
-                1,
-                !value.extraBedType,
-              )}
-            </>
-          ) : null}
-        </div>
+              <div>
+                <label htmlFor={`bed-count-${index}`} className={fieldLabel}>
+                  Number of beds
+                </label>
+                <input
+                  id={`bed-count-${index}`}
+                  type="number"
+                  min={1}
+                  inputMode="numeric"
+                  value={bed.quantity}
+                  aria-invalid={Boolean(
+                    fieldError(error, `bedConfiguration.${index}.quantity`),
+                  )}
+                  onChange={(event) =>
+                    setBed(index, { quantity: event.target.value })
+                  }
+                  className={fieldInput}
+                />
+                <FieldError
+                  id={`bed-count-${index}-error`}
+                  message={fieldError(
+                    error,
+                    `bedConfiguration.${index}.quantity`,
+                  )}
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  onChange({
+                    beds: value.beds.filter(
+                      (_, position) => position !== index,
+                    ),
+                  })
+                }
+                aria-label={`Remove bed ${index + 1}`}
+                className={cn(
+                  "mb-2.5 flex size-6 items-center justify-center rounded text-ink-muted transition-colors hover:bg-[#fdecec] hover:text-danger",
+                  focusRing,
+                )}
+              >
+                <X className="size-4" aria-hidden="true" />
+              </button>
+            </li>
+          ))}
+        </ul>
+        <button
+          type="button"
+          onClick={() =>
+            onChange({ beds: [...value.beds, { type: "", quantity: "1" }] })
+          }
+          className={cn(
+            "mt-2.5 inline-flex items-center gap-1.5 rounded text-[13px] font-semibold text-brand-600 hover:text-brand-700",
+            focusRing,
+          )}
+        >
+          <Plus className="size-4" aria-hidden="true" />
+          Add bed
+        </button>
       </Section>
 
       <Section
         title={unit ? "Unit amenities & services" : "Room amenities & services"}
       >
         <h3 className="text-sm font-bold text-ink">Included amenities</h3>
-        <div className="mt-2.5">
-          <EditableChips
-            items={value.amenities}
-            onRemove={(item) =>
-              onChange({
-                amenities: value.amenities.filter((entry) => entry !== item),
-              })
-            }
-          />
-        </div>
-        <AddMenu
-          label="Add amenity"
-          options={(options?.amenities ?? amenityOptions).filter(
-            (item) => !value.amenities.includes(item),
-          )}
-          onAdd={(item) => onChange({ amenities: [...value.amenities, item] })}
+        <AmenityPicker
+          value={value.amenities}
+          onChange={(amenities) => onChange({ amenities })}
         />
-        <h3 className="mt-4 text-sm font-bold text-ink">Included services</h3>
-        <div className="mt-2.5">
-          <EditableChips
-            items={value.services}
-            onRemove={(item) =>
-              onChange({
-                services: value.services.filter((entry) => entry !== item),
-              })
-            }
-          />
-        </div>
-        <AddMenu
-          label="Add service"
-          options={(options?.services ?? serviceOptions).filter(
-            (item) => !value.services.includes(item),
-          )}
-          onAdd={(item) => onChange({ services: [...value.services, item] })}
-        />
-      </Section>
-
-      <Section title="Accommodation rules">
-        <EditableChips
-          items={value.rules}
-          onRemove={(item) =>
-            onChange({ rules: value.rules.filter((entry) => entry !== item) })
-          }
-        />
-        <AddMenu
-          label="Add rule"
-          options={(options?.rules ?? ruleOptions).filter(
-            (item) => !value.rules.includes(item),
-          )}
-          onAdd={(item) => onChange({ rules: [...value.rules, item] })}
-        />
-        <Note tone="info" title="Property rules" className="mt-4">
-          Inherited house rules are managed in Property Settings. Paid extras
-          follow the existing charge review.
-        </Note>
       </Section>
 
       <Section title="Listing photos">
         <p className="-mt-2 text-xs text-ink-muted">
-          {plural(photos.length, "photo")} saved · {minPhotos}–{maxPhotos}{" "}
-          photos required for a complete listing
+          {plural(images.length, "photo")} saved
         </p>
         <ul className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
-          {photos.slice(0, 3).map((photo) => (
-            <li key={photo.id}>
+          {images.slice(0, 3).map((url, index) => (
+            <li key={`${url}-${index}`}>
               <PhotoCard
-                photo={photo}
+                url={url}
+                label={photoLabel(index)}
                 onRemove={() =>
-                  setPhotos(photos.filter((item) => item.id !== photo.id))
+                  onChange({
+                    images: images.filter((_, position) => position !== index),
+                  })
                 }
               />
             </li>
           ))}
           <li>
             <AddPhotoTile
-              onAdd={(photo) =>
-                setPhotos(placePhoto(photos, basePhotos, photo))
-              }
+              count={images.length}
+              onAdd={(urls) => onChange({ images: [...images, ...urls] })}
             />
           </li>
         </ul>
         <p className="mt-2.5 text-xs text-ink-muted">
-          Showing {plural(Math.min(photos.length, 3), "photo")}. Use the gallery
+          Showing {plural(Math.min(images.length, 3), "photo")}. Use the gallery
           to browse and manage the complete set.
         </p>
-        {photoError ? <PhotoRequirementError count={photos.length} /> : null}
+        <FieldError id="images-error" message={fieldError(error, "images")} />
         <div className="mt-3">{managePhotos}</div>
       </Section>
 
@@ -647,15 +679,16 @@ export function RoomTypeFormFields({
                       id="nightly-rate"
                       type="number"
                       min={1}
+                      required
                       inputMode="numeric"
-                      value={numbers.rate}
+                      value={value.nightlyRate}
                       placeholder="0"
-                      aria-invalid={Boolean(errors.rate)}
+                      aria-invalid={Boolean(rateMessage)}
                       aria-describedby={
-                        errors.rate ? "nightly-rate-error" : undefined
+                        rateMessage ? "nightly-rate-error" : undefined
                       }
                       onChange={(event) =>
-                        setNumber("rate", "nightlyRate", event.target.value)
+                        onChange({ nightlyRate: event.target.value })
                       }
                       className={cn(
                         fieldInput,
@@ -663,17 +696,64 @@ export function RoomTypeFormFields({
                       )}
                     />
                   </div>
-                  <FieldError id="nightly-rate-error" message={errors.rate} />
+                  <FieldError id="nightly-rate-error" message={rateMessage} />
                 </div>
               ) : (
-                formatNaira(value.nightlyRate)
+                (formatMoney(value.nightlyRate, currency) ?? "—")
               )}
             </dd>
           </div>
           <div className="flex items-center justify-between gap-4 py-2.5 text-[13px]">
-            <dt className="text-ink-muted">Minimum stay</dt>
-            <dd className="font-semibold text-ink">{formatNights(minStay)}</dd>
+            <dt className="text-ink-muted">
+              {mode === "add" ? (
+                <label htmlFor="weekend-rate">Weekend nightly rate</label>
+              ) : (
+                "Weekend nightly rate"
+              )}
+            </dt>
+            <dd className="font-semibold text-ink">
+              {mode === "add" ? (
+                <div className="flex flex-col items-end">
+                  <div className="flex items-center gap-1.5">
+                    <span aria-hidden="true">₦</span>
+                    <input
+                      id="weekend-rate"
+                      type="number"
+                      min={1}
+                      inputMode="numeric"
+                      value={value.weekendRate}
+                      placeholder="0"
+                      aria-invalid={Boolean(weekendMessage)}
+                      aria-describedby={
+                        weekendMessage ? "weekend-rate-error" : undefined
+                      }
+                      onChange={(event) =>
+                        onChange({ weekendRate: event.target.value })
+                      }
+                      className={cn(
+                        fieldInput,
+                        "h-9 w-32 text-right font-semibold",
+                      )}
+                    />
+                  </div>
+                  <FieldError
+                    id="weekend-rate-error"
+                    message={weekendMessage}
+                  />
+                </div>
+              ) : (
+                (formatMoney(value.weekendRate, currency) ?? "—")
+              )}
+            </dd>
           </div>
+          {typeof minStayNights === "number" ? (
+            <div className="flex items-center justify-between gap-4 py-2.5 text-[13px]">
+              <dt className="text-ink-muted">Minimum stay</dt>
+              <dd className="font-semibold text-ink">
+                {plural(minStayNights, "night")}
+              </dd>
+            </div>
+          ) : null}
           <div className="flex items-center justify-between gap-4 py-2.5 text-[13px]">
             <dt className="text-ink-muted">Guest terms</dt>
             <dd>
@@ -700,30 +780,50 @@ export function RoomTypeFormFields({
   );
 }
 
+export function guestCapacity(
+  form: Pick<OfferForm, "adults" | "children" | "maximumGuests">,
+) {
+  const parts = [
+    form.adults.trim() ? plural(Number(form.adults), "adult") : null,
+    form.children.trim()
+      ? plural(Number(form.children), "child", "children")
+      : null,
+  ].filter(Boolean);
+  if (parts.length) return parts.join(" + ");
+  return form.maximumGuests.trim()
+    ? plural(Number(form.maximumGuests), "guest")
+    : "—";
+}
+
+export function bedSummary(form: Pick<OfferForm, "beds">) {
+  const rows = form.beds.filter((bed) => bed.type.trim());
+  if (!rows.length) return "—";
+  return rows
+    .map((bed) => `${Number(bed.quantity) || 1} × ${bed.type.trim()}`)
+    .join(", ");
+}
+
 export function AccommodationSummary({
-  details,
+  value,
   registered,
   fallbackName,
+  status,
   registeredLabel = "Registered rooms",
 }: {
-  details: RoomTypeDetails;
+  value: OfferForm;
   registered: number;
   fallbackName: string;
+  status?: { label: string; tone: PillTone } | null;
   registeredLabel?: string;
 }) {
-  const statusLabel =
-    details.status === "active"
-      ? "Active"
-      : details.status === "draft"
-        ? "Draft"
-        : "Inactive";
   return (
     <section className="rounded-xl border border-brand-500/15 bg-brand-50/70 p-4 sm:p-5">
       <h2 className="text-lg font-bold text-ink">Accommodation summary</h2>
       <div className="mt-3 aspect-[16/10] w-full overflow-hidden rounded-lg bg-surface">
-        {details.photos[0] ? (
+        {value.images[0] ? (
           <TypePhoto
-            photo={details.photos[0]}
+            url={value.images[0]}
+            alt={value.name || fallbackName}
             sizes="300px"
             className="size-full"
           />
@@ -736,37 +836,41 @@ export function AccommodationSummary({
       <SummaryRows
         className="mt-2"
         rows={[
-          { label: "Offer", value: details.name.trim() || fallbackName },
-          {
-            label: "Guest capacity",
-            value:
-              Number.isFinite(details.maxAdults) &&
-              Number.isFinite(details.maxChildren)
-                ? guestCapacity(details)
-                : "—",
-          },
-          {
-            label: "Bed configuration",
-            value: Number.isFinite(details.bedCount)
-              ? bedConfiguration({
-                  ...details,
-                  extraBedCount: Number.isFinite(details.extraBedCount)
-                    ? details.extraBedCount
-                    : 0,
-                })
-              : "—",
-          },
+          { label: "Offer", value: value.name.trim() || fallbackName },
+          { label: "Guest capacity", value: guestCapacity(value) },
+          { label: "Bed configuration", value: bedSummary(value) },
           { label: registeredLabel, value: registered },
-          {
-            label: "Listing status",
-            value: (
-              <Pill tone={details.status === "active" ? "green" : "gray"}>
-                {statusLabel}
-              </Pill>
-            ),
-          },
+          ...(status
+            ? [
+                {
+                  label: "Listing status",
+                  value: <Pill tone={status.tone}>{status.label}</Pill>,
+                },
+              ]
+            : []),
         ]}
       />
     </section>
   );
+}
+
+export function offerStatus(
+  offer: Pick<Offer, "status" | "isActive">,
+): { label: string; tone: PillTone } | null {
+  if (offer.status) {
+    const tone: PillTone =
+      offer.status === "ACTIVE"
+        ? "green"
+        : offer.status === "RETIRED"
+          ? "red"
+          : "gray";
+    return {
+      label: offer.status.charAt(0) + offer.status.slice(1).toLowerCase(),
+      tone,
+    };
+  }
+  if (offer.isActive === undefined) return null;
+  return offer.isActive
+    ? { label: "Active", tone: "green" }
+    : { label: "Inactive", tone: "gray" };
 }

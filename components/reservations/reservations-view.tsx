@@ -1,50 +1,64 @@
 "use client";
 
 import { useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { FileClock, Plus, Search, X } from "lucide-react";
 import Link from "next/link";
 import { buttonClasses } from "@/components/ui/button";
-import { queryReservations } from "@/lib/data/query-reservations";
+import { LoadError } from "@/components/ui/load-error";
+import { PageSpinner } from "@/components/ui/page-spinner";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { humanize } from "@/lib/api/labels";
 import {
-  filterGroups,
-  reservationTabs,
-  type DateFilter,
-  type FilterValues,
-  type Reservation,
-  type ReservationTabId,
-} from "@/lib/data/reservations";
-import type { RoomTypeAvailability } from "@/lib/data/room-types";
+  readReservation,
+  reservationKeys,
+  reservationStatuses,
+  reservationsApi,
+  type ReservationQuery,
+  type ReservationStatus,
+} from "@/lib/api/reservations";
+import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
 import { cn } from "@/lib/utils/cn";
+import { addDays, toDateKey } from "@/lib/utils/dates";
 import { CalendarView } from "./calendar/calendar-view";
-import { DatesMenu, formatDateFilter } from "./dates-menu";
-import { FiltersMenu, countFilters, emptyFilters } from "./filters-menu";
+import { DatesMenu, formatDateFilter, type DateFilter } from "./dates-menu";
+import {
+  FiltersMenu,
+  countFilters,
+  emptyFilters,
+  useFilterGroups,
+  type FilterValues,
+} from "./filters-menu";
 import { ReservationsEmpty } from "./reservations-empty";
 import { ReservationsNoResults } from "./reservations-no-results";
 import { Pagination } from "./pagination";
 import { ReservationsTable } from "./reservations-table";
-import { SortMenu } from "./sort-menu";
+import { useOffers } from "./use-offers";
 import { ViewToggle, type ReservationView } from "./view-toggle";
 
 const pageSize = 10;
 
-type ReservationsViewProps = {
-  propertyId: string;
-  reservations: Reservation[];
-  roomTypes: RoomTypeAvailability[];
-};
+type ReservationTabId = "all" | ReservationStatus;
 
-export function ReservationsView({
-  propertyId,
-  reservations,
-  roomTypes,
-}: ReservationsViewProps) {
+const reservationTabs: { id: ReservationTabId; label: string }[] = [
+  { id: "all", label: "All reservations" },
+  ...reservationStatuses.map((status) => ({
+    id: status,
+    label: humanize(status),
+  })),
+];
+
+export function ReservationsView() {
+  const { propertyId, routeKey, can } = useWorkspace();
   const [view, setView] = useState<ReservationView>("list");
   const [activeTab, setActiveTab] = useState<ReservationTabId>("all");
   const [search, setSearch] = useState("");
   const [dates, setDates] = useState<DateFilter | null>(null);
   const [filters, setFilters] = useState<FilterValues>(emptyFilters);
-  const [sort, setSort] = useState("newest");
   const [page, setPage] = useState(1);
+  const debouncedSearch = useDebouncedValue(search.trim(), 300);
+  const offers = useOffers();
+  const filterGroups = useFilterGroups();
 
   const withFirstPage =
     <T,>(setter: (value: T) => void) =>
@@ -56,18 +70,27 @@ export function ReservationsView({
   const changeSearch = withFirstPage(setSearch);
   const changeDates = withFirstPage(setDates);
   const changeFilters = withFirstPage(setFilters);
-  const changeSort = withFirstPage(setSort);
 
-  const results = queryReservations(reservations, {
-    tab: activeTab,
-    search,
-    dates,
-    filters,
-    sort,
+  const query: ReservationQuery = {
+    page,
+    pageSize,
+    status: activeTab === "all" ? undefined : activeTab,
+    source: filters.source ?? undefined,
+    search: debouncedSearch || undefined,
+    from: dates ? toDateKey(dates.start) : undefined,
+    to: dates ? toDateKey(addDays(dates.end, 1)) : undefined,
+  };
+  const reservations = useQuery({
+    queryKey: reservationKeys.list(propertyId, query),
+    queryFn: () => reservationsApi.list(propertyId, query),
+    placeholderData: keepPreviousData,
+    enabled: view === "list",
   });
-  const pageCount = Math.max(1, Math.ceil(results.length / pageSize));
+
+  const pageResults = (reservations.data?.items ?? []).map(readReservation);
+  const total = reservations.data?.pagination.total ?? 0;
+  const pageCount = Math.max(1, reservations.data?.pagination.totalPages ?? 1);
   const firstIndex = (page - 1) * pageSize;
-  const pageResults = results.slice(firstIndex, firstIndex + pageSize);
 
   const hasSearch = search.trim().length > 0;
   const filterCount = countFilters(filters) + (dates ? 1 : 0);
@@ -116,29 +139,31 @@ export function ReservationsView({
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <Link
-            href={`/properties/${propertyId}/reservations/records`}
+            href={`/properties/${routeKey}/reservations/records`}
             className="flex h-11 items-center gap-2 rounded-lg border border-line bg-surface px-4 text-[13px] font-semibold whitespace-nowrap text-ink transition-colors hover:border-line-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30"
           >
             <FileClock className="size-4 text-ink-muted" strokeWidth={1.75} />
             Cancellation &amp; no-show records
           </Link>
           <ViewToggle value={view} onChange={setView} />
-          <Link
-            href={`/properties/${propertyId}/reservations/new`}
-            className={buttonClasses({
-              size: "sm",
-              className: "px-5 text-sm font-semibold",
-            })}
-          >
-            <Plus className="size-4" aria-hidden="true" />
-            Create reservation
-          </Link>
+          {can("reservations.write") ? (
+            <Link
+              href={`/properties/${routeKey}/reservations/new`}
+              className={buttonClasses({
+                size: "sm",
+                className: "px-5 text-sm font-semibold",
+              })}
+            >
+              <Plus className="size-4" aria-hidden="true" />
+              Create reservation
+            </Link>
+          ) : null}
         </div>
       </header>
 
       {view === "calendar" ? (
         <div className="mt-6 border-t border-line pt-5">
-          <CalendarView reservations={reservations} roomTypes={roomTypes} />
+          <CalendarView />
         </div>
       ) : (
         <>
@@ -198,7 +223,6 @@ export function ReservationsView({
             <div className="relative flex flex-wrap gap-2.5">
               <DatesMenu value={dates} onChange={changeDates} />
               <FiltersMenu values={filters} onChange={changeFilters} />
-              <SortMenu value={sort} onChange={changeSort} />
             </div>
           </div>
 
@@ -227,35 +251,48 @@ export function ReservationsView({
           ) : null}
 
           <div className="mt-4">
-            <ReservationsTable
-              reservations={pageResults}
-              empty={
-                hasSearch || filterCount ? (
-                  <ReservationsNoResults
-                    hasSearch={hasSearch}
-                    filterCount={filterCount}
-                    onClear={clearAll}
-                  />
-                ) : (
-                  <ReservationsEmpty />
-                )
-              }
-            />
-            {results.length ? (
-              <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-                <p className="text-[13px] text-ink-muted">
-                  Showing {firstIndex + 1}–{firstIndex + pageResults.length} of{" "}
-                  {results.length} reservations
-                </p>
-                {pageCount > 1 ? (
-                  <Pagination
-                    page={page}
-                    pageCount={pageCount}
-                    onChange={setPage}
-                  />
+            {reservations.isPending ? (
+              <PageSpinner />
+            ) : reservations.isError && !reservations.data ? (
+              <LoadError
+                error={reservations.error}
+                onRetry={() => reservations.refetch()}
+                retrying={reservations.isFetching}
+              />
+            ) : (
+              <>
+                <ReservationsTable
+                  reservations={pageResults}
+                  offers={offers.data ?? []}
+                  empty={
+                    hasSearch || filterCount ? (
+                      <ReservationsNoResults
+                        hasSearch={hasSearch}
+                        filterCount={filterCount}
+                        onClear={clearAll}
+                      />
+                    ) : (
+                      <ReservationsEmpty />
+                    )
+                  }
+                />
+                {total ? (
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+                    <p className="text-[13px] text-ink-muted">
+                      Showing {firstIndex + 1}–{firstIndex + pageResults.length}{" "}
+                      of {total} reservations
+                    </p>
+                    {pageCount > 1 ? (
+                      <Pagination
+                        page={page}
+                        pageCount={pageCount}
+                        onChange={setPage}
+                      />
+                    ) : null}
+                  </div>
                 ) : null}
-              </div>
-            ) : null}
+              </>
+            )}
           </div>
         </>
       )}

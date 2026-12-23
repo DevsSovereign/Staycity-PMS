@@ -10,20 +10,27 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import Link from "next/link";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import type {
+  InventoryOverview,
+  Offer,
+  SellingState,
+  Space,
+} from "@/lib/api/inventory";
 import {
-  currentBlock,
-  dayLabel,
-  dispositionColors,
-  dispositionLabels,
-  dispositionOf,
-  dispositionOrder,
-  tally,
-  unitReasonShort,
-  type UnitDisposition,
-  type UnitModel,
-} from "@/lib/data/unit-records";
+  offerName,
+  overviewCounts,
+  overviewOfferCounts,
+  overviewTotal,
+  spaceConditionLabel,
+  useAllSpaces,
+  useInventoryOverview,
+  useOffers,
+  type DispositionCounts,
+} from "@/lib/rooms/inventory";
+import { compareRoomNames } from "@/lib/rooms/format";
 import { cn } from "@/lib/utils/cn";
-import { addDays, parseDateKey, toDateKey } from "@/lib/utils/dates";
+import { LoadError } from "../ui/load-error";
 import { PageSpinner } from "../ui/page-spinner";
 import { focusRing } from "../maintenance/maintenance-parts";
 import {
@@ -34,14 +41,52 @@ import {
   smallOutlineButton,
   type PillTone,
 } from "./type-parts";
-import {
-  PageHeader,
-  PageShell,
-  offerWords,
-  unitHrefs,
-  useUnitContext,
-  type UnitContext,
-} from "./unit-parts";
+import { PageHeader, PageShell, unitHrefs, wordsFor } from "./unit-parts";
+
+export type UnitDisposition = "occupied" | "ready" | "not-ready" | "blocked";
+
+export const dispositionOrder: UnitDisposition[] = [
+  "occupied",
+  "ready",
+  "not-ready",
+  "blocked",
+];
+
+export const dispositionLabels: Record<UnitDisposition, string> = {
+  occupied: "Occupied",
+  ready: "Vacant · Ready",
+  "not-ready": "Vacant · Not ready",
+  blocked: "Vacant · Blocked",
+};
+
+export const dispositionColors: Record<UnitDisposition, string> = {
+  occupied: "#2a78d6",
+  ready: "#1fa855",
+  "not-ready": "#e8a317",
+  blocked: "#d64545",
+};
+
+const stateOf: Record<UnitDisposition, SellingState> = {
+  occupied: "OCCUPIED",
+  ready: "VACANT_READY",
+  "not-ready": "VACANT_NOT_READY",
+  blocked: "VACANT_BLOCKED",
+};
+
+export function dispositionOf(space: Pick<Space, "sellingState">) {
+  return (
+    dispositionOrder.find((key) => stateOf[key] === space.sellingState) ?? null
+  );
+}
+
+function toUnitCounts(counts: DispositionCounts) {
+  return {
+    occupied: counts.occupied,
+    ready: counts.ready,
+    "not-ready": counts.notReady,
+    blocked: counts.blocked,
+  } satisfies Record<UnitDisposition, number>;
+}
 
 export function UnitStat({
   icon: Icon,
@@ -175,107 +220,104 @@ type AttentionItem = {
   key: string;
   unit: string;
   label: string;
-  tone?: PillTone;
-  sub?: string;
+  tone: PillTone;
   href: string;
   action: string;
 };
 
-function attentionItems(
-  propertyId: string,
-  model: UnitModel,
-  { data, today }: UnitContext,
-): AttentionItem[] {
+const conditionTones: Record<string, PillTone> = {
+  DIRTY: "amber",
+  CLEAN: "blue",
+  NOT_ASSESSED: "gray",
+};
+
+function attentionItems(propertyId: string, spaces: Space[]): AttentionItem[] {
   const hrefs = unitHrefs(propertyId);
-  const horizon = toDateKey(addDays(parseDateKey(today), 7));
-  const rows: AttentionItem[] = [];
-  [...data.units]
-    .sort((a, b) => a.id.localeCompare(b.id))
-    .forEach((unit) => {
-      const disposition = dispositionOf(data, unit, today);
-      const block = currentBlock(unit, today);
-      if (disposition === "blocked" && block) {
-        rows.push({
-          key: `${unit.id}-block`,
-          unit: unit.id,
-          label: unitReasonShort[block.reason],
-          tone: "red",
-          href: unit.issue ? hrefs.maintenance : hrefs.blocks,
-          action: unit.issue ? "View issue" : "View block",
-        });
-        return;
-      }
-      if (disposition === "not-ready") {
-        rows.push({
-          key: `${unit.id}-condition`,
-          unit: unit.id,
-          label:
-            unit.condition === "dirty"
-              ? "Dirty"
-              : unit.condition === "clean"
+  return [...spaces]
+    .sort((a, b) => compareRoomNames(a.identifier, b.identifier))
+    .flatMap((space): AttentionItem[] => {
+      const disposition = dispositionOf(space);
+      if (disposition === "blocked")
+        return [
+          {
+            key: `${space.id}-block`,
+            unit: space.identifier,
+            label: space.currentBlock?.reason || "Blocked",
+            tone: "red",
+            href: hrefs.blocks,
+            action: "View block",
+          },
+        ];
+      if (disposition === "not-ready")
+        return [
+          {
+            key: `${space.id}-condition`,
+            unit: space.identifier,
+            label:
+              space.condition === "CLEAN"
                 ? "Inspection"
-                : "Not assessed",
-          tone:
-            unit.condition === "dirty"
-              ? "amber"
-              : unit.condition === "clean"
-                ? "blue"
-                : "gray",
-          href: hrefs.housekeeping,
-          action: "View housekeeping",
-        });
-      }
-      if (model === "distinct") {
-        const arrival = data.stays.find(
-          (stay) =>
-            stay.unitId === unit.id &&
-            stay.status === "confirmed" &&
-            stay.checkIn >= today &&
-            stay.checkIn <= horizon,
-        );
-        const offer = data.offers.find((item) => item.id === unit.offerId);
-        if (arrival && offer) {
-          rows.push({
-            key: `${unit.id}-arrival`,
-            unit: unit.id,
-            label: `${offer.name.split(" ")[0]} arrival · ${dayLabel(arrival.checkIn)}`,
-            sub: `${arrival.reference} · Confirmed for ${unit.id}`,
-            href: hrefs.reservations,
-            action: "View reservation",
-          });
-        }
-      }
+                : spaceConditionLabel(space),
+            tone: conditionTones[space.condition] ?? "gray",
+            href: hrefs.housekeeping,
+            action: "View housekeeping",
+          },
+        ];
+      return [];
     });
-  return rows;
 }
 
-export function UnitsOverview({
-  propertyId,
-  model,
-}: {
-  propertyId: string;
-  model: UnitModel;
-}) {
-  const context = useUnitContext(model);
-  if (!context) return <PageSpinner />;
-  return <OverviewView propertyId={propertyId} model={model} {...context} />;
+export function UnitsOverview({ propertyId }: { propertyId: string }) {
+  const overview = useInventoryOverview();
+  const offers = useOffers();
+  const spaces = useAllSpaces();
+  const failed = overview.error ?? offers.error ?? spaces.error;
+  if (failed)
+    return (
+      <LoadError
+        error={failed}
+        onRetry={() => {
+          if (overview.error) overview.refetch();
+          if (offers.error) offers.refetch();
+          if (spaces.error) spaces.refetch();
+        }}
+        retrying={overview.isFetching || offers.isFetching || spaces.isFetching}
+      />
+    );
+  if (!overview.data || !offers.data || !spaces.data) return <PageSpinner />;
+  return (
+    <OverviewView
+      propertyId={propertyId}
+      overview={overview.data}
+      offers={offers.data}
+      spaces={spaces.data}
+    />
+  );
 }
 
 function OverviewView({
   propertyId,
-  model,
-  today,
-  data,
+  overview,
+  offers,
+  spaces,
 }: {
   propertyId: string;
-  model: UnitModel;
-} & UnitContext) {
+  overview: InventoryOverview;
+  offers: Offer[];
+  spaces: Space[];
+}) {
+  const { property } = useWorkspace();
   const hrefs = unitHrefs(propertyId);
-  const words = offerWords[model];
-  const counts = tally(data, data.units, today);
-  const total = data.units.length;
+  const words = wordsFor(offers);
+  const pool = words.one === "Unit type";
+  const counts = toUnitCounts(overviewCounts(overview));
+  const total = overviewTotal(overview);
   const percent = total ? Math.round((counts.occupied / total) * 100) : 0;
-  const attention = attentionItems(propertyId, model, { data, today });
+  const attention = attentionItems(propertyId, spaces);
+  const byOffer = overview.offers ?? [];
+  const nameOf = (offerId: string, fallback: string) => {
+    const match = offers.find((offer) => offer.id === offerId);
+    return match ? offerName(match) : fallback;
+  };
   const tiles = [
     { label: words.many, href: hrefs.offers },
     { label: "Physical units", href: hrefs.physical },
@@ -284,7 +326,6 @@ function OverviewView({
     { label: "Rates & restrictions", href: hrefs.rates },
     { label: "Promotions & discounts", href: hrefs.promotions },
   ];
-
   return (
     <PageShell>
       <Breadcrumb items={[{ label: "Rooms & Inventory" }]} />
@@ -358,7 +399,7 @@ function OverviewView({
             Availability depends on dates
           </p>
           <p className="mt-1 text-xs text-ink-muted">
-            {model === "distinct"
+            {!pool
               ? "Guests reserve the exact unit. The booking retains that unit's identity. Use the calendar to check availability across the entire stay."
               : "Guests reserve a quantity from this pool. Check capacity across the entire stay. At check-in, allocate a compatible Ready unit."}
           </p>
@@ -407,28 +448,27 @@ function OverviewView({
                 </tr>
               </thead>
               <tbody>
-                {data.offers.map((offer) => {
-                  const units = data.units.filter(
-                    (unit) => unit.offerId === offer.id,
+                {byOffer.map((row) => {
+                  const offerCounts = toUnitCounts(
+                    overviewOfferCounts(row, spaces),
                   );
-                  const offerCounts = tally(data, units, today);
                   return (
                     <tr
-                      key={offer.id}
+                      key={row.offerId}
                       className="border-b border-line last:border-b-0"
                     >
                       <td className="px-3 py-3">
                         <Link
-                          href={hrefs.offer(offer.id)}
+                          href={hrefs.offer(row.offerId)}
                           className={cn(
                             "rounded font-semibold text-brand-600 hover:text-brand-700",
                             focusRing,
                           )}
                         >
-                          {offer.name}
+                          {nameOf(row.offerId, row.name)}
                         </Link>
                       </td>
-                      <td className="px-3 py-3 text-ink">{units.length}</td>
+                      <td className="px-3 py-3 text-ink">{row.registered}</td>
                       <td className="px-3 py-3 text-ink">
                         {offerCounts.occupied}
                       </td>
@@ -444,6 +484,17 @@ function OverviewView({
                     </tr>
                   );
                 })}
+                {byOffer.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={6}
+                      className="px-3 py-8 text-center text-xs text-ink-muted"
+                    >
+                      No {words.many.toLowerCase()} are set up at{" "}
+                      {property.name} yet.
+                    </td>
+                  </tr>
+                ) : null}
               </tbody>
             </table>
           </div>
@@ -464,7 +515,7 @@ function OverviewView({
                     Unit
                   </th>
                   <th scope="col" className="px-3 py-2.5 font-semibold">
-                    {model === "distinct" ? "Condition / event" : "Condition"}
+                    Condition
                   </th>
                   <th
                     scope="col"
@@ -484,16 +535,7 @@ function OverviewView({
                       {item.unit}
                     </td>
                     <td className="px-3 py-3 align-top text-ink">
-                      {item.tone ? (
-                        <Pill tone={item.tone}>{item.label}</Pill>
-                      ) : (
-                        item.label
-                      )}
-                      {item.sub ? (
-                        <span className="mt-1.5 block text-[11px] text-ink-muted">
-                          {item.sub}
-                        </span>
-                      ) : null}
+                      <Pill tone={item.tone}>{item.label}</Pill>
                     </td>
                     <td className="px-3 py-3 align-top">
                       <Link href={item.href} className={linkClasses}>

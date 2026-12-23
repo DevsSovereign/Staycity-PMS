@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
-import { PropertyCard } from "@/components/properties/property-card";
+import { PropertyList } from "@/components/properties/property-list";
 import { WorkspaceHeader } from "@/components/properties/workspace-header";
-import { properties } from "@/lib/data/properties";
 
 export const metadata: Metadata = {
   title: "Choose a property",
@@ -20,13 +19,7 @@ export default function ChoosePropertyPage() {
           </p>
         </header>
 
-        <ul className="mt-11 flex flex-col gap-5">
-          {properties.map((property) => (
-            <li key={property.id}>
-              <PropertyCard property={property} />
-            </li>
-          ))}
-        </ul>
+        <PropertyList />
 
         <p className="mt-8 text-center text-sm text-ink-muted">
           Only properties you have access to appear here.

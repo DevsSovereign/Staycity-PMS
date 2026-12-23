@@ -4,32 +4,37 @@ import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowRight, Bell, X } from "lucide-react";
 import Link from "next/link";
+import { useQuery } from "@tanstack/react-query";
+import { FormAlert } from "@/components/ui/form-alert";
+import { LoadError } from "@/components/ui/load-error";
+import { PageSpinner } from "@/components/ui/page-spinner";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
 import {
-  markAllNotificationsRead,
-  markNotificationRead,
-  useNotifications,
-  type PmsNotification,
-} from "@/lib/notifications/notification-store";
+  notificationKeys,
+  notificationsApi,
+  unreadOf,
+  type NotificationQuery,
+} from "@/lib/api/notifications";
 import { cn } from "@/lib/utils/cn";
 import {
   KindIcon,
   TagPill,
-  filterByTab,
   focusRing,
   groupByDay,
   notificationTabs,
   stampLabel,
+  toNotificationView,
+  useMarkNotificationsRead,
   type NotificationTabId,
+  type NotificationView,
 } from "./notification-parts";
 
 function NotificationItem({
   item,
-  propertyId,
-  onNavigate,
+  onOpen,
 }: {
-  item: PmsNotification;
-  propertyId: string;
-  onNavigate: () => void;
+  item: NotificationView;
+  onOpen: () => void;
 }) {
   return (
     <li
@@ -39,35 +44,36 @@ function NotificationItem({
       )}
     >
       <div className="flex items-start gap-3">
-        <KindIcon kind={item.kind} />
+        <KindIcon category={item.category} />
         <div className="min-w-0 flex-1">
           <div className="flex items-start justify-between gap-3">
             <p className="text-[13px] font-semibold text-ink">
               {item.title}
               {!item.read ? <span className="sr-only"> (unread)</span> : null}
             </p>
-            <TagPill tag={item.tag} />
+            {item.tag ? <TagPill tag={item.tag} /> : null}
           </div>
-          <p className="mt-1 text-xs leading-relaxed text-ink-muted">
-            {item.message}
-          </p>
+          {item.message ? (
+            <p className="mt-1 text-xs leading-relaxed text-ink-muted">
+              {item.message}
+            </p>
+          ) : null}
           <p className="mt-1 text-[11px] text-ink-muted">{stampLabel(item)}</p>
         </div>
       </div>
-      <Link
-        href={`/properties/${propertyId}/${item.link.path}`}
-        onClick={() => {
-          markNotificationRead(propertyId, item.id);
-          onNavigate();
-        }}
-        className={cn(
-          "mt-3 flex w-fit items-center gap-1.5 rounded text-xs font-semibold text-brand-600 hover:text-brand-700",
-          focusRing,
-        )}
-      >
-        {item.link.label}
-        <ArrowRight className="size-3.5" aria-hidden="true" />
-      </Link>
+      {item.link ? (
+        <Link
+          href={item.link.href}
+          onClick={onOpen}
+          className={cn(
+            "mt-3 flex w-fit items-center gap-1.5 rounded text-xs font-semibold text-brand-600 hover:text-brand-700",
+            focusRing,
+          )}
+        >
+          {item.link.label}
+          <ArrowRight className="size-3.5" aria-hidden="true" />
+        </Link>
+      ) : null}
     </li>
   );
 }
@@ -75,20 +81,41 @@ function NotificationItem({
 const panelLimit = 6;
 
 type NotificationsPanelProps = {
-  propertyId: string;
+  propertyId?: string;
   onClose: () => void;
 };
 
-export function NotificationsPanel({
-  propertyId,
-  onClose,
-}: NotificationsPanelProps) {
+export function NotificationsPanel({ onClose }: NotificationsPanelProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [closing, setClosing] = useState(false);
   const titleId = useId();
-  const notifications = useNotifications(propertyId);
+  const { propertyId, routeKey } = useWorkspace();
   const [tab, setTab] = useState<NotificationTabId>("all");
-  const unread = notifications.filter((item) => !item.read).length;
+  const query: NotificationQuery = {
+    page: 1,
+    pageSize: panelLimit,
+    unreadOnly: tab === "unread" ? true : undefined,
+  };
+  const listQuery = useQuery({
+    queryKey: notificationKeys.list(propertyId, query),
+    queryFn: () => notificationsApi.list(propertyId, query),
+  });
+  const listUnread = unreadOf(listQuery.data);
+  const unreadQuery = useQuery({
+    queryKey: notificationKeys.unread(propertyId),
+    queryFn: () =>
+      notificationsApi.list(propertyId, { unreadOnly: true, pageSize: 1 }),
+    enabled: listQuery.isSuccess && listUnread === undefined,
+  });
+  const markRead = useMarkNotificationsRead();
+  const unread =
+    listUnread ??
+    unreadOf(unreadQuery.data) ??
+    unreadQuery.data?.pagination.total ??
+    0;
+  const items = (listQuery.data?.items ?? []).map((item) =>
+    toNotificationView(item, routeKey),
+  );
 
   const requestClose = () => {
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
@@ -116,9 +143,9 @@ export function NotificationsPanel({
     };
   }, []);
 
-  const groups = groupByDay(
-    filterByTab(notifications, tab).slice(0, panelLimit),
-  );
+  const groups = groupByDay(items);
+  const verifiedEmpty =
+    tab === "all" && listQuery.isSuccess && items.length === 0;
 
   return createPortal(
     <>
@@ -174,7 +201,15 @@ export function NotificationsPanel({
           </div>
         </div>
 
-        {notifications.length === 0 ? (
+        {listQuery.isPending ? (
+          <PageSpinner />
+        ) : listQuery.isError ? (
+          <LoadError
+            error={listQuery.error}
+            onRetry={() => listQuery.refetch()}
+            retrying={listQuery.isFetching}
+          />
+        ) : verifiedEmpty ? (
           <EmptyState />
         ) : (
           <>
@@ -208,8 +243,8 @@ export function NotificationsPanel({
               </div>
               <button
                 type="button"
-                onClick={() => markAllNotificationsRead(propertyId)}
-                disabled={unread === 0}
+                onClick={() => markRead.mutate({ all: true })}
+                disabled={unread === 0 || markRead.isPending}
                 className={cn(
                   "rounded text-xs font-semibold text-brand-600 hover:text-brand-700 disabled:pointer-events-none disabled:text-ink-muted",
                   focusRing,
@@ -219,6 +254,7 @@ export function NotificationsPanel({
               </button>
             </div>
 
+            <FormAlert error={markRead.error} className="mx-5 mt-3" />
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
               {groups.length === 0 ? (
                 <EmptyState />
@@ -233,8 +269,11 @@ export function NotificationsPanel({
                         <NotificationItem
                           key={item.id}
                           item={item}
-                          propertyId={propertyId}
-                          onNavigate={requestClose}
+                          onOpen={() => {
+                            if (!item.read)
+                              markRead.mutate({ notificationIds: [item.id] });
+                            requestClose();
+                          }}
                         />
                       ))}
                     </ul>
@@ -245,7 +284,7 @@ export function NotificationsPanel({
 
             <div className="border-t border-line p-4">
               <Link
-                href={`/properties/${propertyId}/notifications`}
+                href={`/properties/${routeKey}/notifications`}
                 onClick={requestClose}
                 className={cn(
                   "flex h-10 w-full items-center justify-center gap-1.5 rounded-lg border border-brand-500/50 text-[13px] font-semibold text-brand-600 transition-colors hover:bg-brand-50",

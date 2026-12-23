@@ -1,138 +1,160 @@
 "use client";
 
 import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, Percent, Search } from "lucide-react";
 import Link from "next/link";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
 import {
-  promotionState,
-  promotionStateLabels,
-  promotionStateOrder,
-  versionAt,
-  windowLabel,
-  type PromotionState,
-} from "@/lib/data/promotion-records";
-import type { ApprovedRoomType } from "@/lib/data/room-registration";
-import {
-  completeRegistration,
-  resetRegistration,
-  useSetupComplete,
-} from "@/lib/rooms/registration-store";
+  rateKeys,
+  ratesApi,
+  type Promotion,
+  type PromotionStatus,
+} from "@/lib/api/rates";
 import { cn } from "@/lib/utils/cn";
 import { Pagination } from "../reservations/pagination";
+import { LoadError } from "../ui/load-error";
 import { PageSpinner } from "../ui/page-spinner";
 import { SelectMenu } from "../ui/select-menu";
-import { CreatePromotion as SetupCreatePromotion } from "./create-promotion";
-import { Promotions as SetupPromotions } from "./promotions";
 import { PromotionForm } from "./promotion-form";
-import { PricingFrame, TableHead, cellClasses } from "./pricing-parts";
 import {
-  PromotionPill,
-  promotionHrefs,
-  usePromotionContext,
-} from "./promotion-parts";
+  PricingFrame,
+  TableHead,
+  cellClasses,
+  longDayLabel,
+  offerName,
+  stayRange,
+  useOffers,
+} from "./pricing-parts";
 import { outlineButton, primaryButton } from "./room-parts";
-import { SetupToggle } from "./rooms-overview";
-import { Note, cardClasses, linkClasses } from "./type-parts";
+import { Note, Pill, cardClasses, linkClasses } from "./type-parts";
 
-type Props = { propertyId: string; roomTypes: ApprovedRoomType[] };
+const statusLabels: Record<PromotionStatus, string> = {
+  DRAFT: "Draft",
+  SCHEDULED: "Scheduled",
+  ACTIVE: "Active",
+  ENDED: "Ended",
+};
 
-function Toggle({ propertyId, roomTypes, done }: Props & { done: boolean }) {
+const statusTones = {
+  DRAFT: "gray",
+  SCHEDULED: "blue",
+  ACTIVE: "green",
+  ENDED: "gray",
+} as const;
+
+export function PromotionStatusPill({ status }: { status: PromotionStatus }) {
   return (
-    <SetupToggle
-      complete={done}
-      onSetup={() => resetRegistration(propertyId)}
-      onComplete={() => completeRegistration(propertyId, roomTypes)}
-    />
+    <Pill tone={statusTones[status] ?? "gray"}>
+      {statusLabels[status] ?? status}
+    </Pill>
   );
 }
 
-export function PromotionsRoute({ propertyId, roomTypes }: Props) {
-  const done = useSetupComplete(propertyId, roomTypes);
-  return (
-    <>
-      {done ? (
-        <PromotionList propertyId={propertyId} roomTypes={roomTypes} />
-      ) : (
-        <SetupPromotions propertyId={propertyId} roomTypes={roomTypes} />
-      )}
-      <Toggle propertyId={propertyId} roomTypes={roomTypes} done={done} />
-    </>
-  );
+export function promotionLinks(routeKey: string) {
+  const rooms = `/properties/${routeKey}/rooms`;
+  const list = `${rooms}/promotions`;
+  return {
+    rooms,
+    list,
+    create: `${list}/new`,
+    editDraft: (id: string) => `${list}/new?edit=${id}`,
+    review: (id: string) => `${list}/review?promotion=${id}`,
+    preview: (id?: string) =>
+      id ? `${list}/preview?promotion=${id}` : `${list}/preview`,
+    detail: (id: string) => `${list}/${id}`,
+    edit: (id: string) => `${list}/${id}/edit`,
+    versions: (id: string) => `${list}/${id}/versions`,
+  };
 }
 
-export function NewPromotionRoute({
-  propertyId,
-  roomTypes,
-  editing,
-}: Props & { editing?: string }) {
-  const done = useSetupComplete(propertyId, roomTypes);
-  return (
-    <>
-      {done ? (
-        <PromotionForm
-          propertyId={propertyId}
-          roomTypes={roomTypes}
-          editing={editing}
-        />
-      ) : (
-        <SetupCreatePromotion propertyId={propertyId} roomTypes={roomTypes} />
-      )}
-      <Toggle propertyId={propertyId} roomTypes={roomTypes} done={done} />
-    </>
-  );
+export function windowText(from: string, to: string) {
+  if (from === to) return longDayLabel(from);
+  if (from.slice(0, 4) !== to.slice(0, 4))
+    return `${longDayLabel(from)} – ${longDayLabel(to)}`;
+  return stayRange(from, to);
+}
+
+export function minNightsLabel(minNights: number | null | undefined) {
+  return minNights
+    ? `${minNights} ${minNights === 1 ? "night" : "nights"} per room`
+    : "No minimum";
+}
+
+export function usePromotionOffers() {
+  const offers = useOffers();
+  const names = (ids: string[], promotion?: Promotion) =>
+    ids.map((id) => {
+      const own = promotion?.offers?.find((item) => item.id === id);
+      if (own) return own.name;
+      const offer = offers.data?.find((item) => item.id === id);
+      return offer ? offerName(offer) : id;
+    });
+  return { offers, names };
+}
+
+export function usePromotion(promotionId: string | undefined) {
+  const { propertyId } = useWorkspace();
+  return useQuery({
+    queryKey: rateKeys.promotion(propertyId, promotionId ?? ""),
+    queryFn: () => ratesApi.promotion(propertyId, promotionId!),
+    enabled: Boolean(promotionId),
+  });
+}
+
+export function PromotionsRoute() {
+  return <PromotionList />;
+}
+
+export function NewPromotionRoute({ editing }: { editing?: string }) {
+  return <PromotionForm editing={editing} />;
 }
 
 const statusOptions = [
   { value: "all", label: "All statuses" },
-  ...(["active", "scheduled", "draft", "ended"] as PromotionState[]).map(
-    (value) => ({ value, label: promotionStateLabels[value] }),
+  ...(["ACTIVE", "SCHEDULED", "DRAFT", "ENDED"] as PromotionStatus[]).map(
+    (value) => ({ value, label: statusLabels[value] }),
   ),
 ];
 
-const pageSize = 8;
+const pageSize = 20;
 
-function PromotionList({ propertyId, roomTypes }: Props) {
-  const { today, promotions, typeNames } = usePromotionContext(
-    propertyId,
-    roomTypes,
-  );
+function PromotionList() {
+  const { propertyId, routeKey, can } = useWorkspace();
+  const { names } = usePromotionOffers();
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
   const [page, setPage] = useState(1);
-  if (!today) return <PageSpinner />;
-  const hrefs = promotionHrefs(propertyId);
-
-  const rows = promotions
-    .map((promotion) => {
-      const terms = versionAt(promotion, today).terms;
-      return { promotion, terms, state: promotionState(promotion, today) };
-    })
-    .sort(
-      (a, b) =>
-        promotionStateOrder[a.state] - promotionStateOrder[b.state] ||
-        a.terms.bookingFrom.localeCompare(b.terms.bookingFrom) ||
-        a.promotion.reference.localeCompare(b.promotion.reference),
-    );
-  const query = search.trim().toLowerCase();
-  const filtered = rows.filter(
-    (row) =>
-      (!query ||
-        row.terms.name.toLowerCase().includes(query) ||
-        row.promotion.reference.toLowerCase().includes(query)) &&
-      (status === "all" || row.state === status),
+  const hrefs = promotionLinks(routeKey);
+  const query = {
+    page,
+    pageSize,
+    status: status === "all" ? undefined : (status as PromotionStatus),
+  };
+  const promotions = useQuery({
+    queryKey: rateKeys.promotions(propertyId, query),
+    queryFn: () => ratesApi.promotions(propertyId, query),
+  });
+  const canWrite = can("inventory.write");
+  const items = promotions.data?.items ?? [];
+  const verifiedEmpty =
+    status === "all" && promotions.data?.pagination.total === 0;
+  const term = search.trim().toLowerCase();
+  const visible = items.filter(
+    (item) =>
+      !term ||
+      item.name.toLowerCase().includes(term) ||
+      (item.reference ?? "").toLowerCase().includes(term),
   );
-  const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
-  const current = Math.min(page, pageCount);
-  const visible = filtered.slice((current - 1) * pageSize, current * pageSize);
 
-  const createButton = (
+  const createButton = canWrite ? (
     <Link
       href={hrefs.create}
       className={cn(primaryButton, "h-10 min-w-[160px] px-4 text-[13px]")}
     >
       Create promotion
     </Link>
-  );
+  ) : null;
 
   return (
     <PricingFrame
@@ -142,12 +164,14 @@ function PromotionList({ propertyId, roomTypes }: Props) {
       ]}
       title="Promotions & discounts"
       description={
-        rows.length
-          ? "Manage property-funded discounts for eligible accommodation bookings."
-          : "Create property-funded percentage discounts for eligible accommodations."
+        verifiedEmpty
+          ? "Create property-funded percentage discounts for eligible accommodations."
+          : "Manage property-funded discounts for eligible accommodation bookings."
       }
       action={
-        rows.length ? (
+        verifiedEmpty ? (
+          createButton
+        ) : (
           <div className="flex flex-wrap items-center gap-3">
             <Link
               href={hrefs.preview()}
@@ -157,12 +181,18 @@ function PromotionList({ propertyId, roomTypes }: Props) {
             </Link>
             {createButton}
           </div>
-        ) : (
-          createButton
         )
       }
     >
-      {rows.length === 0 ? (
+      {promotions.isPending ? (
+        <PageSpinner />
+      ) : promotions.error ? (
+        <LoadError
+          error={promotions.error}
+          onRetry={() => promotions.refetch()}
+          retrying={promotions.isFetching}
+        />
+      ) : verifiedEmpty ? (
         <section
           className={cn(
             cardClasses,
@@ -176,7 +206,7 @@ function PromotionList({ propertyId, roomTypes }: Props) {
           <p className="mt-1 text-[13px] text-ink-muted">
             Create a promotion for eligible direct and Marketplace bookings.
           </p>
-          <div className="mt-5">{createButton}</div>
+          {createButton ? <div className="mt-5">{createButton}</div> : null}
         </section>
       ) : (
         <section className={cn(cardClasses, "mt-5")}>
@@ -198,10 +228,7 @@ function PromotionList({ propertyId, roomTypes }: Props) {
                   id="promotion-search"
                   type="search"
                   value={search}
-                  onChange={(event) => {
-                    setSearch(event.target.value);
-                    setPage(1);
-                  }}
+                  onChange={(event) => setSearch(event.target.value)}
                   placeholder="Search by name or reference"
                   className="w-full bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-muted [&::-webkit-search-cancel-button]:hidden"
                 />
@@ -236,45 +263,56 @@ function PromotionList({ propertyId, roomTypes }: Props) {
                 ]}
               />
               <tbody>
-                {visible.map(({ promotion, terms, state }) => (
-                  <tr
-                    key={promotion.reference}
-                    className="border-b border-line"
-                  >
-                    <td className={cn(cellClasses, "font-bold text-ink")}>
-                      {terms.name}
-                    </td>
-                    <td className={cn(cellClasses, "text-ink")}>
-                      {typeNames(terms.roomTypeIds).join(" + ")}
-                    </td>
-                    <td className={cn(cellClasses, "text-ink")}>
-                      {state === "draft"
-                        ? "Not activated"
-                        : windowLabel(terms.bookingFrom, terms.bookingTo)}
-                    </td>
-                    <td className={cn(cellClasses, "text-ink")}>
-                      {terms.discount}%
-                    </td>
-                    <td className={cellClasses}>
-                      <PromotionPill state={state} />
-                    </td>
-                    <td className={cellClasses}>
-                      <Link
-                        href={
-                          state === "draft"
-                            ? `${hrefs.create}?edit=${promotion.reference}`
-                            : hrefs.detail(promotion.reference)
-                        }
-                        aria-label={`${state === "draft" ? "Edit" : "View"} ${terms.name}`}
-                        className={linkClasses}
-                      >
-                        {state === "draft" ? "Edit" : "View"}
-                        <ChevronRight className="size-3.5" aria-hidden="true" />
-                      </Link>
-                    </td>
-                  </tr>
-                ))}
-                {filtered.length === 0 ? (
+                {visible.map((promotion) => {
+                  const draft = promotion.status === "DRAFT";
+                  return (
+                    <tr key={promotion.id} className="border-b border-line">
+                      <td className={cn(cellClasses, "font-bold text-ink")}>
+                        {promotion.name}
+                      </td>
+                      <td className={cn(cellClasses, "text-ink")}>
+                        {names(
+                          promotion.offerIds ??
+                            promotion.offers?.map((item) => item.id) ??
+                            [],
+                          promotion,
+                        ).join(" + ")}
+                      </td>
+                      <td className={cn(cellClasses, "text-ink")}>
+                        {draft
+                          ? "Not published"
+                          : windowText(
+                              promotion.bookingStartDate,
+                              promotion.bookingEndDate,
+                            )}
+                      </td>
+                      <td className={cn(cellClasses, "text-ink")}>
+                        {Number(promotion.discountPercent)}%
+                      </td>
+                      <td className={cellClasses}>
+                        <PromotionStatusPill status={promotion.status} />
+                      </td>
+                      <td className={cellClasses}>
+                        <Link
+                          href={
+                            draft && canWrite
+                              ? hrefs.editDraft(promotion.id)
+                              : hrefs.detail(promotion.id)
+                          }
+                          aria-label={`${draft && canWrite ? "Edit" : "View"} ${promotion.name}`}
+                          className={linkClasses}
+                        >
+                          {draft && canWrite ? "Edit" : "View"}
+                          <ChevronRight
+                            className="size-3.5"
+                            aria-hidden="true"
+                          />
+                        </Link>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {visible.length === 0 ? (
                   <tr>
                     <td
                       colSpan={6}
@@ -287,11 +325,11 @@ function PromotionList({ propertyId, roomTypes }: Props) {
               </tbody>
             </table>
           </div>
-          {pageCount > 1 ? (
+          {(promotions.data?.pagination.totalPages ?? 1) > 1 ? (
             <div className="mt-4 flex justify-end">
               <Pagination
-                page={current}
-                pageCount={pageCount}
+                page={page}
+                pageCount={promotions.data!.pagination.totalPages}
                 onChange={setPage}
               />
             </div>

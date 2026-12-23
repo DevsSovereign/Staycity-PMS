@@ -1,6 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useOptionLabel } from "@/lib/api/use-options";
+import { OptionLabel } from "@/components/ui/option-select";
+import { useState, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   ArrowRight,
   CalendarDays,
@@ -10,54 +13,47 @@ import {
   Lock,
 } from "lucide-react";
 import Link from "next/link";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import type { Restriction } from "@/lib/api/inventory";
+import { humanize } from "@/lib/api/labels";
 import {
-  channelLabels,
-  channelOptions,
-  confirmedOn,
-  holdsOn,
-  reservationsInView,
-  type SalesChannel,
-} from "@/lib/data/availability-records";
+  availabilityApi,
+  availabilityKeys,
+  type AvailabilityDay,
+} from "@/lib/api/rates";
+import { reservationsApi, reservationKeys } from "@/lib/api/reservations";
 import {
-  blockReasonShort,
-  blockState,
-  compareRoomNames,
-  type ApprovedRoomType,
-  type RegisteredRoom,
-} from "@/lib/data/room-registration";
-import {
-  completeRegistration,
-  resetRegistration,
-  useRegisteredRooms,
-  useSetupComplete,
-  useToday,
-} from "@/lib/rooms/registration-store";
-import { useRoomTypeList } from "@/lib/rooms/room-type-store";
-import { useRestrictions } from "@/lib/rooms/restriction-store";
-import { useInventoryModel } from "@/lib/rooms/unit-store";
-import {
-  channelNames,
-  channelScopeLabels,
   dayLabel,
+  longStamp,
   nightSpan,
-} from "@/lib/data/restriction-records";
+  plural,
+  shiftDay,
+  stayRange,
+} from "@/lib/rooms/format";
+import {
+  offerName,
+  useAllBlocks,
+  useAllRestrictions,
+  useOffers,
+  useSetupProgress,
+  useToday,
+} from "@/lib/rooms/inventory";
 import { cn } from "@/lib/utils/cn";
 import {
   addDays,
-  daysBetween,
   parseDateKey,
   startOfMonth,
   toDateKey,
 } from "@/lib/utils/dates";
 import { Calendar } from "../ui/calendar";
+import { LoadError } from "../ui/load-error";
 import { Menu } from "../ui/menu";
 import { PageSpinner } from "../ui/page-spinner";
 import { SelectMenu } from "../ui/select-menu";
 import { focusRing } from "../maintenance/maintenance-parts";
-import { AvailabilityCalendar } from "./availability-calendar";
+import { AvailabilityCalendar, isOpenBlock } from "./availability-calendar";
 import { RestrictionBlockModal } from "./restriction-modals";
 import { primaryButton } from "./room-parts";
-import { SetupToggle } from "./rooms-overview";
 import { UnitCalendar } from "./unit-calendar";
 import {
   Breadcrumb,
@@ -67,33 +63,52 @@ import {
   linkClasses,
 } from "./type-parts";
 
-type CalendarProps = {
-  propertyId: string;
-  propertyName: string;
-  roomTypes: ApprovedRoomType[];
+export type SalesChannel = "direct" | "marketplace";
+
+const channelLabels: Record<SalesChannel, string> = {
+  direct: "Direct",
+  marketplace: "Marketplace",
 };
 
-export function CalendarRoute(props: CalendarProps) {
-  const { propertyId, roomTypes } = props;
-  const done = useSetupComplete(propertyId, roomTypes);
-  const model = useInventoryModel();
-  return (
-    <>
-      {done ? (
-        model === "hotel" ? (
-          <NightlyAvailability {...props} />
-        ) : (
-          <UnitCalendar key={model} propertyId={propertyId} model={model} />
-        )
-      ) : (
-        <AvailabilityCalendar {...props} />
-      )}
-      <SetupToggle
-        complete={done}
-        onSetup={() => resetRegistration(propertyId)}
-        onComplete={() => completeRegistration(propertyId, roomTypes)}
+const channelOptions = [
+  { value: "direct", label: "Direct sales" },
+  { value: "marketplace", label: "Marketplace sales" },
+];
+
+const channelCodes: Record<SalesChannel, "DIRECT" | "MARKETPLACE"> = {
+  direct: "DIRECT",
+  marketplace: "MARKETPLACE",
+};
+
+const restrictionChannelLabels: Record<string, string> = {
+  DIRECT: "Direct",
+  MARKETPLACE: "Marketplace",
+  BOTH: "All channels",
+};
+
+type CalendarProps = { propertyId: string };
+
+export function CalendarRoute({ propertyId }: CalendarProps) {
+  const { property } = useWorkspace();
+  const progress = useSetupProgress();
+  if (property.propertyKind === "SHORTLET")
+    return <UnitCalendar propertyId={propertyId} />;
+  if (progress.error)
+    return (
+      <LoadError
+        error={progress.error}
+        onRetry={() => progress.refetch()}
+        retrying={progress.isFetching}
       />
-    </>
+    );
+  if (progress.isPending) return <PageSpinner />;
+  const setup =
+    property.dashboardStage === "SETUP" ||
+    progress.data.inventory.remaining > 0;
+  return setup ? (
+    <AvailabilityCalendar propertyId={propertyId} />
+  ) : (
+    <NightlyAvailability propertyId={propertyId} />
   );
 }
 
@@ -113,94 +128,31 @@ function weekLabel(start: Date) {
   return `${shortRange(start, addDays(start, 6))} ${addDays(start, 6).getFullYear()}`;
 }
 
-const plural = (count: number, word: string) =>
-  `${count} ${word}${count === 1 ? "" : "s"}`;
-
-export type NightCell = {
-  registered: number;
-  available: number;
-  confirmed: number;
-  holds: number;
-  blocked: RegisteredRoom[];
-  occupied: number;
-  notReady: number;
-  paused: boolean;
-  kind: "past" | "today" | "future";
-};
-
-function coversNight(room: RegisteredRoom, night: string) {
-  return Boolean(
-    room.block && room.block.from <= night && night < room.block.until,
-  );
+function sellableFor(day: AvailabilityDay, channel: SalesChannel) {
+  return channel === "direct" ? day.sellableDirect : day.sellableMarketplace;
 }
 
-export function useNightCells(propertyId: string, today: string | null) {
-  const rooms = useRegisteredRooms(propertyId);
-  const sales = useRestrictions(propertyId).filter(
-    (item) => item.kind !== "block" && !item.closed,
-  );
-  return (typeId: string, night: string, channel: SalesChannel): NightCell => {
-    const typeRooms = rooms.filter((room) => room.roomTypeId === typeId);
-    const registered = typeRooms.length;
-    const offset = today
-      ? daysBetween(parseDateKey(today), parseDateKey(night))
-      : 0;
-    const blocked = typeRooms
-      .filter((room) => coversNight(room, night))
-      .sort((a, b) => compareRoomNames(a.name, b.name));
-    const paused = sales.some(
-      (item) =>
-        item.roomTypeId === typeId &&
-        (item.channel === "all" || item.channel === channel) &&
-        item.from <= night &&
-        (!item.until || night < item.until),
-    );
-    const base = {
-      registered,
-      blocked,
-      paused,
-      confirmed: 0,
-      holds: 0,
-      occupied: 0,
-      notReady: 0,
-    };
-    if (offset < 0) return { ...base, available: 0, kind: "past" };
-    if (offset === 0) {
-      const open = typeRooms.filter((room) => !coversNight(room, night));
-      const occupied = open.filter((room) => room.occupied).length;
-      const ready = open.filter(
-        (room) => !room.occupied && room.housekeeping === "ready",
-      ).length;
-      return {
-        ...base,
-        occupied,
-        notReady: open.length - occupied - ready,
-        available: paused ? 0 : ready,
-        kind: "today",
-      };
-    }
-    const confirmed = confirmedOn(typeId, offset, registered);
-    const holds = holdsOn(typeId, offset);
-    return {
-      ...base,
-      confirmed,
-      holds,
-      available: paused
-        ? 0
-        : Math.max(0, registered - confirmed - holds - blocked.length),
-      kind: "future",
-    };
-  };
+function isClosed(day: AvailabilityDay, channel: SalesChannel) {
+  return day.closedTo.includes(channelCodes[channel]);
 }
 
-function cellNote(cell: NightCell) {
-  if (cell.paused) return "Sales paused";
+function cellNote(day: AvailabilityDay, channel: SalesChannel) {
+  if (isClosed(day, channel)) return "Sales paused";
   const parts = [
-    cell.blocked.length ? plural(cell.blocked.length, "block") : "",
-    cell.holds ? plural(cell.holds, "hold") : "",
+    day.blocked ? plural(day.blocked, "block") : "",
+    day.held ? plural(day.held, "hold") : "",
   ].filter(Boolean);
   if (parts.length) return parts.join(" · ");
-  return cell.available === 0 ? "No availability" : "";
+  return sellableFor(day, channel) === 0 ? "No availability" : "";
+}
+
+function restrictionMatches(item: Restriction, channel: SalesChannel) {
+  return item.channel === "BOTH" || item.channel === channelCodes[channel];
+}
+
+function restrictionLive(item: Restriction) {
+  if (item.isActive !== undefined) return item.isActive;
+  return !item.liftedAt;
 }
 
 const navButton = cn(
@@ -290,17 +242,18 @@ function NightlyAvailability(props: CalendarProps) {
   return <NightlyView {...props} today={today} />;
 }
 
-function NightlyView({
-  propertyId,
-  roomTypes,
-  today,
-}: CalendarProps & { today: string }) {
-  const rooms = useRegisteredRooms(propertyId);
-  const saleRestrictions = useRestrictions(propertyId).filter(
-    (item) => item.kind !== "block",
+function EmptyNote({ children }: { children: ReactNode }) {
+  return (
+    <p className="mt-4 rounded-lg bg-canvas px-3.5 py-6 text-center text-[13px] text-ink-muted">
+      {children}
+    </p>
   );
-  const typeList = useRoomTypeList(propertyId, roomTypes);
-  const cellOf = useNightCells(propertyId, today);
+}
+
+function NightlyView({ propertyId, today }: CalendarProps & { today: string }) {
+  const blockReason = useOptionLabel("maintenance.blockReasons");
+  const workspace = useWorkspace();
+  const apiId = workspace.propertyId;
   const [weekStart, setWeekStart] = useState(today);
   const [typeFilter, setTypeFilter] = useState("all");
   const [channel, setChannel] = useState<SalesChannel>("direct");
@@ -309,73 +262,83 @@ function NightlyView({
 
   const todayDate = parseDateKey(today);
   const start = parseDateKey(weekStart);
-  const end = addDays(start, 7);
+  const weekEnd = shiftDay(weekStart, 7);
   const days = Array.from({ length: 7 }, (_, index) => addDays(start, index));
-  const offsetOf = (date: Date) => daysBetween(todayDate, date);
-  const startOffset = offsetOf(start);
-  const endOffset = offsetOf(end);
+  const offerId = typeFilter === "all" ? undefined : typeFilter;
 
-  const types = typeList
-    .map((type) => ({
-      ...type,
-      registered: rooms.filter((room) => room.roomTypeId === type.id).length,
-    }))
-    .filter((type) => type.registered > 0 || type.approved > 0);
-  const visibleTypes = types.filter(
-    (type) => typeFilter === "all" || type.id === typeFilter,
-  );
-  const visibleIds = new Set(visibleTypes.map((type) => type.id));
-  const typeName = (id: string) =>
-    typeList.find((type) => type.id === id)?.name ?? "Room";
+  const offers = useOffers();
+  const availability = useQuery({
+    queryKey: availabilityKeys.range(apiId, weekStart, weekEnd, offerId),
+    queryFn: () => availabilityApi.range(apiId, weekStart, weekEnd, offerId),
+  });
+  const reservations = useQuery({
+    queryKey: reservationKeys.calendar(apiId, weekStart, weekEnd, offerId),
+    queryFn: () => reservationsApi.calendar(apiId, weekStart, weekEnd, offerId),
+  });
+  const restrictionsQuery = useAllRestrictions({ offerId });
+  const blocksQuery = useAllBlocks({ offerId });
 
-  const reservations = reservationsInView.filter(
-    (item) =>
-      visibleIds.has(item.roomTypeId) &&
-      item.from < endOffset &&
-      item.until > startOffset,
+  const offerList = offers.data ?? [];
+  const rows = availability.data ?? [];
+  const nameOf = (id: string | null | undefined, fallback = "") => {
+    const offer = offerList.find((item) => item.id === id);
+    return offer ? offerName(offer) : fallback;
+  };
+
+  const stays = (reservations.data?.rows ?? []).flatMap((row) =>
+    row.stays.map((stay) => ({ ...stay, offerName: row.name })),
   );
-  const pauses = saleRestrictions
+
+  const pauses = (restrictionsQuery.data ?? [])
     .filter(
       (item) =>
-        !item.closed &&
-        visibleIds.has(item.roomTypeId) &&
-        (item.channel === "all" || item.channel === channel) &&
-        item.from < toDateKey(end) &&
-        (!item.until || item.until > weekStart),
+        restrictionLive(item) &&
+        restrictionMatches(item, channel) &&
+        item.startDate < weekEnd &&
+        item.endDate > weekStart,
     )
     .map((item) => ({
-      key: item.reference,
-      title: `${typeName(item.roomTypeId)} · ${item.kind === "admin" ? "StayCity restriction" : `${channelNames[item.channel] === "all-channel" ? "Sales" : channelNames[item.channel]} pause`}`,
-      meta: `${item.until ? nightSpan(item.from, item.until) : `From ${dayLabel(item.from)}`} · ${channelScopeLabels[item.channel]}`,
+      key: item.id,
+      href: null as string | null,
+      title: `${item.offerId ? nameOf(item.offerId, item.offer?.name ?? item.offerName ?? "") : "All room types"} · ${humanize(item.kind)}`,
+      meta: `${nightSpan(item.startDate, item.endDate)} · ${restrictionChannelLabels[item.channel] ?? humanize(item.channel)}`,
     }));
-  const blocks = rooms
+  const blocks = (blocksQuery.data ?? [])
     .filter(
-      (room) =>
-        room.block &&
-        visibleIds.has(room.roomTypeId) &&
-        room.block.from < toDateKey(end) &&
-        room.block.until > weekStart &&
-        blockState(room.block, today) !== "ended",
+      (block) =>
+        isOpenBlock(block) &&
+        block.startDate < weekEnd &&
+        (!block.expectedEndDate || block.expectedEndDate > weekStart),
     )
-    .sort((a, b) => (b.block?.until ?? "").localeCompare(a.block?.until ?? ""))
-    .map((room) => ({
-      key: room.id,
-      title: `Room ${room.name} · ${room.block ? blockReasonShort[room.block.reason] : ""}`,
-      meta: room.block
-        ? `${shortRange(parseDateKey(room.block.from), parseDateKey(room.block.until))} · ${blockState(room.block, today) === "active" ? "Active" : "Scheduled"}`
-        : "",
+    .map((block) => ({
+      key: block.id,
+      href: `${roomsHref}/blocks/${encodeURIComponent(block.reference)}`,
+      title: `Room ${block.space?.identifier ?? ""} · ${blockReason(block.reason)}`,
+      meta: `${
+        block.expectedEndDate
+          ? shortRange(
+              parseDateKey(block.startDate),
+              parseDateKey(block.expectedEndDate),
+            )
+          : `From ${dayLabel(block.startDate)}`
+      } · ${block.status === "ACTIVE" ? "Active" : "Scheduled"}`,
     }));
   const restrictions = [...pauses, ...blocks];
+  const restrictionsError = restrictionsQuery.error ?? blocksQuery.error;
+  const restrictionsPending =
+    restrictionsQuery.isPending || blocksQuery.isPending;
 
   const typeOptions = [
     { value: "all", label: "All room types" },
-    ...types.map((type) => ({ value: type.id, label: type.name })),
+    ...offerList.map((offer) => ({
+      value: offer.id,
+      label: offerName(offer),
+    })),
   ];
 
   return (
     <div className="flex flex-1 flex-col px-4 pt-5 pb-10 sm:px-6">
       <Breadcrumb
-        separator="slash"
         items={[
           { label: "Rooms & Inventory", href: roomsHref },
           { label: "Availability calendar" },
@@ -391,14 +354,16 @@ function NightlyView({
             and restrictions.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setBlocking(true)}
-          className={cn(primaryButton, "h-10 min-w-[180px] px-4 text-[13px]")}
-        >
-          <Lock className="size-4" strokeWidth={1.75} aria-hidden="true" />
-          Block dates
-        </button>
+        {workspace.can("maintenance.write") ? (
+          <button
+            type="button"
+            onClick={() => setBlocking(true)}
+            className={cn(primaryButton, "h-10 min-w-[180px] px-4 text-[13px]")}
+          >
+            <Lock className="size-4" strokeWidth={1.75} aria-hidden="true" />
+            Block dates
+          </button>
+        ) : null}
       </header>
 
       <section className={cn(cardClasses, "mt-6")}>
@@ -461,116 +426,145 @@ function NightlyView({
               className="w-full sm:w-[170px]"
             />
           </div>
-          <p className="text-xs text-ink-muted">Property time · WAT</p>
+          <p className="text-xs text-ink-muted">Property time</p>
         </div>
 
-        <div className="mt-4 overflow-x-auto">
-          <table className="w-full min-w-[860px] table-fixed border-separate border-spacing-y-0 text-left text-[13px]">
-            <colgroup>
-              <col className="w-[180px]" />
-              {days.map((day) => (
-                <col key={day.getTime()} />
-              ))}
-            </colgroup>
-            <thead>
-              <tr className="bg-canvas text-xs text-ink-muted">
-                <th
-                  scope="col"
-                  className="rounded-l-lg px-3 py-3 font-semibold"
-                >
-                  Room type
-                </th>
-                {days.map((day, index) => {
-                  const isToday = toDateKey(day) === today;
-                  return (
-                    <th
-                      key={day.getTime()}
-                      scope="col"
-                      className={cn(
-                        "px-1 py-3 text-center font-normal",
-                        index === days.length - 1 && "rounded-r-lg",
-                      )}
-                    >
-                      <span className="block text-[11px]">
-                        {weekdayShort.format(day)}
-                      </span>
-                      <span
-                        className={cn(
-                          "mt-0.5 block text-[13px] font-bold",
-                          isToday ? "text-brand-600" : "text-ink",
-                        )}
-                      >
-                        {day.getDate()}
-                      </span>
-                    </th>
-                  );
-                })}
-              </tr>
-            </thead>
-            <tbody>
-              {visibleTypes.map((type) => (
-                <tr key={type.id}>
+        {availability.error ? (
+          <LoadError
+            error={availability.error}
+            onRetry={() => availability.refetch()}
+            retrying={availability.isFetching}
+            className="py-12"
+          />
+        ) : availability.isPending ? (
+          <PageSpinner />
+        ) : rows.length === 0 ? (
+          <EmptyNote>
+            {typeFilter === "all"
+              ? "No room types are on the calendar yet."
+              : "No availability for this room type."}
+          </EmptyNote>
+        ) : (
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full min-w-[860px] table-fixed border-separate border-spacing-y-0 text-left text-[13px]">
+              <colgroup>
+                <col className="w-[180px]" />
+                {days.map((day) => (
+                  <col key={day.getTime()} />
+                ))}
+              </colgroup>
+              <thead>
+                <tr className="bg-canvas text-xs text-ink-muted">
                   <th
-                    scope="row"
-                    className="border-b border-line px-3 py-2 text-left align-middle font-normal"
+                    scope="col"
+                    className="rounded-l-lg px-3 py-3 font-semibold"
                   >
-                    <span className="block text-[13px] font-bold text-ink">
-                      {type.name}
-                    </span>
-                    <span className="mt-0.5 block text-xs text-ink-muted">
-                      {plural(type.registered, "registered room")}
-                    </span>
+                    Room type
                   </th>
-                  {days.map((day) => {
-                    const night = toDateKey(day);
-                    const cell = cellOf(type.id, night, channel);
-                    const note = cellNote(cell);
-                    const label = `${type.name}, ${dayMonth.format(day)}: ${cell.kind === "past" ? "past night" : `${cell.available} available`}${note ? `, ${note}` : ""}`;
+                  {days.map((day, index) => {
+                    const isToday = toDateKey(day) === today;
                     return (
-                      <td
-                        key={night}
-                        className="border-b border-line px-[3px] py-2"
-                      >
-                        {cell.kind === "past" ? (
-                          <span
-                            aria-label={label}
-                            className="flex h-[58px] items-center justify-center rounded-lg bg-canvas text-sm font-semibold text-ink-placeholder"
-                          >
-                            —
-                          </span>
-                        ) : (
-                          <Link
-                            href={`${roomsHref}/calendar/${type.id}/${night}?channel=${channel}`}
-                            aria-label={label}
-                            className={cn(
-                              "flex h-[58px] flex-col items-center justify-center rounded-lg border border-transparent transition-colors hover:border-brand-500 focus-visible:border-brand-500 focus-visible:outline-none",
-                              cell.available > 0
-                                ? "bg-success-50 text-success"
-                                : "bg-[#fef3e6] text-[#b25e09]",
-                            )}
-                          >
-                            <span className="text-lg leading-none font-bold">
-                              {cell.available}
-                            </span>
-                            {note ? (
-                              <span className="mt-1.5 px-1 text-center text-[10px] leading-tight font-semibold">
-                                {note}
-                              </span>
-                            ) : null}
-                          </Link>
+                      <th
+                        key={day.getTime()}
+                        scope="col"
+                        className={cn(
+                          "px-1 py-3 text-center font-normal",
+                          index === days.length - 1 && "rounded-r-lg",
                         )}
-                      </td>
+                      >
+                        <span className="block text-[11px]">
+                          {weekdayShort.format(day)}
+                        </span>
+                        <span
+                          className={cn(
+                            "mt-0.5 block text-[13px] font-bold",
+                            isToday ? "text-brand-600" : "text-ink",
+                          )}
+                        >
+                          {day.getDate()}
+                        </span>
+                      </th>
                     );
                   })}
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {rows.map((row) => {
+                  const name = nameOf(row.offerId, row.offerName);
+                  const registered = row.days[0]?.registered ?? 0;
+                  return (
+                    <tr key={row.offerId}>
+                      <th
+                        scope="row"
+                        className="border-b border-line px-3 py-2 text-left align-middle font-normal"
+                      >
+                        <span className="block text-[13px] font-bold text-ink">
+                          {name}
+                        </span>
+                        <span className="mt-0.5 block text-xs text-ink-muted">
+                          {plural(registered, "registered room")}
+                        </span>
+                      </th>
+                      {days.map((day) => {
+                        const night = toDateKey(day);
+                        const cell = row.days.find(
+                          (item) => item.date === night,
+                        );
+                        const past = night < today;
+                        if (past || !cell)
+                          return (
+                            <td
+                              key={night}
+                              className="border-b border-line px-[3px] py-2"
+                            >
+                              <span
+                                aria-label={`${name}, ${dayMonth.format(day)}: ${past ? "past night" : "unavailable"}`}
+                                className="flex h-[58px] items-center justify-center rounded-lg bg-canvas text-sm font-semibold text-ink-placeholder"
+                              >
+                                —
+                              </span>
+                            </td>
+                          );
+                        const available = sellableFor(cell, channel);
+                        const note = cellNote(cell, channel);
+                        const label = `${name}, ${dayMonth.format(day)}: ${available} available${note ? `, ${note}` : ""}`;
+                        return (
+                          <td
+                            key={night}
+                            className="border-b border-line px-[3px] py-2"
+                          >
+                            <Link
+                              href={`${roomsHref}/calendar/${row.offerId}/${night}?channel=${channel}`}
+                              aria-label={label}
+                              className={cn(
+                                "flex h-[58px] flex-col items-center justify-center rounded-lg border border-transparent transition-colors hover:border-brand-500 focus-visible:border-brand-500 focus-visible:outline-none",
+                                available > 0
+                                  ? "bg-success-50 text-success"
+                                  : "bg-[#fef3e6] text-[#b25e09]",
+                              )}
+                            >
+                              <span className="text-lg leading-none font-bold">
+                                {available}
+                              </span>
+                              {note ? (
+                                <span className="mt-1.5 px-1 text-center text-[10px] leading-tight font-semibold">
+                                  {note}
+                                </span>
+                              ) : null}
+                            </Link>
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
           <p className="text-ink-muted">
-            {dayMonth.format(todayDate)}: vacant Ready only. Future nights:
-            eligible capacity after dated commitments and restrictions.
+            Available after stays, holds, blocks and channel pauses.
           </p>
           <p className="font-semibold text-brand-600">
             Select a cell to view breakdown
@@ -597,27 +591,38 @@ function NightlyView({
               <ArrowRight className="size-3.5" aria-hidden="true" />
             </Link>
           </div>
-          {reservations.length ? (
+          {reservations.error ? (
+            <LoadError
+              error={reservations.error}
+              onRetry={() => reservations.refetch()}
+              retrying={reservations.isFetching}
+              className="py-8"
+            />
+          ) : reservations.isPending ? (
+            <PageSpinner />
+          ) : stays.length ? (
             <ul className="mt-3 divide-y divide-line">
-              {reservations.map((item) => (
-                <li key={item.reference} className="py-3">
-                  <p className="text-[13px] font-semibold text-ink">
-                    {item.guest} · {item.reference}
-                  </p>
-                  <p className="mt-1 text-xs text-ink-muted">
-                    {item.rooms} {typeName(item.roomTypeId)} ·{" "}
-                    {shortRange(
-                      addDays(todayDate, item.from),
-                      addDays(todayDate, item.until),
+              {stays.map((stay) => (
+                <li key={stay.stayId} className="py-3">
+                  <Link
+                    href={`/properties/${propertyId}/reservations/${stay.reservationId}`}
+                    className={cn(
+                      "rounded text-[13px] font-semibold text-ink hover:text-brand-600",
+                      focusRing,
                     )}
+                  >
+                    {stay.guestName} · {stay.reference}
+                  </Link>
+                  <p className="mt-1 text-xs text-ink-muted">
+                    {stay.offerName}
+                    {stay.room ? ` · Room ${stay.room.identifier}` : ""} ·{" "}
+                    {stayRange(stay.from, stay.until)}
                   </p>
                 </li>
               ))}
             </ul>
           ) : (
-            <p className="mt-4 rounded-lg bg-canvas px-3.5 py-6 text-center text-[13px] text-ink-muted">
-              No reservations in the selected dates.
-            </p>
+            <EmptyNote>No reservations in the selected dates.</EmptyNote>
           )}
         </section>
 
@@ -636,9 +641,21 @@ function NightlyView({
               <ArrowRight className="size-3.5" aria-hidden="true" />
             </Link>
           </div>
-          {restrictions.length ? (
+          {restrictionsError ? (
+            <LoadError
+              error={restrictionsError}
+              onRetry={() => {
+                restrictionsQuery.refetch();
+                blocksQuery.refetch();
+              }}
+              retrying={restrictionsQuery.isFetching || blocksQuery.isFetching}
+              className="py-8"
+            />
+          ) : restrictionsPending ? (
+            <PageSpinner />
+          ) : restrictions.length ? (
             <ul className="mt-3 divide-y divide-line">
-              {restrictions.slice(0, 2).map((item) => (
+              {restrictions.slice(0, 4).map((item) => (
                 <li key={item.key} className="flex gap-3 py-3">
                   <Lock
                     className="mt-1.5 size-4 shrink-0 text-ink-muted"
@@ -646,18 +663,28 @@ function NightlyView({
                     aria-hidden="true"
                   />
                   <div>
-                    <p className="text-[13px] font-semibold text-ink">
-                      {item.title}
-                    </p>
+                    {item.href ? (
+                      <Link
+                        href={item.href}
+                        className={cn(
+                          "rounded text-[13px] font-semibold text-ink hover:text-brand-600",
+                          focusRing,
+                        )}
+                      >
+                        {item.title}
+                      </Link>
+                    ) : (
+                      <p className="text-[13px] font-semibold text-ink">
+                        {item.title}
+                      </p>
+                    )}
                     <p className="mt-1 text-xs text-ink-muted">{item.meta}</p>
                   </div>
                 </li>
               ))}
             </ul>
           ) : (
-            <p className="mt-4 rounded-lg bg-canvas px-3.5 py-6 text-center text-[13px] text-ink-muted">
-              No restrictions in the selected dates.
-            </p>
+            <EmptyNote>No restrictions in the selected dates.</EmptyNote>
           )}
           <p className="mt-1 border-t border-line pt-3 text-xs text-ink-muted">
             Maintenance expected end dates are planning dates, not guaranteed
@@ -669,8 +696,7 @@ function NightlyView({
       {blocking ? (
         <RestrictionBlockModal
           propertyId={propertyId}
-          types={typeList}
-          rooms={rooms}
+          initialOfferId={offerId}
           onClose={() => setBlocking(false)}
         />
       ) : null}
@@ -680,31 +706,31 @@ function NightlyView({
 
 export function AvailabilityBreakdown({
   propertyId,
-  roomTypes,
   roomTypeId,
   night,
   channel,
 }: {
   propertyId: string;
-  roomTypes: ApprovedRoomType[];
   roomTypeId: string;
   night: string;
   channel: SalesChannel;
 }) {
+  const { propertyId: apiId } = useWorkspace();
   const today = useToday();
-  const typeList = useRoomTypeList(propertyId, roomTypes);
-  const cellOf = useNightCells(propertyId, today);
-  const roomsHref = `/properties/${propertyId}/rooms`;
-  const type = typeList.find((item) => item.id === roomTypeId);
   const valid = /^\d{4}-\d{2}-\d{2}$/.test(night);
+  const roomsHref = `/properties/${propertyId}/rooms`;
+  const breakdown = useQuery({
+    queryKey: availabilityKeys.night(apiId, roomTypeId, night),
+    queryFn: () => availabilityApi.night(apiId, roomTypeId, night),
+    enabled: valid,
+  });
 
-  if (!today) return <PageSpinner />;
-  if (!type || !valid)
+  if (!valid)
     return (
       <div className="flex flex-1 flex-col items-center justify-center px-4 py-16 text-center">
         <p className="text-xl font-bold text-ink">Night not found</p>
         <p className="mt-1 text-sm text-ink-muted">
-          This room type or stay night isn&apos;t available for this property.
+          This stay night isn&apos;t a valid date.
         </p>
         <Link
           href={`${roomsHref}/calendar`}
@@ -714,93 +740,78 @@ export function AvailabilityBreakdown({
         </Link>
       </div>
     );
+  if (breakdown.error)
+    return (
+      <LoadError
+        error={breakdown.error}
+        onRetry={() => breakdown.refetch()}
+        retrying={breakdown.isFetching}
+      />
+    );
+  if (breakdown.isPending || !today) return <PageSpinner />;
 
-  const cell = cellOf(type.id, night, channel);
+  const data = breakdown.data;
+  const summary = data.summary;
   const date = parseDateKey(night);
-  const title = `${type.name} · ${dayMonth.format(date)}`;
+  const title = `${data.offerName} · ${dayMonth.format(date)}`;
+  const kind = night < today ? "past" : night === today ? "today" : "future";
   const snapshot =
-    cell.kind === "today"
+    kind === "today"
       ? "current snapshot"
-      : cell.kind === "past"
+      : kind === "past"
         ? "past night"
         : "future dated snapshot";
-  const blockNames = cell.blocked.map((room) => `Room ${room.name}`).join(", ");
-  const blockLabel =
-    cell.blocked.length &&
-    cell.blocked.every(
-      (room) => room.block?.reason === cell.blocked[0].block?.reason,
-    ) &&
-    cell.blocked[0].block
-      ? `${blockReasonShort[cell.blocked[0].block.reason]} block`
-      : "Physical blocks";
+  const closed = isClosed(summary, channel);
+  const available = sellableFor(summary, channel);
   const minus = (value: number) => (value ? `−${value}` : "0");
 
-  const details =
-    cell.kind === "today"
-      ? [
-          {
-            label: "Registered eligible capacity",
-            value: plural(cell.registered, "room"),
-          },
-          { label: "Occupied rooms", value: minus(cell.occupied) },
-          { label: "Vacant, not Ready", value: minus(cell.notReady) },
-          {
-            label: "Distinct physical blocks",
-            value: minus(cell.blocked.length),
-          },
-        ]
-      : [
-          {
-            label: "Registered eligible capacity",
-            value: plural(cell.registered, "room"),
-          },
-          { label: "Confirmed stay commitments", value: minus(cell.confirmed) },
-          { label: "Active checkout holds", value: minus(cell.holds) },
-          {
-            label: "Distinct physical blocks",
-            value: minus(cell.blocked.length),
-          },
-        ];
-  if (cell.paused)
+  const details: { label: string; value: ReactNode }[] = [
+    {
+      label: "Registered eligible capacity",
+      value: plural(summary.registered, "room"),
+    },
+    { label: "Confirmed stay commitments", value: minus(summary.booked) },
+    { label: "Active checkout holds", value: minus(summary.held) },
+    { label: "Distinct physical blocks", value: minus(summary.blocked) },
+  ];
+  if (kind === "today")
+    details.push({
+      label: "Vacant and Ready now",
+      value: plural(summary.readyNow, "room"),
+    });
+  if (closed)
     details.push({
       label: `${channelLabels[channel]} sales pause`,
       value: "Paused",
     });
   details.push({
     label: "Available for new bookings",
-    value: cell.kind === "past" ? "—" : plural(cell.available, "room"),
+    value: kind === "past" ? "—" : plural(available, "room"),
   });
 
-  const sources =
-    cell.kind === "today"
-      ? [
-          { label: "Occupied stays", value: plural(cell.occupied, "room") },
-          {
-            label: "Live hold",
-            value: cell.holds ? plural(cell.holds, "room night") : "None",
-          },
-        ]
-      : [
-          {
-            label: "Confirmed stays",
-            value: plural(cell.confirmed, "room night"),
-          },
-          {
-            label: "Live hold",
-            value: cell.holds ? plural(cell.holds, "room night") : "None",
-          },
-        ];
-  sources.push(
-    { label: blockLabel, value: blockNames || "None" },
-    { label: "Selected channel", value: channelLabels[channel] },
+  const holdCount = data.holds.reduce(
+    (total, hold) => total + hold.quantity,
+    0,
   );
+  const blockNames = data.blocks
+    .map((block) => `Room ${block.room.identifier}`)
+    .join(", ");
+  const sources = [
+    { label: "Confirmed stays", value: plural(data.stays.length, "stay") },
+    {
+      label: "Live hold",
+      value: holdCount ? plural(holdCount, "room night") : "None",
+    },
+    { label: "Physical blocks", value: blockNames || "None" },
+    { label: "Selected channel", value: channelLabels[channel] },
+  ];
 
   return (
     <div className="flex flex-1 flex-col px-4 pt-5 pb-10 sm:px-6">
       <Breadcrumb
-        separator="slash"
         items={[
           { label: "Rooms & Inventory", href: roomsHref },
+          { label: "Availability calendar", href: `${roomsHref}/calendar` },
           { label: title },
         ]}
       />
@@ -821,15 +832,116 @@ export function AvailabilityBreakdown({
       </header>
 
       <div className="mt-6 grid items-start gap-5 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
-        <section className={cardClasses}>
-          <h2 className="text-lg font-bold text-ink">Details</h2>
-          <SummaryRows className="mt-2" rows={details} />
-        </section>
+        <div className="flex flex-col gap-5">
+          <section className={cardClasses}>
+            <h2 className="text-lg font-bold text-ink">Details</h2>
+            <SummaryRows className="mt-2" rows={details} />
+          </section>
+          <section className={cardClasses}>
+            <h2 className="text-lg font-bold text-ink">Stays</h2>
+            {data.stays.length ? (
+              <ul className="mt-2 divide-y divide-line">
+                {data.stays.map((stay) => (
+                  <li key={stay.stayId} className="py-3">
+                    <Link
+                      href={`/properties/${propertyId}/reservations/${stay.reservationId}`}
+                      className={cn(
+                        "rounded text-[13px] font-semibold text-ink hover:text-brand-600",
+                        focusRing,
+                      )}
+                    >
+                      {stay.guestName} · {stay.reference}
+                    </Link>
+                    <p className="mt-1 text-xs text-ink-muted">
+                      {stayRange(stay.checkInDate, stay.checkOutDate)}
+                      {stay.room
+                        ? ` · Room ${stay.room.identifier}`
+                        : ""} · {humanize(stay.reservationStatus)} ·{" "}
+                      {humanize(stay.source)}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <EmptyNote>No stays on this night.</EmptyNote>
+            )}
+          </section>
+          <section className={cardClasses}>
+            <h2 className="text-lg font-bold text-ink">
+              Blocks and restrictions
+            </h2>
+            {data.blocks.length || data.restrictions.length ? (
+              <ul className="mt-2 divide-y divide-line">
+                {data.blocks.map((block) => (
+                  <li key={block.blockId} className="py-3">
+                    <Link
+                      href={`${roomsHref}/blocks/${encodeURIComponent(block.reference)}`}
+                      className={cn(
+                        "rounded text-[13px] font-semibold text-ink hover:text-brand-600",
+                        focusRing,
+                      )}
+                    >
+                      Room {block.room.identifier} ·{" "}
+                      <OptionLabel
+                        group="maintenance.blockReasons"
+                        value={block.reason}
+                      />
+                    </Link>
+                    <p className="mt-1 text-xs text-ink-muted">
+                      {block.expectedEndDate
+                        ? nightSpan(block.startDate, block.expectedEndDate)
+                        : `From ${dayLabel(block.startDate)}`}{" "}
+                      · {humanize(block.status)}
+                      {block.isSafetyBlock ? " · Safety block" : ""}
+                    </p>
+                  </li>
+                ))}
+                {data.restrictions.map((item) => (
+                  <li key={item.id} className="py-3">
+                    <p className="text-[13px] font-semibold text-ink">
+                      {humanize(item.kind)}
+                      {item.nights ? ` · ${plural(item.nights, "night")}` : ""}
+                    </p>
+                    <p className="mt-1 text-xs text-ink-muted">
+                      {nightSpan(item.startDate, item.endDate)} ·{" "}
+                      {restrictionChannelLabels[item.channel] ??
+                        humanize(item.channel)}{" "}
+                      · {humanize(item.source)}
+                      {item.reason ? (
+                        <>
+                          {" · "}
+                          <OptionLabel
+                            group="maintenance.blockReasons"
+                            value={item.reason}
+                          />
+                        </>
+                      ) : null}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <EmptyNote>No blocks or restrictions on this night.</EmptyNote>
+            )}
+          </section>
+        </div>
         <div className="flex flex-col gap-4">
           <section className={cardClasses}>
             <h2 className="text-lg font-bold text-ink">Capacity sources</h2>
             <SummaryRows className="mt-2" rows={sources} />
           </section>
+          {data.holds.length ? (
+            <section className={cardClasses}>
+              <h2 className="text-lg font-bold text-ink">Live holds</h2>
+              <SummaryRows
+                className="mt-2"
+                rows={data.holds.map((hold) => ({
+                  label: `${plural(hold.quantity, "room")} · ${humanize(hold.purpose)}`,
+                  value: `Expires ${longStamp(hold.expiresAt)}`,
+                }))}
+              />
+            </section>
+          ) : null}
           <Note tone="info" title="Revalidate the entire stay">
             Nightly count is not sufficient alone; atomic full-stay feasibility
             and applicable channel/sales rules determine actual eligibility.

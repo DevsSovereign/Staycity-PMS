@@ -1,93 +1,121 @@
 "use client";
 
+import { OptionLabel } from "@/components/ui/option-select";
 import { useState } from "react";
 import {
   Archive,
   ArrowLeftRight,
-  BedDouble,
-  BrushCleaning,
-  CircleCheck,
-  DoorClosed,
-  DoorOpen,
-  History,
   Info,
   Lock,
   MoreHorizontal,
   Pencil,
-  Wrench,
   type LucideIcon,
 } from "lucide-react";
 import Link from "next/link";
+import { useMutation } from "@tanstack/react-query";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
 import {
-  eventKindLabels,
-  eventLongStamp,
-  roomFloor,
-  roomLocation,
-  roomNote,
-  type RoomEvent,
-  type RoomEventIcon,
-} from "@/lib/data/physical-room-records";
+  inventoryApi,
+  type Space,
+  type SpaceCondition,
+  type SpaceUpdate,
+} from "@/lib/api/inventory";
+import { fieldError } from "@/lib/api/errors";
 import {
-  blockReasonShort,
-  blockState,
-  housekeepingLabels,
-  type HousekeepingState,
-  type RegisteredRoom,
-} from "@/lib/data/room-registration";
-import { recordRoomEvent } from "@/lib/rooms/physical-room-store";
-import { updateRoomRecord, useAllRooms } from "@/lib/rooms/registration-store";
-import { useAccount } from "@/lib/settings/settings-store";
+  spaceConditionLabel,
+  spaceOccupancyLabel,
+  isOccupiedSpace,
+  isRetiredSpace,
+  useInventoryRefresh,
+} from "@/lib/rooms/inventory";
 import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
-import { wait } from "@/lib/utils/wait";
+import { FormAlert } from "../ui/form-alert";
 import { Menu, menuItemClasses } from "../ui/menu";
 import { Modal, ModalButton, ModalFooter } from "../ui/modal";
 import { focusRing } from "../maintenance/maintenance-parts";
 import { Pill, fieldInput, fieldLabel, type PillTone } from "./type-parts";
 
-export const conditionTones: Record<HousekeepingState, PillTone> = {
-  ready: "green",
-  clean: "blue",
-  dirty: "amber",
-  "not-assessed": "gray",
+export const conditionTones: Record<SpaceCondition, PillTone> = {
+  READY: "green",
+  CLEAN: "blue",
+  DIRTY: "amber",
+  NOT_ASSESSED: "gray",
 };
 
 export function roomHref(propertyId: string, roomId: string) {
   return `/properties/${propertyId}/rooms/physical/${encodeURIComponent(roomId)}`;
 }
 
-export function OccupancyPill({ room }: { room: RegisteredRoom }) {
+export function CountCard({
+  label,
+  value,
+  hint,
+  icon: Icon,
+  tone,
+}: {
+  label: string;
+  value: number | null | undefined;
+  hint?: string;
+  icon: LucideIcon;
+  tone: string;
+}) {
   return (
-    <Pill tone={room.occupied ? "blue" : "gray"}>
-      {room.occupied ? "Occupied" : "Vacant"}
+    <div className="flex flex-col items-start gap-3 rounded-xl border border-line bg-surface p-3.5 sm:flex-row sm:p-4">
+      <span
+        className={cn(
+          "flex size-10 shrink-0 items-center justify-center rounded-full",
+          tone,
+        )}
+      >
+        <Icon className="size-5" strokeWidth={1.75} aria-hidden="true" />
+      </span>
+      <div className="min-w-0">
+        <dt className="text-[13px] font-semibold text-ink">{label}</dt>
+        <dd className="mt-1 text-2xl leading-none font-bold text-ink">
+          {value ?? "—"}
+        </dd>
+        {hint ? (
+          <dd className="mt-1.5 text-xs text-ink-muted">{hint}</dd>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+export function OccupancyPill({ space }: { space: Space }) {
+  const occupied = isOccupiedSpace(space);
+  return (
+    <Pill tone={occupied ? "blue" : "gray"}>{spaceOccupancyLabel(space)}</Pill>
+  );
+}
+
+export function ConditionPill({ space }: { space: Space }) {
+  return (
+    <Pill tone={conditionTones[space.condition] ?? "gray"}>
+      {spaceConditionLabel(space)}
     </Pill>
   );
 }
 
-export function ConditionPill({ room }: { room: RegisteredRoom }) {
-  return (
-    <Pill tone={conditionTones[room.housekeeping]}>
-      {housekeepingLabels[room.housekeeping]}
-    </Pill>
-  );
-}
-
-export function currentBlock(room: RegisteredRoom, today: string | null) {
-  if (!room.block) return null;
-  const state = blockState(room.block, today);
-  return state === "ended" ? null : { block: room.block, state };
+export function spaceBlock(space: Space) {
+  const block = space.currentBlock;
+  if (!block) return null;
+  if (block.status === "RELEASED" || block.status === "CANCELLED") return null;
+  return {
+    block,
+    state: block.status === "SCHEDULED" ? "scheduled" : "active",
+  } as const;
 }
 
 export function BlockValue({
-  room,
-  today,
+  space,
   pill = false,
 }: {
-  room: RegisteredRoom;
-  today: string | null;
+  space: Space;
   pill?: boolean;
 }) {
-  const current = currentBlock(room, today);
+  const current = spaceBlock(space);
   if (!current)
     return pill ? (
       <Pill tone="gray">None</Pill>
@@ -96,17 +124,23 @@ export function BlockValue({
     );
   return (
     <Pill tone={current.state === "active" ? "red" : "amber"}>
-      {current.state === "active"
-        ? blockReasonShort[current.block.reason]
-        : "Scheduled"}
+      {current.state === "active" ? (
+        <OptionLabel
+          group="maintenance.blockReasons"
+          value={current.block.reason}
+        />
+      ) : (
+        "Scheduled"
+      )}
     </Pill>
   );
 }
 
-export function InventoryPill({ room }: { room: RegisteredRoom }) {
+export function InventoryPill({ space }: { space: Space }) {
+  const retired = isRetiredSpace(space);
   return (
-    <Pill tone={room.retired ? "red" : "gray"}>
-      {room.retired ? "Retired" : "Registered"}
+    <Pill tone={retired ? "red" : "gray"}>
+      {retired ? "Retired" : "Registered"}
     </Pill>
   );
 }
@@ -149,21 +183,21 @@ function MenuEntry({
 
 export function RoomActionsMenu({
   propertyId,
-  room,
+  space,
   onEdit,
   onBlock,
 }: {
   propertyId: string;
-  room: RegisteredRoom;
+  space: Space;
   onEdit: () => void;
-  onBlock: () => void;
+  onBlock?: () => void;
 }) {
-  const href = roomHref(propertyId, room.id);
+  const href = roomHref(propertyId, space.id);
   return (
     <Menu
       floating
       align="end"
-      triggerLabel={`More actions for room ${room.name}`}
+      triggerLabel={`More actions for room ${space.identifier}`}
       triggerClassName={(open) =>
         cn(
           "flex size-8 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-canvas hover:text-ink",
@@ -203,21 +237,23 @@ export function RoomActionsMenu({
               description="Reclassify safely"
             />
           </Link>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              close();
-              onBlock();
-            }}
-            className={cn(menuItemClasses, "items-start")}
-          >
-            <MenuEntry
-              icon={Lock}
-              title="Block dates"
-              description="Temporary physical closure"
-            />
-          </button>
+          {onBlock ? (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                close();
+                onBlock();
+              }}
+              className={cn(menuItemClasses, "items-start")}
+            >
+              <MenuEntry
+                icon={Lock}
+                title="Block dates"
+                description="Temporary physical closure"
+              />
+            </button>
+          ) : null}
           <Link
             role="menuitem"
             href={`${href}/retire`}
@@ -237,290 +273,154 @@ export function RoomActionsMenu({
   );
 }
 
+const editable = [
+  "identifier",
+  "floor",
+  "building",
+  "locationNote",
+  "internalNotes",
+] as const;
+
+type EditKey = (typeof editable)[number];
+
 export function EditRoomModal({
-  propertyId,
-  room,
+  space,
   typeName,
   onClose,
 }: {
-  propertyId: string;
-  room: RegisteredRoom;
+  space: Space;
   typeName: string;
   onClose: () => void;
 }) {
-  const account = useAccount();
-  const all = useAllRooms(propertyId);
-  const [name, setName] = useState(room.name);
-  const [floor, setFloor] = useState(roomFloor(room));
-  const [location, setLocation] = useState(roomLocation(room));
-  const initialNote = roomNote(room) === "—" ? "" : roomNote(room);
-  const [note, setNote] = useState(initialNote);
-  const [reason, setReason] = useState("");
-  const [error, setError] = useState("");
-  const [pending, setPending] = useState(false);
+  const { propertyId } = useWorkspace();
+  const refresh = useInventoryRefresh();
+  const initial = Object.fromEntries(
+    editable.map((key) => [key, space[key] ?? ""]),
+  ) as Record<EditKey, string>;
+  const [values, setValues] = useState(initial);
 
-  const save = async () => {
-    const identifier = name.trim();
-    if (!identifier) {
-      setError("Enter a room number or identifier.");
-      return;
+  const save = useMutation({
+    mutationFn: (body: SpaceUpdate) =>
+      inventoryApi.updateSpace(propertyId, space.id, body),
+    onSuccess: async (updated) => {
+      await refresh();
+      toast({
+        title: "Room details saved",
+        description: `Room ${updated?.identifier ?? values.identifier.trim()} was updated.`,
+        tone: "success",
+      });
+      onClose();
+    },
+  });
+
+  const submit = () => {
+    const body: SpaceUpdate = {};
+    for (const key of editable) {
+      if (values[key].trim() !== initial[key].trim())
+        body[key] = values[key].trim();
     }
-    if (
-      all.some(
-        (item) =>
-          item.id !== room.id &&
-          item.name.toLowerCase() === identifier.toLowerCase(),
-      )
-    ) {
-      setError(`Room ${identifier} is already registered.`);
-      return;
-    }
-    const changes = [
-      identifier !== room.name
-        ? [
-            { label: "Previous identifier", value: room.name },
-            { label: "New identifier", value: identifier },
-          ]
-        : [],
-      floor.trim() !== roomFloor(room)
-        ? [{ label: "Floor", value: floor.trim() || "—" }]
-        : [],
-      location.trim() !== roomLocation(room)
-        ? [{ label: "Location", value: location.trim() || "—" }]
-        : [],
-      note.trim() !== initialNote
-        ? [{ label: "Internal note", value: note.trim() || "—" }]
-        : [],
-    ].flat();
-    if (!changes.length) {
+    if (!Object.keys(body).length) {
       onClose();
       return;
     }
-    setPending(true);
-    await wait(800);
-    updateRoomRecord(propertyId, room.id, {
-      name: identifier,
-      floor: floor.trim(),
-      building: location.trim(),
-      notes: note.trim(),
-    });
-    recordRoomEvent(propertyId, room.id, {
-      kind: "inventory",
-      icon: "edit",
-      title:
-        identifier !== room.name
-          ? "Room identifier updated"
-          : "Room details updated",
-      summary:
-        identifier !== room.name
-          ? "Internal identifier correction"
-          : "Internal details updated",
-      by: account.name,
-      role: "Property Manager",
-      changes,
-      reason: reason.trim() || undefined,
-    });
-    toast({
-      title: "Room details saved",
-      description: `Room ${identifier} was updated.`,
-      tone: "success",
-    });
-    onClose();
+    save.mutate(body);
   };
 
   const field = (
-    id: string,
+    key: EditKey,
     label: string,
-    value: string,
-    onChange: (value: string) => void,
-  ) => (
-    <div className="mt-3">
-      <label htmlFor={id} className={fieldLabel}>
-        {label}
-      </label>
-      <input
-        id={id}
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        className={fieldInput}
-      />
-    </div>
-  );
+    required = false,
+    multiline = false,
+  ) => {
+    const id = `room-${key}`;
+    const message = fieldError(save.error, key);
+    return (
+      <div className="mt-3">
+        <label htmlFor={id} className={fieldLabel}>
+          {label}
+          {required ? <span className="text-danger"> *</span> : null}
+        </label>
+        {multiline ? (
+          <textarea
+            id={id}
+            rows={2}
+            value={values[key]}
+            aria-invalid={Boolean(message)}
+            aria-describedby={message ? `${id}-error` : undefined}
+            onChange={(event) =>
+              setValues((current) => ({
+                ...current,
+                [key]: event.target.value,
+              }))
+            }
+            className={cn(fieldInput, "h-auto resize-none py-2.5")}
+          />
+        ) : (
+          <input
+            id={id}
+            required={required}
+            value={values[key]}
+            aria-invalid={Boolean(message)}
+            aria-describedby={message ? `${id}-error` : undefined}
+            onChange={(event) =>
+              setValues((current) => ({
+                ...current,
+                [key]: event.target.value,
+              }))
+            }
+            className={fieldInput}
+          />
+        )}
+        {message ? (
+          <p id={`${id}-error`} className="mt-1 text-xs text-danger">
+            {message}
+          </p>
+        ) : null}
+      </div>
+    );
+  };
 
   return (
     <Modal
       onClose={onClose}
-      busy={pending}
+      busy={save.isPending}
       title="Edit room details"
       description="Update internal operational details for this room."
       size="lg"
     >
       <div className="rounded-lg bg-brand-50 px-3.5 py-3">
         <p className="text-[13px] font-semibold text-ink">
-          Room {room.name} · {typeName}
+          Room {space.identifier} · {typeName}
         </p>
         <p className="mt-0.5 text-xs text-ink-muted">
           Room type and guest-facing details are not editable here.
         </p>
       </div>
-      <div className="mt-3">
-        <label htmlFor="room-identifier" className={fieldLabel}>
-          Room number / identifier <span className="text-danger">*</span>
-        </label>
-        <input
-          id="room-identifier"
-          value={name}
-          aria-invalid={Boolean(error)}
-          aria-describedby={error ? "room-identifier-error" : undefined}
-          onChange={(event) => {
-            setName(event.target.value);
-            setError("");
-          }}
-          className={fieldInput}
-        />
-        {error ? (
-          <p id="room-identifier-error" className="mt-1 text-xs text-danger">
-            {error}
-          </p>
-        ) : null}
-      </div>
-      {field("room-floor", "Floor (optional)", floor, setFloor)}
-      {field("room-location", "Location (optional)", location, setLocation)}
-      {field("room-note", "Internal note (optional)", note, setNote)}
-      <div className="mt-3">
-        <label htmlFor="room-reason" className={fieldLabel}>
-          Reason for change (optional)
-        </label>
-        <textarea
-          id="room-reason"
-          rows={2}
-          value={reason}
-          onChange={(event) => setReason(event.target.value)}
-          className={cn(fieldInput, "h-auto resize-none py-2.5")}
-        />
-      </div>
+      <FormAlert error={save.error} className="mt-3" />
+      {field("identifier", "Room number / identifier", true)}
+      {field("floor", "Floor (optional)")}
+      {field("building", "Building or wing (optional)")}
+      {field("locationNote", "Location (optional)")}
+      {field("internalNotes", "Internal note (optional)", false, true)}
       <p className="mt-3 flex items-center gap-1.5 text-xs text-ink-muted">
         <Info className="size-3.5 text-brand-600" aria-hidden="true" />
         Room identity, reservations and previous history will be preserved.
       </p>
       <ModalFooter>
-        <ModalButton tone="secondary" onClick={onClose} disabled={pending}>
+        <ModalButton
+          tone="secondary"
+          onClick={onClose}
+          disabled={save.isPending}
+        >
           Cancel
         </ModalButton>
-        <ModalButton onClick={save} pending={pending}>
+        <ModalButton
+          onClick={submit}
+          pending={save.isPending}
+          disabled={!values.identifier.trim()}
+        >
           Save changes
         </ModalButton>
-      </ModalFooter>
-    </Modal>
-  );
-}
-
-const eventIcons: Record<RoomEventIcon, LucideIcon> = {
-  "check-in": DoorOpen,
-  "check-out": DoorClosed,
-  ready: CircleCheck,
-  clean: BrushCleaning,
-  dirty: History,
-  maintenance: Wrench,
-  edit: Pencil,
-  registered: BedDouble,
-  type: ArrowLeftRight,
-  retired: Archive,
-  block: Lock,
-};
-
-export function EventIcon({
-  icon,
-  className,
-}: {
-  icon: RoomEventIcon;
-  className?: string;
-}) {
-  const Icon = eventIcons[icon];
-  return (
-    <span
-      className={cn(
-        "flex size-8 shrink-0 items-center justify-center rounded-full bg-brand-50 text-brand-600",
-        className,
-      )}
-    >
-      <Icon className="size-4" strokeWidth={1.75} aria-hidden="true" />
-    </span>
-  );
-}
-
-export function RoomEventModal({
-  event,
-  roomName,
-  detailsHref,
-  onClose,
-}: {
-  event: RoomEvent;
-  roomName: string;
-  detailsHref: string;
-  onClose: () => void;
-}) {
-  return (
-    <Modal onClose={onClose} title="Activity details">
-      <div className="flex items-center gap-3 border-y border-line py-4">
-        <EventIcon icon={event.icon} className="size-11" />
-        <div>
-          <p className="text-base font-bold text-ink">{event.title}</p>
-          <p className="text-xs text-ink-muted">
-            Room {roomName} · {eventKindLabels[event.kind]}
-          </p>
-        </div>
-      </div>
-      <dl className="divide-y divide-line text-[13px]">
-        <div className="flex justify-between gap-4 py-3">
-          <dt className="text-ink-muted">Performed by</dt>
-          <dd className="text-right font-semibold text-ink">
-            {event.by} · {event.role}
-          </dd>
-        </div>
-        <div className="flex justify-between gap-4 py-3">
-          <dt className="text-ink-muted">Date and time</dt>
-          <dd className="text-right font-semibold text-ink">
-            {eventLongStamp(event.at)}
-          </dd>
-        </div>
-      </dl>
-      <div className="mt-1 rounded-lg bg-canvas px-3.5 py-3">
-        <p className="text-[13px] font-semibold text-ink">
-          {event.changes.length ? "Recorded changes" : "Details"}
-        </p>
-        {event.changes.length ? (
-          <dl className="mt-1.5 text-[13px]">
-            {event.changes.map((change) => (
-              <div
-                key={change.label}
-                className="flex justify-between gap-4 py-1.5"
-              >
-                <dt className="text-ink-muted">{change.label}</dt>
-                <dd className="text-right font-semibold text-ink">
-                  {change.value}
-                </dd>
-              </div>
-            ))}
-          </dl>
-        ) : (
-          <p className="mt-1 text-[13px] text-ink-muted">{event.summary}</p>
-        )}
-      </div>
-      {event.reason ? (
-        <p className="mt-3 text-xs text-ink-muted">Reason: {event.reason}</p>
-      ) : null}
-      <ModalFooter className="border-t-0">
-        <Link
-          href={detailsHref}
-          onClick={onClose}
-          className={cn(
-            "inline-flex h-10 min-w-[180px] items-center justify-center rounded-lg border border-brand-500/50 px-4 text-[13px] font-semibold text-brand-600 transition-colors hover:bg-brand-50",
-            focusRing,
-          )}
-        >
-          View room details
-        </Link>
       </ModalFooter>
     </Modal>
   );

@@ -5,7 +5,9 @@ import { Calendar as CalendarIcon, ChevronDown } from "lucide-react";
 import { Calendar } from "@/components/ui/calendar";
 import { Menu } from "@/components/ui/menu";
 import { cn } from "@/lib/utils/cn";
+import { useToday } from "@/lib/hooks/use-today";
 import {
+  parseDateKey,
   formatDate,
   formatDayDate,
   formatWeekday,
@@ -112,7 +114,9 @@ type DatePanelProps = {
 };
 
 function DatePanel({ value, rangeStart, minDate, onSelect }: DatePanelProps) {
-  const [today] = useState(() => startOfDay(new Date()));
+  const propertyToday = useToday();
+  const [browserToday] = useState(() => startOfDay(new Date()));
+  const today = propertyToday ? parseDateKey(propertyToday) : browserToday;
   const earliest = minDate && minDate > today ? minDate : today;
   const [month, setMonth] = useState(() =>
     startOfMonth(value ?? rangeStart ?? earliest),

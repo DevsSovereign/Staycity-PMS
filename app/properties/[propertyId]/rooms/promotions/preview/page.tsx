@@ -2,7 +2,6 @@ import { Suspense } from "react";
 import type { Metadata } from "next";
 import { PromotionPreview } from "@/components/rooms/promotion-preview";
 import { PageSpinner } from "@/components/ui/page-spinner";
-import { getApprovedRoomTypes } from "@/lib/data/room-registration";
 
 type Props = PageProps<"/properties/[propertyId]/rooms/promotions/preview">;
 
@@ -31,9 +30,7 @@ async function Content({
   return (
     <PromotionPreview
       key={`${propertyId}-${value ?? ""}`}
-      propertyId={propertyId}
-      roomTypes={getApprovedRoomTypes(propertyId)}
-      promotionRef={value}
+      promotionId={value}
     />
   );
 }

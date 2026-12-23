@@ -6,54 +6,41 @@ import { useRouter } from "next/navigation";
 import {
   BedDouble,
   CalendarDays,
-  ChevronLeft,
-  ChevronRight,
   Clock,
   Ellipsis,
   LogOut,
-  Search,
-  TriangleAlert,
   UserRound,
   Wallet,
-  X,
 } from "lucide-react";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { LoadError } from "@/components/ui/load-error";
 import { Menu, menuItemClasses } from "@/components/ui/menu";
 import { PageSpinner } from "@/components/ui/page-spinner";
-import { dayMonth, naira } from "@/lib/data/front-desk";
+import type { DeskStayRow } from "@/lib/api/front-desk";
 import {
-  balanceOf,
-  bookedTypeLabel,
-  inHouseCounts,
-  inHouseList,
-  inHouseStatus,
-  inHouseStatusOptions,
-  paymentStatusOptions,
-  remainingRooms,
-  shortTime,
-  type Departure,
-  type InHouseStatus,
-} from "@/lib/data/front-desk-departures";
-import {
-  retryInHouse,
-  useDepartureData,
-  useDeparturePreview,
-} from "@/lib/front-desk/departures-store";
-import { useToday } from "@/lib/rooms/registration-store";
+  clock,
+  dayMonth,
+  groupByReservation,
+  hasBalances,
+  money,
+  offerLabel,
+  outstandingOf,
+  roomsOf,
+  sourceLabel,
+  type ReservationGroup,
+} from "@/lib/front-desk/format";
+import { useDayList, useDeskOverview } from "@/lib/front-desk/queries";
 import { cn } from "@/lib/utils/cn";
-import { Spinner } from "./arrival-readiness";
-import {
-  ChangeRoomFlow,
-  startRoomChange,
-  type ChangeRoomStep,
-} from "./change-room";
+import { ChangeRoomFlow } from "./change-room";
 import { CheckOutFlow } from "./check-out";
 import { ExtendStayFlow, LateCheckOutFlow } from "./stay-flows";
 import {
   ArrowLink,
   Breadcrumb,
-  DeskPreviewBar,
   EmptyState,
   Kpi,
+  Pagination,
+  SearchField,
   deskHrefs,
   focusRing,
   primaryAction,
@@ -65,86 +52,129 @@ import { TinyPill } from "./stay-parts";
 type Filters = {
   status: string;
   payment: string;
-  roomType: string;
+  offer: string;
   source: string;
 };
 
 const emptyFilters: Filters = {
   status: "",
   payment: "",
-  roomType: "",
+  offer: "",
   source: "",
 };
 
+const paymentOptions = [
+  { value: "due", label: "Balance due" },
+  { value: "paid", label: "Settled" },
+];
+
 const pageSize = 6;
 
-const statusTone: Record<InHouseStatus, "green" | "amber" | "red" | "blue"> = {
+type InHouseStatus = "in-house" | "due" | "overdue";
+
+const statusTone: Record<InHouseStatus, "green" | "amber" | "red"> = {
   "in-house": "green",
   due: "amber",
   overdue: "red",
-  partial: "blue",
 };
+
+const statusOptions: { value: InHouseStatus; label: string }[] = [
+  { value: "in-house", label: "In-house" },
+  { value: "due", label: "Departing today" },
+  { value: "overdue", label: "Departure overdue" },
+];
+
+function statusOf(group: ReservationGroup, today: string): InHouseStatus {
+  if (group.rows.some((row) => row.checkOutDate < today)) return "overdue";
+  if (group.rows.some((row) => row.checkOutDate === today)) return "due";
+  return "in-house";
+}
 
 type Modal =
   | null
-  | { kind: "checkout"; reference: string }
-  | { kind: "payment"; reference: string }
-  | { kind: "change"; reference: string; initial: ChangeRoomStep }
-  | { kind: "late"; reference: string }
-  | { kind: "extend"; reference: string };
+  | { kind: "checkout"; rows: DeskStayRow[] }
+  | { kind: "payment"; rows: DeskStayRow[] }
+  | {
+      kind: "change";
+      stayId: string;
+      preselect?: { spaceId: string; identifier: string };
+    }
+  | { kind: "late"; stayId: string }
+  | { kind: "extend"; stayId: string };
 
-export function InHousePage({ propertyId }: { propertyId: string }) {
-  const today = useToday();
-  const preview = useDeparturePreview();
-  if (!today) return <PageSpinner />;
+export function InHousePage() {
+  const overview = useDeskOverview();
+  if (overview.error && !overview.data) {
+    return (
+      <LoadError
+        error={overview.error}
+        onRetry={() => overview.refetch()}
+        retrying={overview.isFetching}
+      />
+    );
+  }
+  if (!overview.data) return <PageSpinner />;
   return (
-    <InHouseView key={preview.inHouse} propertyId={propertyId} today={today} />
+    <InHouseView
+      today={overview.data.date}
+      guests={overview.data.totals.inHouse}
+    />
   );
 }
 
-function InHouseView({
-  propertyId,
-  today,
-}: {
-  propertyId: string;
-  today: string;
-}) {
-  const preview = useDeparturePreview();
-  const hrefs = deskHrefs(propertyId);
-  const data = useDepartureData(today, today);
+function InHouseView({ today, guests }: { today: string; guests: number }) {
+  const { routeKey, property, can } = useWorkspace();
+  const hrefs = deskHrefs(routeKey);
+  const router = useRouter();
+  const list = useDayList("in-house", today);
   const [search, setSearch] = useState("");
   const [filters, setFilters] = useState<Filters>(emptyFilters);
   const [page, setPage] = useState(1);
   const [modal, setModal] = useState<Modal>(null);
-  const [retrying, setRetrying] = useState(false);
-  const router = useRouter();
-  if (!data) return <PageSpinner />;
 
-  const failed = preview.inHouse === "load-error";
-  const all = preview.inHouse === "empty" ? [] : inHouseList(data);
-  const counts = inHouseCounts(all, today);
+  const shortlet = property.propertyKind === "SHORTLET";
+  const Word = shortlet ? "Unit" : "Room";
+  const all = list.data ? groupByReservation(list.data) : [];
+  const occupied = (list.data ?? []).filter((row) => row.assignedRoom).length;
+  const departing = all.filter(
+    (group) => statusOf(group, today) === "due",
+  ).length;
+  const offers = [
+    ...new Set((list.data ?? []).map((row) => row.offerName)),
+  ].sort();
+  const withBalances = hasBalances(list.data ?? []);
+  const outstanding = outstandingOf(all);
+  const sources = [
+    ...new Map(
+      all
+        .filter((group) => group.source)
+        .map((group) => [
+          group.source as string,
+          sourceLabel(group.source, group.sourceLabel),
+        ]),
+    ),
+  ]
+    .map(([value, label]) => ({ value, label }))
+    .sort((a, b) => a.label.localeCompare(b.label));
   const query = search.trim().toLowerCase();
-  const rows = all.filter((stay) => {
+  const rows = all.filter((group) => {
     if (
       query &&
-      ![
-        stay.stayingGuest,
-        stay.guest,
-        stay.reference,
-        ...remainingRooms(stay).map((room) => room.number),
-      ].some((value) => value.toLowerCase().includes(query))
+      ![group.guestName, group.reference, ...roomsOf(group.rows)].some(
+        (value) => value.toLowerCase().includes(query),
+      )
     )
       return false;
-    if (filters.status && inHouseStatus(stay, today) !== filters.status)
+    if (filters.status && statusOf(group, today) !== filters.status)
       return false;
-    if (filters.payment === "paid" && balanceOf(stay) > 0) return false;
-    if (filters.payment === "due" && balanceOf(stay) === 0) return false;
     if (
-      filters.roomType &&
-      !stay.rooms.some((room) => room.typeName === filters.roomType)
+      filters.offer &&
+      !group.rows.some((row) => row.offerName === filters.offer)
     )
       return false;
-    if (filters.source && stay.source !== filters.source) return false;
+    if (filters.payment === "due" && !group.balanceOutstanding) return false;
+    if (filters.payment === "paid" && group.balanceOutstanding) return false;
+    if (filters.source && group.source !== filters.source) return false;
     return true;
   });
   const activeCount = Object.values(filters).filter(Boolean).length;
@@ -154,10 +184,6 @@ function InHouseView({
     (currentPage - 1) * pageSize,
     currentPage * pageSize,
   );
-  const roomTypes = [
-    ...new Set(all.flatMap((stay) => stay.rooms.map((room) => room.typeName))),
-  ].sort();
-  const sources = [...new Set(all.map((stay) => stay.source))].sort();
 
   const clearAll = () => {
     setSearch("");
@@ -165,9 +191,7 @@ function InHouseView({
     setPage(1);
   };
 
-  const stayFor = (reference: string) =>
-    all.find((stay) => stay.reference === reference) ??
-    inHouseList(data).find((stay) => stay.reference === reference);
+  const close = () => setModal(null);
 
   return (
     <div className="flex flex-1 flex-col px-4 pt-5 pb-28 sm:px-6">
@@ -189,34 +213,36 @@ function InHouseView({
           icon={UserRound}
           tone="blue"
           label="Current guests"
-          value={failed ? "—" : String(counts.guests)}
-          caption={failed ? undefined : "Checked-in guests"}
+          value={String(guests)}
+          caption="Checked-in guests"
         />
         <Kpi
           icon={BedDouble}
           tone="blue"
-          label="Occupied rooms"
-          value={failed ? "—" : String(counts.rooms)}
-          caption={failed ? undefined : "Physical rooms occupied"}
+          label={`Occupied ${shortlet ? "units" : "rooms"}`}
+          value={list.data ? String(occupied) : "—"}
+          caption={
+            list.data
+              ? `Physical ${shortlet ? "units" : "rooms"} occupied`
+              : undefined
+          }
         />
         <Kpi
           icon={LogOut}
           tone="green"
           label="Departing today"
-          value={failed ? "—" : String(counts.departing)}
-          caption={failed ? undefined : "Reservations still in-house"}
+          value={list.data ? String(departing) : "—"}
+          caption={list.data ? "Reservations still in-house" : undefined}
         />
         <Kpi
           icon={Wallet}
           tone="amber"
           label="Outstanding balances"
-          value={failed ? "—" : naira(counts.outstanding)}
+          value={list.data && withBalances ? outstanding.total : "—"}
           caption={
-            failed || counts.owing === 0
-              ? undefined
-              : `Across ${counts.owing} active reservation${
-                  counts.owing === 1 ? "" : "s"
-                }`
+            list.data && withBalances
+              ? `Across ${outstanding.owing} active reservation${outstanding.owing === 1 ? "" : "s"}`
+              : undefined
           }
         />
       </div>
@@ -224,39 +250,18 @@ function InHouseView({
       <section className="mt-4 flex min-w-0 flex-col rounded-xl border border-line bg-surface px-4 py-4 sm:px-5">
         <h2 className="text-lg font-bold text-ink">Active stays</h2>
         <div className="mt-3 flex items-center gap-3">
-          <label className="relative block min-w-0 flex-1">
-            <span className="sr-only">Search guest, reservation or room</span>
-            <Search
-              className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-muted"
-              aria-hidden="true"
-            />
-            <input
-              value={search}
-              onChange={(event) => {
-                setSearch(event.target.value);
-                setPage(1);
-              }}
-              placeholder="Search guest, reservation or room"
-              className="h-10 w-full rounded-lg border border-line bg-surface pr-9 pl-9 text-[13px] text-ink outline-none placeholder:text-ink-placeholder hover:border-line-strong focus:border-brand-500"
-            />
-            {search ? (
-              <button
-                type="button"
-                aria-label="Clear search"
-                onClick={() => setSearch("")}
-                className={cn(
-                  "absolute top-1/2 right-2 flex size-6 -translate-y-1/2 items-center justify-center rounded text-ink-muted hover:bg-canvas",
-                  focusRing,
-                )}
-              >
-                <X className="size-4" />
-              </button>
-            ) : null}
-          </label>
+          <SearchField
+            value={search}
+            onChange={(value) => {
+              setSearch(value);
+              setPage(1);
+            }}
+            placeholder={`Search guest, reservation or ${Word.toLowerCase()}`}
+          />
           <FilterMenu
             filters={filters}
             count={activeCount}
-            roomTypes={roomTypes}
+            offers={offers}
             sources={sources}
             onApply={(next) => {
               setFilters(next);
@@ -270,30 +275,15 @@ function InHouseView({
         </div>
 
         <div className="mt-3">
-          {failed ? (
-            <EmptyState
-              icon={TriangleAlert}
-              tone="red"
-              title="Unable to load in-house guests"
-              description="We could not retrieve active stays. Please try again."
-              action={
-                <button
-                  type="button"
-                  disabled={retrying}
-                  aria-busy={retrying || undefined}
-                  onClick={() => {
-                    setRetrying(true);
-                    setTimeout(() => {
-                      setRetrying(false);
-                      retryInHouse();
-                    }, 900);
-                  }}
-                  className={cn(primaryAction, "min-w-[110px]")}
-                >
-                  {retrying ? <Spinner /> : "Try again"}
-                </button>
-              }
+          {list.error ? (
+            <LoadError
+              error={list.error}
+              onRetry={() => list.refetch()}
+              retrying={list.isFetching}
+              className="py-12"
             />
+          ) : !list.data ? (
+            <PageSpinner />
           ) : all.length === 0 ? (
             <EmptyState
               icon={BedDouble}
@@ -322,13 +312,13 @@ function InHouseView({
             />
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[900px] border-collapse text-left text-[13px]">
+              <table className="w-full min-w-[920px] border-collapse text-left text-[13px]">
                 <thead>
                   <tr className="bg-[#eef1f5] text-xs text-ink-muted">
                     {[
                       "Guest / reservation",
-                      "Room(s)",
-                      "Booked room type",
+                      `${Word}(s)`,
+                      `Booked ${Word.toLowerCase()} type`,
                       "Expected check-out",
                       "Balance due",
                       "Stay status",
@@ -351,33 +341,27 @@ function InHouseView({
                   </tr>
                 </thead>
                 <tbody>
-                  {visible.map((stay) => (
+                  {visible.map((group) => (
                     <StayRow
-                      key={stay.reference}
-                      stay={stay}
-                      today={today}
-                      stayHref={hrefs.stay(stay.reference)}
-                      onLate={() =>
-                        setModal({ kind: "late", reference: stay.reference })
-                      }
-                      onExtend={() =>
-                        setModal({ kind: "extend", reference: stay.reference })
+                      key={group.reservationId}
+                      group={group}
+                      status={statusOf(group, today)}
+                      checkOutTime={property.checkOutTime}
+                      stayHref={hrefs.stay(group.rows[0].stayId)}
+                      desk={can("frontdesk.write")}
+                      canPay={can("payments.record")}
+                      onLate={(stayId) => setModal({ kind: "late", stayId })}
+                      onExtend={(stayId) =>
+                        setModal({ kind: "extend", stayId })
                       }
                       onCheckOut={() =>
-                        setModal({
-                          kind: "checkout",
-                          reference: stay.reference,
-                        })
+                        setModal({ kind: "checkout", rows: group.rows })
                       }
-                      onChange={() =>
-                        setModal({
-                          kind: "change",
-                          reference: stay.reference,
-                          initial: startRoomChange(stay),
-                        })
+                      onChange={(stayId) =>
+                        setModal({ kind: "change", stayId })
                       }
                       onPayment={() =>
-                        setModal({ kind: "payment", reference: stay.reference })
+                        setModal({ kind: "payment", rows: group.rows })
                       }
                     />
                   ))}
@@ -387,7 +371,7 @@ function InHouseView({
           )}
         </div>
 
-        {!failed && rows.length > 0 ? (
+        {!list.error && rows.length > 0 ? (
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
             <p className="text-xs text-ink-muted">
               Showing {(currentPage - 1) * pageSize + 1}–
@@ -399,125 +383,124 @@ function InHouseView({
         ) : null}
       </section>
 
-      {modal?.kind === "checkout" && stayFor(modal.reference) ? (
-        <CheckOutFlow
-          date={today}
-          today={today}
-          data={data}
-          reference={modal.reference}
-          stayHref={hrefs.stay(modal.reference)}
-          onClose={() => setModal(null)}
-        />
+      {modal?.kind === "checkout" ? (
+        <CheckOutFlow rows={modal.rows} onClose={close} />
       ) : null}
       {modal?.kind === "payment" ? (
         <CheckOutFlow
-          date={today}
-          today={today}
-          data={data}
-          reference={modal.reference}
+          rows={modal.rows}
           mode="payment"
           standalone
-          stayHref={hrefs.stay(modal.reference)}
-          onClose={() => setModal(null)}
+          onClose={close}
         />
       ) : null}
       {modal?.kind === "change" ? (
         <ChangeRoomFlow
-          date={today}
-          today={today}
-          data={data}
-          reference={modal.reference}
-          initial={modal.initial}
-          inHouseHref={hrefs.inHouse}
-          onClose={() => setModal(null)}
+          stayId={modal.stayId}
+          preselect={modal.preselect}
+          onClose={close}
         />
       ) : null}
-      {modal?.kind === "late" && stayFor(modal.reference) ? (
+      {modal?.kind === "late" ? (
         <LateCheckOutFlow
-          date={today}
-          today={today}
-          stay={stayFor(modal.reference) as Departure}
-          onClose={() => setModal(null)}
+          stayId={modal.stayId}
+          onClose={close}
           onBackToDepartures={() => router.push(hrefs.departures)}
-          onViewStay={() => router.push(hrefs.stay(modal.reference))}
+          onViewStay={() => router.push(hrefs.stay(modal.stayId))}
         />
       ) : null}
-      {modal?.kind === "extend" && stayFor(modal.reference) ? (
+      {modal?.kind === "extend" ? (
         <ExtendStayFlow
-          date={today}
-          today={today}
-          data={data}
-          stay={stayFor(modal.reference) as Departure}
-          onClose={() => setModal(null)}
+          stayId={modal.stayId}
+          onClose={close}
           onBackToDepartures={() => router.push(hrefs.departures)}
-          onViewStay={() => router.push(hrefs.stay(modal.reference))}
-          onReviewRoomChange={(roomId, to) =>
-            setModal({
-              kind: "change",
-              reference: modal.reference,
-              initial: { kind: "confirm", roomId, to },
-            })
+          onViewStay={() => router.push(hrefs.stay(modal.stayId))}
+          onReviewRoomChange={(preselect) =>
+            setModal({ kind: "change", stayId: modal.stayId, preselect })
           }
         />
       ) : null}
-      <DeskPreviewBar page="in-house" />
     </div>
   );
 }
 
 function StayRow({
-  stay,
-  today,
+  group,
+  status,
+  checkOutTime,
   stayHref,
+  desk,
+  canPay,
   onLate,
   onExtend,
   onCheckOut,
   onChange,
   onPayment,
 }: {
-  stay: Departure;
-  today: string;
+  group: ReservationGroup;
+  status: InHouseStatus;
+  checkOutTime: string;
   stayHref: string;
-  onLate: () => void;
-  onExtend: () => void;
+  desk: boolean;
+  canPay: boolean;
+  onLate: (stayId: string) => void;
+  onExtend: (stayId: string) => void;
   onCheckOut: () => void;
-  onChange: () => void;
+  onChange: (stayId: string) => void;
   onPayment: () => void;
 }) {
-  const status = inHouseStatus(stay, today);
-  const live = remainingRooms(stay);
-  const balance = balanceOf(stay);
+  const lead = group.rows[0];
   const icon = "size-4 text-ink-muted";
+  const item = (
+    Icon: typeof LogOut,
+    label: string,
+    onClick: () => void,
+    close: () => void,
+  ) => (
+    <button
+      type="button"
+      role="menuitem"
+      onClick={() => {
+        close();
+        onClick();
+      }}
+      className={cn(menuItemClasses, "text-[13px]")}
+    >
+      <Icon className={icon} strokeWidth={1.75} aria-hidden="true" />
+      {label}
+    </button>
+  );
   return (
     <tr className="border-b border-line align-middle">
       <td className="px-3 py-2.5">
         <p className="font-semibold whitespace-nowrap text-ink">
-          {stay.stayingGuest}
+          {group.guestName}
         </p>
-        <p className="text-[11px] text-ink-subtle">{stay.reference}</p>
+        <p className="text-[11px] text-ink-subtle">{group.reference}</p>
       </td>
       <td className="px-3 py-2.5 whitespace-nowrap text-ink">
-        {live.map((room) => room.number).join(", ")}
+        {roomsOf(group.rows).join(", ") || "—"}
       </td>
       <td className="px-3 py-2.5 whitespace-nowrap text-ink">
-        {bookedTypeLabel(stay)}
+        {offerLabel(group.rows)}
       </td>
       <td className="px-3 py-2.5 whitespace-nowrap text-ink">
-        {dayMonth(stay.checkOut)} · {shortTime(stay.time)}
+        {dayMonth(lead.checkOutDate)} ·{" "}
+        {clock(lead.expectedCheckOutTime ?? checkOutTime)}
       </td>
       <td
         className={cn(
           "px-3 py-2.5 whitespace-nowrap",
-          balance > 0 ? "font-semibold text-[#b25e09]" : "text-ink",
+          group.balanceOutstanding
+            ? "font-semibold text-[#b25e09]"
+            : "text-ink",
         )}
       >
-        {naira(balance)}
+        {group.balance === null ? "—" : money(group.balance, group.currency)}
       </td>
       <td className="px-3 py-2.5">
         <TinyPill tone={statusTone[status]}>
-          {status === "partial"
-            ? `${live.length} of ${stay.rooms.length} in-house`
-            : inHouseStatusOptions.find((o) => o.value === status)?.label}
+          {statusOptions.find((option) => option.value === status)?.label}
         </TinyPill>
       </td>
       <td className="px-3 py-2.5">
@@ -526,174 +509,69 @@ function StayRow({
         </ArrowLink>
       </td>
       <td className="px-3 py-2.5">
-        <Menu
-          align="end"
-          floating
-          triggerLabel={`More actions for ${stay.stayingGuest}`}
-          triggerClassName={cn(
-            "flex size-8 items-center justify-center rounded-md text-ink hover:bg-canvas",
-            focusRing,
-          )}
-          trigger={<Ellipsis className="size-4" aria-hidden="true" />}
-          panelClassName="w-48"
-        >
-          {(close) => (
-            <>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  close();
-                  onCheckOut();
-                }}
-                className={cn(menuItemClasses, "text-[13px]")}
-              >
-                <LogOut
-                  className={icon}
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                />
-                Check out
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  close();
-                  onChange();
-                }}
-                className={cn(menuItemClasses, "text-[13px]")}
-              >
-                <BedDouble
-                  className={icon}
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                />
-                Change room
-              </button>
-              {balance > 0 ? (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    close();
-                    onPayment();
-                  }}
-                  className={cn(menuItemClasses, "text-[13px]")}
-                >
-                  <Wallet
-                    className={icon}
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
-                  Record payment
-                </button>
-              ) : null}
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  close();
-                  onLate();
-                }}
-                className={cn(menuItemClasses, "text-[13px]")}
-              >
-                <Clock className={icon} strokeWidth={1.75} aria-hidden="true" />
-                Late check-out
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  close();
-                  onExtend();
-                }}
-                className={cn(menuItemClasses, "text-[13px]")}
-              >
-                <CalendarDays
-                  className={icon}
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                />
-                Extend stay
-              </button>
-            </>
-          )}
-        </Menu>
+        {desk || canPay ? (
+          <Menu
+            align="end"
+            floating
+            triggerLabel={`More actions for ${group.guestName}`}
+            triggerClassName={cn(
+              "flex size-8 items-center justify-center rounded-md text-ink hover:bg-canvas",
+              focusRing,
+            )}
+            trigger={<Ellipsis className="size-4" aria-hidden="true" />}
+            panelClassName="w-48"
+          >
+            {(close) => (
+              <>
+                {desk ? item(LogOut, "Check out", onCheckOut, close) : null}
+                {desk
+                  ? item(
+                      BedDouble,
+                      "Change room",
+                      () => onChange(lead.stayId),
+                      close,
+                    )
+                  : null}
+                {canPay
+                  ? item(Wallet, "Record payment", onPayment, close)
+                  : null}
+                {desk
+                  ? item(
+                      Clock,
+                      "Late check-out",
+                      () => onLate(lead.stayId),
+                      close,
+                    )
+                  : null}
+                {desk
+                  ? item(
+                      CalendarDays,
+                      "Extend stay",
+                      () => onExtend(lead.stayId),
+                      close,
+                    )
+                  : null}
+              </>
+            )}
+          </Menu>
+        ) : null}
       </td>
     </tr>
-  );
-}
-
-export function Pagination({
-  page,
-  pages,
-  onChange,
-}: {
-  page: number;
-  pages: number;
-  onChange: (page: number) => void;
-}) {
-  const start = Math.min(Math.max(1, page - 1), Math.max(1, pages - 2));
-  const numbers = Array.from(
-    { length: Math.min(3, pages) },
-    (_, index) => start + index,
-  );
-  const button = (active: boolean) =>
-    cn(
-      "flex size-8 items-center justify-center rounded-md border text-[13px] font-semibold transition-colors disabled:opacity-40",
-      active
-        ? "border-brand-500 bg-brand-500 text-white"
-        : "border-line bg-surface text-ink hover:bg-canvas",
-      focusRing,
-    );
-  return (
-    <nav aria-label="Pagination" className="flex items-center gap-1.5">
-      <button
-        type="button"
-        aria-label="Previous page"
-        disabled={page === 1}
-        onClick={() => onChange(page - 1)}
-        className={button(false)}
-      >
-        <ChevronLeft className="size-4" />
-      </button>
-      {numbers.map((number) => (
-        <button
-          key={number}
-          type="button"
-          aria-current={number === page ? "page" : undefined}
-          onClick={() => onChange(number)}
-          className={button(number === page)}
-        >
-          {number}
-        </button>
-      ))}
-      <button
-        type="button"
-        aria-label="Next page"
-        disabled={page === pages}
-        onClick={() => onChange(page + 1)}
-        className={button(false)}
-      >
-        <ChevronRight className="size-4" />
-      </button>
-    </nav>
   );
 }
 
 function FilterMenu({
   filters,
   count,
-  roomTypes,
+  offers,
   sources,
   onApply,
   onReset,
 }: {
   filters: Filters;
   count: number;
-  roomTypes: string[];
-  sources: string[];
+  offers: string[];
+  sources: { value: string; label: string }[];
   onApply: (filters: Filters) => void;
   onReset: () => void;
 }) {
@@ -751,30 +629,20 @@ function FilterMenu({
         <div>
           <p className="text-[15px] font-bold text-ink">Filter active stays</p>
           <div className="mt-3 flex flex-col gap-3">
-            {select(
-              "status",
-              "Stay status",
-              "All statuses",
-              inHouseStatusOptions,
-            )}
+            {select("status", "Stay status", "All statuses", statusOptions)}
             {select(
               "payment",
               "Payment status",
               "All payment statuses",
-              paymentStatusOptions,
+              paymentOptions,
             )}
             {select(
-              "roomType",
+              "offer",
               "Room type",
               "All room types",
-              roomTypes.map((type) => ({ value: type, label: type })),
+              offers.map((offer) => ({ value: offer, label: offer })),
             )}
-            {select(
-              "source",
-              "Booking source",
-              "All booking sources",
-              sources.map((source) => ({ value: source, label: source })),
-            )}
+            {select("source", "Booking source", "All booking sources", sources)}
           </div>
           <div className="mt-5 flex items-center justify-between gap-2">
             <button

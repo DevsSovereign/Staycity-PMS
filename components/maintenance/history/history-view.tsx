@@ -1,31 +1,43 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Download, History, Search, X } from "lucide-react";
 import Link from "next/link";
-import { formatStamp, type IssueDetail } from "@/lib/data/issue-details";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { LoadError } from "@/components/ui/load-error";
+import { PageSpinner } from "@/components/ui/page-spinner";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { saveFile } from "@/lib/api/client";
 import {
-  buildHistory,
+  maintenanceApi,
+  maintenanceKeys,
+  toMaintenanceEvent,
+} from "@/lib/api/operations";
+import {
+  dateKeyRange,
   emptyHistoryFilters,
-  historyFilterGroups,
-  historyLabels,
-  queryHistory,
+  formatStamp,
+  toHistoryEntry,
+  type DateReported,
   type HistoryEntry,
   type HistoryFilters,
-  type TechnicianRecord,
-} from "@/lib/data/maintenance-history";
-import type { DateReported, Technician } from "@/lib/data/maintenance-issues";
-import { useIssueDetailsList } from "@/lib/maintenance/issue-store";
+} from "@/lib/maintenance/model";
 import { toast } from "@/lib/toast/toast-store";
+import { useToday } from "@/lib/hooks/use-today";
 import { cn } from "@/lib/utils/cn";
-import { startOfDay, toDateKey } from "@/lib/utils/dates";
+import { parseDateKey, startOfDay } from "@/lib/utils/dates";
 import { Pagination } from "../../reservations/pagination";
 import {
   DateReportedMenu,
   formatDateReported,
 } from "../issues/date-reported-menu";
 import { focusRing } from "../maintenance-parts";
-import { HistoryFiltersMenu, historyIcons } from "./history-parts";
+import { useTechnicians } from "../use-maintenance";
+import {
+  HistoryFiltersMenu,
+  historyIcons,
+  type FilterGroup,
+} from "./history-parts";
 import { ActivityModal, ExportHistoryModal } from "./history-modals";
 
 const pageSize = 8;
@@ -52,48 +64,42 @@ const outlineButton = cn(
   focusRing,
 );
 
-function csvValue(value: string) {
-  return /[",\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
-}
-
-type HistoryViewProps = {
-  propertyId: string;
-  details: IssueDetail[];
-  technicians: Technician[];
-  records: TechnicianRecord[];
-};
-
-export function HistoryView({
-  propertyId,
-  details: baseDetails,
-  technicians,
-  records,
-}: HistoryViewProps) {
-  const details = useIssueDetailsList(propertyId, baseDetails);
+export function HistoryView() {
+  const { propertyId, routeKey } = useWorkspace();
+  const todayKey = useToday();
   const [search, setSearch] = useState("");
+  const [term, setTerm] = useState("");
   const [filters, setFilters] = useState<HistoryFilters>(emptyHistoryFilters);
   const [date, setDate] = useState<DateReported>({ preset: "all" });
   const [page, setPage] = useState(1);
-  const [today] = useState(() => startOfDay(new Date()));
   const [selected, setSelected] = useState<HistoryEntry | null>(null);
   const [exporting, setExporting] = useState(false);
-
-  const entries = buildHistory(details, technicians, records);
-  const groups = historyFilterGroups(entries, technicians);
-  const technicianName = (value: string | null) =>
-    technicians.find((item) => item.value === value)?.short ?? "—";
-
-  const results = queryHistory(entries, {
-    search,
-    filters,
-    date,
-    today,
-    technicianName,
+  const roster = useTechnicians();
+  const [browserToday] = useState(() => startOfDay(new Date()));
+  const today = todayKey ? parseDateKey(todayKey) : browserToday;
+  const filterQuery = {
+    ...dateKeyRange(date, today),
+    search: term || undefined,
+    technicianId: filters.technician === "all" ? undefined : filters.technician,
+  };
+  const historyQuery = { ...filterQuery, page, pageSize };
+  const history = useQuery({
+    queryKey: maintenanceKeys.history(propertyId, historyQuery),
+    queryFn: () => maintenanceApi.history(propertyId, historyQuery),
+    placeholderData: keepPreviousData,
+    select: (data) => ({
+      entries: (data.items ?? []).map((item, index) =>
+        toHistoryEntry(toMaintenanceEvent(item, index)),
+      ),
+      total: Number(data.pagination?.total ?? 0),
+      totalPages: Math.max(1, Number(data.pagination?.totalPages ?? 1)),
+    }),
   });
-  const pageCount = Math.max(1, Math.ceil(results.length / pageSize));
-  const current = Math.min(page, pageCount);
-  const firstIndex = (current - 1) * pageSize;
-  const pageResults = results.slice(firstIndex, firstIndex + pageSize);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setTerm(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
 
   const withFirstPage =
     <T,>(setter: (value: T) => void) =>
@@ -105,8 +111,41 @@ export function HistoryView({
   const changeFilters = withFirstPage(setFilters);
   const changeDate = withFirstPage(setDate);
 
+  if (history.isPending) return <PageSpinner />;
+  if (history.isError) {
+    return (
+      <LoadError
+        error={history.error}
+        onRetry={() => history.refetch()}
+        retrying={history.isFetching}
+      />
+    );
+  }
+
+  const pageResults = history.data.entries;
+  const resultCount = history.data.total;
+  const pageCount = history.data.totalPages;
+  const current = Math.min(page, pageCount);
+  const firstIndex = (current - 1) * pageSize;
+  const groups: FilterGroup[] = [
+    {
+      key: "technician",
+      label: "Technician",
+      allLabel: "All technicians",
+      options: (roster.data?.technicians ?? []).map((item) => ({
+        value: item.staffIdentityId,
+        label: item.fullName,
+      })),
+    },
+  ];
+  const filtered =
+    Boolean(term) ||
+    date.preset !== "all" ||
+    Object.values(filters).some((value) => value !== "all");
+
   const clearAll = () => {
     setSearch("");
+    setTerm("");
     setFilters(emptyHistoryFilters);
     setDate({ preset: "all" });
     setPage(1);
@@ -129,42 +168,32 @@ export function HistoryView({
 
   const scope: [string, string][] = [
     ["Date range", formatDateReported(date)],
-    ...groups.map((group): [string, string] => [
-      group.label,
-      group.options.find((item) => item.value === filters[group.key])?.label ??
-        group.allLabel,
-    ]),
+    ...groups.flatMap((group): [string, string][] => {
+      const option = group.options.find(
+        (item) => item.value === filters[group.key],
+      );
+      return option ? [[group.label, option.label]] : [];
+    }),
+    ...(term ? [["Search", term] as [string, string]] : []),
   ];
 
-  const exportHistory = () => {
-    const rows = [
-      columns.slice(0, -1),
-      ...results.map((entry) => [
-        formatStamp(entry.at),
-        entry.location ?? "—",
-        historyLabels[entry.kind],
-        entry.reference ?? "—",
-        entry.technician ? technicianName(entry.technician) : "—",
-        entry.updatedBy,
-      ]),
-    ];
-    const csv = rows.map((row) => row.map(csvValue).join(",")).join("\n");
-    const url = URL.createObjectURL(
-      new Blob([csv], { type: "text/csv;charset=utf-8" }),
+  const exportHistory = async () => {
+    const { blob, filename } = await maintenanceApi.exportHistory(
+      propertyId,
+      filterQuery,
     );
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `maintenance-history-${toDateKey(today)}.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
+    saveFile(
+      blob,
+      filename ?? `maintenance-history-${todayKey ?? "export"}.csv`,
+    );
     setExporting(false);
     toast({
       title: "History exported",
-      description: `${results.length} ${results.length === 1 ? "activity was" : "activities were"} downloaded as a CSV file.`,
+      description: "Maintenance history was downloaded as a CSV file.",
     });
   };
 
-  const hasEntries = entries.length > 0;
+  const hasEntries = resultCount > 0 || filtered;
 
   return (
     <>
@@ -172,7 +201,7 @@ export function HistoryView({
         <ol className="flex items-center gap-1.5">
           <li>
             <Link
-              href={`/properties/${propertyId}/maintenance`}
+              href={`/properties/${routeKey}/maintenance`}
               className={cn(
                 "rounded font-semibold text-brand-600 hover:text-brand-700",
                 focusRing,
@@ -202,7 +231,7 @@ export function HistoryView({
         </div>
         <button
           type="button"
-          disabled={!results.length}
+          disabled={!resultCount}
           onClick={() => setExporting(true)}
           className={secondaryButton}
         >
@@ -325,23 +354,23 @@ export function HistoryView({
                             strokeWidth={1.75}
                             aria-hidden="true"
                           />
-                          {historyLabels[entry.kind]}
+                          {entry.label}
                         </span>
                       </td>
                       <td className={cn(cell, "text-ink")}>
                         {entry.reference ?? "—"}
                       </td>
                       <td className={cn(cell, "text-ink")}>
-                        {technicianName(entry.technician)}
+                        {entry.technician ?? "—"}
                       </td>
                       <td className={cn(cell, "text-ink")}>
-                        {entry.updatedBy}
+                        {entry.updatedBy ?? "—"}
                       </td>
                       <td className={cell}>
                         <button
                           type="button"
                           onClick={() => setSelected(entry)}
-                          aria-label={`View details for ${historyLabels[entry.kind]}${entry.reference ? ` on ${entry.reference}` : ""}`}
+                          aria-label={`View details for ${entry.label}${entry.reference ? ` on ${entry.reference}` : ""}`}
                           className={cn(
                             "rounded font-semibold text-brand-600 hover:text-brand-700",
                             focusRing,
@@ -356,13 +385,11 @@ export function HistoryView({
               </tbody>
             </table>
 
-            {results.length ? (
+            {resultCount ? (
               <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
                 <p className="text-[13px] text-ink-muted">
-                  Showing {firstIndex + 1}–
-                  {Math.min(firstIndex + pageSize, results.length)} of{" "}
-                  {results.length}{" "}
-                  {results.length === 1 ? "activity" : "activities"}
+                  Showing {firstIndex + 1}–{firstIndex + pageResults.length} of{" "}
+                  {resultCount} {resultCount === 1 ? "activity" : "activities"}
                 </p>
                 {pageCount > 1 ? (
                   <Pagination
@@ -406,7 +433,7 @@ export function HistoryView({
               activity will appear here.
             </p>
             <Link
-              href={`/properties/${propertyId}/maintenance`}
+              href={`/properties/${routeKey}/maintenance`}
               className={cn(outlineButton, "mt-5")}
             >
               Go to maintenance
@@ -418,15 +445,14 @@ export function HistoryView({
       {selected ? (
         <ActivityModal
           entry={selected}
-          technicians={technicians}
-          propertyId={propertyId}
+          routeKey={routeKey}
           onClose={() => setSelected(null)}
         />
       ) : null}
       {exporting ? (
         <ExportHistoryModal
           scope={scope}
-          count={results.length}
+          count={history.data.total}
           onClose={() => setExporting(false)}
           onExport={exportHistory}
         />

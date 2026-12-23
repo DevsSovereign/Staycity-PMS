@@ -1,6 +1,6 @@
 "use client";
 
-import { useSyncExternalStore, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import {
   ArrowRight,
   BadgePercent,
@@ -18,79 +18,42 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import Link from "next/link";
+import type { InventoryOverview, Space } from "@/lib/api/inventory";
+import { formatDayKey } from "@/lib/rooms/format";
 import {
-  blockState,
-  isOccupied,
-  type ApprovedRoomType,
-  type RegisteredRoom,
-} from "@/lib/data/room-registration";
-import { useRegisteredRooms, useToday } from "@/lib/rooms/registration-store";
-import { useRoomTypeList } from "@/lib/rooms/room-type-store";
+  overviewCounts,
+  overviewOfferCounts,
+  overviewTotal,
+  useAllSpaces,
+  useInventoryOverview,
+} from "@/lib/rooms/inventory";
 import { cn } from "@/lib/utils/cn";
+import { LoadError } from "../ui/load-error";
+import { PageSpinner } from "../ui/page-spinner";
 import { StatCard, focusRing } from "../maintenance/maintenance-parts";
 
-export type Disposition = "occupied" | "ready" | "dirty" | "clean" | "blocked";
+export type Disposition = "occupied" | "ready" | "notReady" | "blocked";
 
 export const dispositionOrder: Disposition[] = [
   "occupied",
   "ready",
-  "dirty",
-  "clean",
+  "notReady",
   "blocked",
 ];
 
 const dispositionLabels: Record<Disposition, string> = {
   occupied: "Occupied",
   ready: "Vacant · Ready",
-  dirty: "Vacant · Dirty",
-  clean: "Vacant · Clean",
+  notReady: "Vacant · Not ready",
   blocked: "Vacant · Blocked",
 };
 
 const dispositionColors: Record<Disposition, string> = {
   occupied: "#2a78d6",
   ready: "#1fa855",
-  dirty: "#e8a317",
-  clean: "#8d9bb0",
+  notReady: "#e8a317",
   blocked: "#d64545",
 };
-
-export function useDispositions(propertyId: string) {
-  const rooms = useRegisteredRooms(propertyId);
-  const today = useToday();
-  const dispositionOf = (room: RegisteredRoom): Disposition => {
-    if (room.block && blockState(room.block, today) === "active")
-      return "blocked";
-    if (room.occupied ?? isOccupied(propertyId, room)) return "occupied";
-    if (room.housekeeping === "ready") return "ready";
-    if (room.housekeeping === "dirty") return "dirty";
-    return "clean";
-  };
-  return rooms.map((room) => ({ room, disposition: dispositionOf(room) }));
-}
-
-const stampFormat = new Intl.DateTimeFormat("en-GB", {
-  day: "numeric",
-  month: "short",
-  year: "numeric",
-});
-const timeFormat = new Intl.DateTimeFormat("en-GB", {
-  hour: "numeric",
-  minute: "2-digit",
-  hour12: true,
-});
-
-let stamp: string | null = null;
-
-function snapshotStamp() {
-  if (!stamp) {
-    const now = new Date();
-    stamp = `${stampFormat.format(now)} · ${timeFormat.format(now).toLowerCase()}`;
-  }
-  return stamp;
-}
-
-const noop = () => () => {};
 
 const linkClasses = cn(
   "flex items-center gap-1.5 rounded text-[13px] font-semibold whitespace-nowrap text-brand-600 hover:text-brand-700",
@@ -155,7 +118,7 @@ function DispositionBar({
           ))
         )}
       </div>
-      <ul className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3 lg:grid-cols-5">
+      <ul className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
         {dispositionOrder.map((key) => (
           <li key={key} className="flex items-start gap-2">
             <span
@@ -269,32 +232,49 @@ const plural = (count: number, word: string) =>
 
 type RoomsOperationsProps = {
   propertyId: string;
-  roomTypes: ApprovedRoomType[];
 };
 
-export function RoomsOperations({
+export function RoomsOperations({ propertyId }: RoomsOperationsProps) {
+  const overview = useInventoryOverview();
+  const spaces = useAllSpaces();
+  const failed = overview.error ?? spaces.error;
+  if (failed)
+    return (
+      <LoadError
+        error={failed}
+        onRetry={() => {
+          if (overview.error) overview.refetch();
+          if (spaces.error) spaces.refetch();
+        }}
+        retrying={overview.isFetching || spaces.isFetching}
+      />
+    );
+  if (!overview.data || !spaces.data) return <PageSpinner />;
+  return (
+    <OperationsView
+      propertyId={propertyId}
+      overview={overview.data}
+      spaces={spaces.data}
+    />
+  );
+}
+
+function OperationsView({
   propertyId,
-  roomTypes,
-}: RoomsOperationsProps) {
-  const items = useDispositions(propertyId);
-  const typeList = useRoomTypeList(propertyId, roomTypes);
-  const asOf = useSyncExternalStore(noop, snapshotStamp, () => null);
+  overview,
+  spaces,
+}: RoomsOperationsProps & { overview: InventoryOverview; spaces: Space[] }) {
   const propertyHref = `/properties/${propertyId}`;
   const roomsHref = `${propertyHref}/rooms`;
-
-  const tally = (list: typeof items) =>
-    Object.fromEntries(
-      dispositionOrder.map((key) => [
-        key,
-        list.filter((item) => item.disposition === key).length,
-      ]),
-    ) as Record<Disposition, number>;
-
-  const counts = tally(items);
-  const total = items.length;
+  const counts = overviewCounts(overview);
+  const total = overviewTotal(overview);
   const occupiedPercent = total
     ? Math.round((counts.occupied / total) * 100)
     : 0;
+  const dirty = Number(overview.housekeeping?.dirty ?? 0);
+  const clean = Number(overview.housekeeping?.clean ?? 0);
+  const asOf = overview.date ? formatDayKey(overview.date) : null;
+  const typeRows = overview.offers ?? [];
 
   return (
     <div className="flex flex-1 flex-col px-4 pt-5 pb-10 sm:px-6">
@@ -422,21 +402,18 @@ export function RoomsOperations({
                   </tr>
                 </thead>
                 <tbody>
-                  {typeList.map((type) => {
-                    const ofType = items.filter(
-                      (item) => item.room.roomTypeId === type.id,
-                    );
-                    const typeCounts = tally(ofType);
+                  {typeRows.map((type) => {
+                    const typeCounts = overviewOfferCounts(type, spaces);
                     return (
                       <tr
-                        key={type.id}
+                        key={type.offerId}
                         className="border-b border-line last:border-b-0"
                       >
                         <td className="px-3 py-3.5 font-semibold text-ink">
                           {type.name}
                         </td>
                         <td className="px-3 py-3.5 text-center text-ink">
-                          {ofType.length}
+                          {type.registered}
                         </td>
                         <td className="px-3 py-3.5 text-center text-ink">
                           {typeCounts.occupied}
@@ -445,14 +422,14 @@ export function RoomsOperations({
                           {typeCounts.ready}
                         </td>
                         <td className="px-3 py-3.5 text-center text-ink">
-                          {typeCounts.dirty + typeCounts.clean}
+                          {typeCounts.notReady}
                         </td>
                         <td className="px-3 py-3.5 text-center text-ink">
                           {typeCounts.blocked}
                         </td>
                         <td className="px-3 py-3.5 text-right">
                           <Link
-                            href={`${roomsHref}/types/${type.id}`}
+                            href={`${roomsHref}/types/${type.offerId}`}
                             aria-label={`View ${type.name} details`}
                             className={cn(
                               "inline-flex rounded text-ink-muted hover:text-brand-600",
@@ -484,7 +461,7 @@ export function RoomsOperations({
               <AttentionRow
                 icon={BrushCleaning}
                 tone="bg-[#fef3e6] text-[#b25e09]"
-                title={`${plural(counts.dirty, "room")} awaiting cleaning`}
+                title={`${plural(dirty, "room")} awaiting cleaning`}
                 description="Vacant and unblocked"
                 href={`${propertyHref}/housekeeping`}
                 linkLabel="Housekeeping"
@@ -492,7 +469,7 @@ export function RoomsOperations({
               <AttentionRow
                 icon={CircleCheck}
                 tone="bg-brand-50 text-brand-600"
-                title={`${plural(counts.clean, "room")} awaiting inspection`}
+                title={`${plural(clean, "room")} awaiting inspection`}
                 description="Clean, not yet Ready"
                 href={`${propertyHref}/housekeeping`}
                 linkLabel="Housekeeping"

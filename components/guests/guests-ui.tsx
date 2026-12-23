@@ -1,14 +1,69 @@
 import type { ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 import { Search, Users } from "lucide-react";
-import {
-  relationshipLabel,
-  stayStatusLabel,
-  type GuestRelationship,
-  type GuestReservationOutcome,
-  type GuestStayStatus,
-} from "@/lib/data/guests";
+import type { GuestRelationship } from "@/lib/api/guests";
+import { humanize } from "@/lib/api/labels";
 import { cn } from "@/lib/utils/cn";
+
+function parseDate(value: string) {
+  return new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00` : value);
+}
+
+export function formatGuestDate(value: string | null | undefined) {
+  if (!value) return "—";
+  const date = parseDate(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return new Intl.DateTimeFormat("en", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  }).format(date);
+}
+
+export function formatGuestDateTime(value: string | null | undefined) {
+  if (!value) return "—";
+  const date = parseDate(value);
+  if (Number.isNaN(date.getTime())) return value;
+  const day = new Intl.DateTimeFormat("en", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  }).format(date);
+  const time = new Intl.DateTimeFormat("en", {
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(date);
+  return `${day} · ${time}`;
+}
+
+export function formatBookedRange(
+  from: string | null | undefined,
+  to: string | null | undefined,
+) {
+  if (!from || !to) return `${formatGuestDate(from)} – ${formatGuestDate(to)}`;
+  const start = parseDate(from);
+  const end = parseDate(to);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+    return `${from} – ${to}`;
+  }
+  const sameMonth =
+    start.getMonth() === end.getMonth() &&
+    start.getFullYear() === end.getFullYear();
+  if (sameMonth) {
+    return `${start.getDate()}–${end.getDate()} ${new Intl.DateTimeFormat(
+      "en",
+      { month: "short", year: "numeric" },
+    ).format(end)}`;
+  }
+  return `${formatGuestDate(from)} – ${formatGuestDate(to)}`;
+}
+
+export function relationshipLabel(value: GuestRelationship | null) {
+  if (value === "RETURNING") return "Returning";
+  if (value === "FIRST_TIME") return "First-time";
+  if (value === "NOT_YET_STAYED") return "Not yet stayed";
+  return "";
+}
 
 export function GuestInitials({
   name,
@@ -35,59 +90,78 @@ export function GuestInitials({
   );
 }
 
-export function RelationshipBadge({ value }: { value: GuestRelationship }) {
-  const label = relationshipLabel(value);
+export function RelationshipBadge({
+  value,
+}: {
+  value: GuestRelationship | null;
+}) {
+  if (!value) return null;
   return (
     <span
       className={cn(
         "inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-semibold",
-        value === "returning" && "bg-success-50 text-success",
-        value === "first-time" && "bg-brand-50 text-brand-700",
-        value === "not-yet-stayed" && "bg-canvas text-ink-muted",
+        value === "RETURNING" && "bg-success-50 text-success",
+        value === "FIRST_TIME" && "bg-brand-50 text-brand-700",
+        value === "NOT_YET_STAYED" && "bg-canvas text-ink-muted",
       )}
     >
-      {label}
+      {relationshipLabel(value)}
     </span>
   );
 }
 
-export function StayStatusBadge({ value }: { value: GuestStayStatus }) {
-  const label = stayStatusLabel(value);
+export function StayStatusBadge({
+  currentlyStaying,
+}: {
+  currentlyStaying: boolean;
+}) {
   return (
     <span
       className={cn(
         "inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-semibold",
-        value === "currently-staying" && "bg-brand-50 text-brand-700",
-        value === "arriving-today" && "bg-brand-50 text-brand-700",
-        value === "upcoming" && "bg-canvas text-ink-muted",
-        value === "checked-out" && "bg-canvas text-ink-muted",
-        value === "no-active-stay" && "bg-canvas text-ink-muted",
+        currentlyStaying
+          ? "bg-brand-50 text-brand-700"
+          : "bg-canvas text-ink-muted",
       )}
     >
-      {label}
+      {currentlyStaying ? "Currently staying" : "No active stay"}
     </span>
   );
 }
 
 export function ReservationStatusBadge({
   value,
+  label,
 }: {
-  value: GuestReservationOutcome;
+  value: string | null;
+  label?: string | null;
 }) {
+  if (!value) return null;
   return (
     <span
       className={cn(
         "inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-semibold",
-        value === "Checked-in" && "bg-brand-50 text-brand-700",
-        value === "Partial check-in" && "bg-amber-50 text-amber-700",
-        value === "Confirmed" && "bg-brand-50 text-brand-700",
-        value === "Upcoming" && "bg-brand-50 text-brand-700",
-        value === "Checked-out" && "bg-success-50 text-success",
-        value === "Cancelled" && "bg-canvas text-ink-muted",
-        value === "No-show" && "bg-ink text-white",
+        ["CHECKED_IN", "IN_HOUSE", "CONFIRMED", "UPCOMING"].includes(value) &&
+          "bg-brand-50 text-brand-700",
+        value === "PARTIALLY_CHECKED_IN" && "bg-amber-50 text-amber-700",
+        ["CHECKED_OUT", "COMPLETED"].includes(value) &&
+          "bg-success-50 text-success",
+        value === "CANCELLED" && "bg-canvas text-ink-muted",
+        value === "NO_SHOW" && "bg-ink text-white",
+        ![
+          "CHECKED_IN",
+          "IN_HOUSE",
+          "CONFIRMED",
+          "UPCOMING",
+          "PARTIALLY_CHECKED_IN",
+          "CHECKED_OUT",
+          "COMPLETED",
+          "CANCELLED",
+          "NO_SHOW",
+        ].includes(value) && "bg-canvas text-ink-muted",
       )}
     >
-      {value}
+      {label ?? humanize(value)}
     </span>
   );
 }
@@ -126,7 +200,7 @@ export function GuestSummaryCard({
   iconClassName,
 }: {
   label: string;
-  value: string | number;
+  value: ReactNode;
   detail: string;
   icon?: LucideIcon;
   iconClassName?: string;

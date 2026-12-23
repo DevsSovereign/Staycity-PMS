@@ -1,63 +1,68 @@
 "use client";
 
-import { useMemo, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import Link from "next/link";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   ArrowRight,
-  BedDouble,
   CalendarDays,
   Check,
   ChevronLeft,
-  CircleAlert,
   CircleCheck,
   Clock,
   Info,
-  Lock,
   Search,
   TriangleAlert,
   X,
 } from "lucide-react";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { Checkbox } from "@/components/ui/checkbox";
+import { FormAlert } from "@/components/ui/form-alert";
+import { OptionSelect } from "@/components/ui/option-select";
+import { PageSpinner } from "@/components/ui/page-spinner";
+import { fieldError, isApiError } from "@/lib/api/errors";
 import {
-  dueOnArrival,
-  eligibilityOf,
+  frontDeskApi,
+  frontDeskKeys,
+  type CandidateRoom,
+  type CheckInInput,
+  type DeskStayRow,
+  type PaymentLine,
+} from "@/lib/api/front-desk";
+import { reservationsApi } from "@/lib/api/reservations";
+import type { OperationStatus } from "@/lib/api/types";
+import { useOperationReference } from "@/lib/api/use-operation";
+import {
+  amount,
+  clock,
   fullDay,
-  naira,
-  nightsOf,
-  outstanding,
-  paymentMethods,
-  phoneLabel,
-  pendingStays,
-  readyNow,
-  roomName,
-  shiftKey,
+  isUncertain,
+  money,
+  nightsBetween,
+  stampFull,
   stayRange,
-  typeName,
-  clockTime,
-  type Arrival,
-  type DeskData,
-  type DeskRoom,
-  type RoomStay,
-} from "@/lib/data/front-desk";
+  sourceLabel,
+} from "@/lib/front-desk/format";
+import { useOptionLabel } from "@/lib/api/use-options";
+import { joinPhone, splitPhone } from "@/components/reservations/format";
 import {
-  checkStatus,
-  completeCheckIn,
-  deferPayment,
-  findArrival,
-  recordPayment,
-  resumeCheckIn,
-  updateContact,
-  useDeskPreview,
-  type Assignment,
-} from "@/lib/front-desk/front-desk-store";
+  PhoneField,
+  usePhoneCodes,
+} from "@/components/reservations/phone-field";
+import {
+  useOperationCheck,
+  useRefreshDesk,
+  useStay,
+} from "@/lib/front-desk/queries";
 import { cn } from "@/lib/utils/cn";
-import { Spinner, TypeReadinessModal } from "./arrival-readiness";
 import {
   Callout,
   DeskDialog,
   DialogIcon,
+  FormRow,
   HousekeepingTag,
   Pill,
+  Spinner,
   deskHrefs,
   fieldClasses,
   focusRing,
@@ -67,58 +72,35 @@ import {
 } from "./front-desk-parts";
 
 type Step =
-  | { kind: "early" }
-  | { kind: "no-rooms"; typeId: string }
-  | { kind: "unit"; typeId: string }
   | { kind: "review" }
   | { kind: "payment" }
   | { kind: "defer" }
   | { kind: "choose"; index: number }
-  | { kind: "done"; at: Date; before: number; picked: string[] }
-  | { kind: "taken"; roomId: string }
-  | { kind: "interrupted"; roomId: string }
-  | { kind: "unconfirmed"; roomId: string }
-  | { kind: "not-completed"; roomId: string }
-  | { kind: "cancelled" };
+  | { kind: "done" }
+  | { kind: "blocked"; message: string }
+  | { kind: "interrupted" }
+  | { kind: "unconfirmed" }
+  | { kind: "not-completed"; message: string | null };
 
-function eligibleFor(data: DeskData, typeId: string) {
-  return data.rooms.filter(
-    (room) => room.typeId === typeId && !room.filler && readyNow(room),
-  );
-}
+type Picked = { spaceId: string; identifier: string };
 
-function initialStep(
-  data: DeskData,
-  arrival: Arrival,
-  mode: "check-in" | "status",
-): Step {
-  if (mode === "status" && arrival.unconfirmed) {
-    return { kind: "interrupted", roomId: arrival.unconfirmed.roomId };
-  }
-  if (arrival.early) return { kind: "early" };
-  const pending = pendingStays(arrival);
-  if (pending.length === 1) {
-    const type = data.types.find((item) => item.id === pending[0].typeId);
-    const eligible = eligibleFor(data, pending[0].typeId);
-    if (eligible.length === 0) {
-      return data.type === "shortlet" && type?.unit
-        ? { kind: "unit", typeId: pending[0].typeId }
-        : { kind: "no-rooms", typeId: pending[0].typeId };
-    }
-  }
-  return { kind: "review" };
-}
+type Deferral = { amount: number; dueDate: string; note: string };
 
-function stayLabel(arrival: Arrival, stay: RoomStay, word: string) {
-  return `Booked ${word} ${arrival.stays.indexOf(stay) + 1}`;
-}
+const emptyPayment = {
+  amount: "",
+  method: "",
+  reference: "",
+  confirmed: false,
+};
 
 function SummaryBar({
-  arrival,
+  guest,
+  reference,
   aside,
   children,
 }: {
-  arrival: Arrival;
+  guest: string;
+  reference: string;
   aside?: ReactNode;
   children?: ReactNode;
 }) {
@@ -126,7 +108,7 @@ function SummaryBar({
     <div className="rounded-lg bg-[#eef3f9] px-3.5 py-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-[13px] font-semibold text-ink">
-          {arrival.guest} · {arrival.reference}
+          {guest} · {reference}
         </p>
         {aside ? (
           <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
@@ -195,146 +177,250 @@ function ResultIcon() {
   );
 }
 
+function done(row: DeskStayRow) {
+  return row.status === "CHECKED_IN" || row.status === "CHECKED_OUT";
+}
+
 export function CheckInFlow({
-  propertyId,
-  today,
-  data,
-  reference,
-  mode = "check-in",
+  rows,
   onClose,
-  onViewArrivals,
 }: {
-  propertyId: string;
-  today: string;
-  data: DeskData;
-  reference: string;
-  mode?: "check-in" | "status";
+  rows: DeskStayRow[];
   onClose: () => void;
-  onViewArrivals: (typeId?: string) => void;
 }) {
-  const preview = useDeskPreview();
-  const hrefs = deskHrefs(propertyId);
-  const live = findArrival(data, reference);
-  const [snapshot] = useState(live);
-  const arrival = live ?? snapshot;
-  const [step, setStep] = useState<Step>(() =>
-    arrival ? initialStep(data, arrival, mode) : { kind: "cancelled" },
-  );
+  const { propertyId, routeKey, property, can } = useWorkspace();
+  const hrefs = deskHrefs(routeKey);
+  const refresh = useRefreshDesk();
+  const lead = rows[0];
+  const details = useStay(lead.stayId);
+  const op = useOperationReference("OP-FD");
+  const statusCheck = useOperationCheck();
+
+  const [step, setStep] = useState<Step>({ kind: "review" });
   const [confirmed, setConfirmed] = useState(false);
   const [selected, setSelected] = useState<string[]>(() =>
-    arrival ? pendingStays(arrival).map((stay) => stay.id) : [],
+    rows.filter((row) => !done(row)).map((row) => row.stayId),
   );
-  const [assigned, setAssigned] = useState<Record<string, string>>({});
+  const [assigned, setAssigned] = useState<Record<string, Picked>>({});
   const [search, setSearch] = useState("");
-  const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [contact, setContact] = useState({ email: "", phone: "" });
+  const methodLabel = useOptionLabel("frontDesk.paymentMethods");
+  const phoneCodes = usePhoneCodes();
+  const [contact, setContact] = useState({
+    email: "",
+    countryCode: "",
+    phone: "",
+  });
   const [who, setWho] = useState<"contact" | "another">("contact");
-  const [lead, setLead] = useState({ name: "", phone: "" });
-  const [payment, setPayment] = useState({
+  const [occupant, setOccupant] = useState({
+    name: "",
+    countryCode: "",
+    phone: "",
+  });
+  const [early, setEarly] = useState(false);
+  const [payments, setPayments] = useState<PaymentLine[]>([]);
+  const [payment, setPayment] = useState(emptyPayment);
+  const [deferral, setDeferral] = useState<Deferral | null>(null);
+  const [deferDraft, setDeferDraft] = useState({
     amount: "",
-    method: "",
-    reference: "",
+    dueDate: "",
     note: "",
     confirmed: false,
   });
-  const [permission, setPermission] = useState(false);
-  const [defer, setDefer] = useState({
-    due: "checkout",
-    reason: "",
-    confirmed: false,
-  });
+  const [roomError, setRoomError] = useState<unknown>(null);
 
-  const shortlet = data.type === "shortlet";
+  const shortlet = property.propertyKind === "SHORTLET";
   const word = shortlet ? "unit" : "room";
   const Word = shortlet ? "Unit" : "Room";
 
-  const chosenStays = useMemo(
-    () => (arrival ? arrival.stays.filter((s) => selected.includes(s.id)) : []),
-    [arrival, selected],
-  );
+  const chosen = rows.filter((row) => selected.includes(row.stayId));
+  const needsRoom = chosen.filter((row) => !row.assignedRoom);
+  const chooseIndex =
+    step.kind === "choose"
+      ? Math.min(step.index, Math.max(needsRoom.length - 1, 0))
+      : 0;
+  const active = needsRoom[chooseIndex];
 
-  if (!arrival) return null;
+  const candidates = useQuery({
+    queryKey: frontDeskKeys.candidates(propertyId, active?.stayId ?? ""),
+    queryFn: () => frontDeskApi.candidateRooms(propertyId, active.stayId),
+    enabled: step.kind === "choose" && Boolean(active),
+  });
 
-  const multi = arrival.stays.length > 1;
-  const before = arrival.stays.filter((stay) => stay.checkedIn).length;
-  const continuing = multi && before > 0;
-  const nights = nightsOf(arrival);
-  const typeIds = [...new Set(arrival.stays.map((stay) => stay.typeId))];
-  const sameType = typeIds.length === 1;
-  const adults = arrival.stays.reduce((sum, stay) => sum + stay.adults, 0);
-  const range = stayRange(arrival.checkIn, arrival.checkOut);
-  const firstType = typeName(data, arrival.stays[0].typeId);
-  const due = dueOnArrival(arrival);
-  const paymentMet = due === 0;
-  const role = preview.role;
+  const contactMutation = useMutation({
+    mutationFn: () =>
+      reservationsApi.updateContact(propertyId, lead.reservationId, {
+        leadGuestEmail: contact.email.trim() || undefined,
+        leadGuestPhone:
+          joinPhone(contact.countryCode, contact.phone) || undefined,
+      }),
+    onSuccess: async () => {
+      await details.refetch();
+      setEditing(false);
+    },
+  });
 
-  const accommodation = multi
-    ? sameType
-      ? `${arrival.stays.length} ${firstType} rooms`
-      : `${arrival.stays.length} rooms`
-    : firstType;
+  const checkIn = useMutation({
+    mutationFn: (body: CheckInInput) =>
+      frontDeskApi.checkIn(propertyId, {
+        ...body,
+        operationReference: op.current(),
+      }),
+    onSuccess: async () => {
+      op.settle();
+      setStep({ kind: "done" });
+      await refresh();
+    },
+    onError: async (error) => {
+      op.settle(error);
+      if (isUncertain(error)) {
+        setStep({ kind: "interrupted" });
+        return;
+      }
+      if (!isApiError(error)) return;
+      if (error.code === "HMS_FD_005") {
+        setRoomError(error);
+        setAssigned({});
+        await refresh();
+        setStep({ kind: "choose", index: 0 });
+        return;
+      }
+      if (error.code === "HMS_FD_002" || error.code === "HMS_FD_001") {
+        await refresh();
+        setStep({ kind: "blocked", message: error.message });
+      }
+    },
+  });
 
   const close = () => {
-    if (!busy) onClose();
+    if (!checkIn.isPending && !statusCheck.isPending) onClose();
   };
 
-  const goChoose = (index = 0) => {
-    const stay = chosenStays[index];
-    if (stay && !assigned[stay.id]) {
-      const taken = new Set(Object.values(assigned));
-      const room = eligibleFor(data, stay.typeId).find((r) => !taken.has(r.id));
-      if (room) setAssigned({ ...assigned, [stay.id]: room.id });
+  if (details.error) {
+    return (
+      <DeskDialog
+        title="Check in guest"
+        subtitle={`${lead.guestName} · ${lead.reservationReference}`}
+        onClose={close}
+        size="md"
+        footer={
+          <>
+            <button type="button" onClick={close} className={secondaryAction}>
+              Close
+            </button>
+            <button
+              type="button"
+              disabled={details.isFetching}
+              onClick={() => details.refetch()}
+              className={cn(primaryAction, "min-w-[104px]")}
+            >
+              {details.isFetching ? <Spinner /> : "Try again"}
+            </button>
+          </>
+        }
+      >
+        <FormAlert error={details.error} />
+      </DeskDialog>
+    );
+  }
+
+  if (!details.data) {
+    return (
+      <DeskDialog
+        title="Check in guest"
+        subtitle={`${lead.guestName} · ${lead.reservationReference}`}
+        onClose={close}
+        size="md"
+      >
+        <PageSpinner />
+      </DeskDialog>
+    );
+  }
+
+  const stay = details.data;
+  const currency = stay.money.currency;
+  const total = amount(stay.money.total);
+  const paid = amount(stay.money.paid);
+  const balance = amount(stay.money.balance);
+  const queued = payments.reduce((sum, line) => sum + amount(line.amount), 0);
+  const deferred = deferral?.amount ?? 0;
+  const remaining = Math.max(0, balance - queued - deferred);
+  const multi = rows.length > 1;
+  const before = rows.filter(done).length;
+  const continuing = multi && before > 0;
+  const nights = nightsBetween(lead.checkInDate, lead.checkOutDate);
+  const range = stayRange(lead.checkInDate, lead.checkOutDate);
+  const offers = [...new Set(rows.map((row) => row.offerName))];
+  const sameType = offers.length === 1;
+  const adults = stay.guests.adults;
+  const guest = stay.reservation.leadGuestName || lead.guestName;
+  const reference = stay.reservation.reference;
+  const accommodation = multi
+    ? sameType
+      ? `${rows.length} ${offers[0]} ${word}s`
+      : `${rows.length} ${word}s`
+    : offers[0];
+  const stayLabel = (row: DeskStayRow) =>
+    `Booked ${word} ${rows.indexOf(row) + 1}`;
+
+  const submit = () => {
+    setRoomError(null);
+    checkIn.mutate({
+      reservationId: lead.reservationId,
+      stays: chosen.map((row, index) => ({
+        stayId: row.stayId,
+        spaceId: row.assignedRoom ? undefined : assigned[row.stayId]?.spaceId,
+        occupants:
+          index === 0 && !multi && who === "another"
+            ? [
+                {
+                  fullName: occupant.name.trim(),
+                  phone:
+                    joinPhone(occupant.countryCode, occupant.phone) ||
+                    undefined,
+                },
+              ]
+            : undefined,
+      })),
+      earlyArrivalApproved: early || undefined,
+      payments: payments.length > 0 ? payments : undefined,
+      deferPayment: deferral
+        ? {
+            amount: deferral.amount,
+            dueDate: deferral.dueDate,
+            note: deferral.note.trim() || undefined,
+          }
+        : undefined,
+    });
+  };
+
+  const goNext = () => {
+    if (needsRoom.length === 0) {
+      submit();
+      return;
     }
     setSearch("");
-    setStep({ kind: "choose", index });
+    setStep({ kind: "choose", index: 0 });
   };
 
-  const complete = () => {
-    setBusy(true);
-    setTimeout(() => {
-      const assignments: Assignment[] = chosenStays.map((stay) => ({
-        stayId: stay.id,
-        roomId: assigned[stay.id],
-      }));
-      const result = completeCheckIn(today, reference, assignments);
-      setBusy(false);
-      if (result.kind === "complete") {
-        setStep({
-          kind: "done",
-          at: result.at,
-          before,
-          picked: assignments.map((a) => a.roomId),
-        });
-      } else if (result.kind === "taken") {
-        setAssigned((current) => {
-          const next = { ...current };
-          Object.keys(next).forEach((key) => {
-            if (next[key] === result.roomId) delete next[key];
+  const runStatus = () =>
+    statusCheck.mutate(op.current(), {
+      onSuccess: async (result: OperationStatus) => {
+        if (result.status === "SUCCEEDED") {
+          op.settle();
+          await refresh();
+          setStep({ kind: "done" });
+        } else if (result.status === "FAILED") {
+          op.settle(new Error());
+          setStep({
+            kind: "not-completed",
+            message: result.failure?.message ?? null,
           });
-          return next;
-        });
-        setStep({ kind: "taken", roomId: result.roomId });
-      } else if (result.kind === "interrupted") {
-        setStep({ kind: "interrupted", roomId: result.roomId });
-      } else {
-        setStep({ kind: "cancelled" });
-      }
-    }, 900);
-  };
-
-  const runStatus = (roomId: string) => {
-    setBusy(true);
-    setTimeout(() => {
-      const result = checkStatus(today, reference);
-      setBusy(false);
-      setStep(
-        result === "not-completed"
-          ? { kind: "not-completed", roomId }
-          : { kind: "unconfirmed", roomId },
-      );
-    }, 900);
-  };
+        } else {
+          setStep({ kind: "unconfirmed" });
+        }
+      },
+    });
 
   const backToArrivals = (
     <button type="button" onClick={close} className={secondaryAction}>
@@ -342,127 +428,19 @@ export function CheckInFlow({
     </button>
   );
 
-  if (step.kind === "unit") {
-    return (
-      <TypeReadinessModal
-        propertyId={propertyId}
-        data={data}
-        today={today}
-        typeId={step.typeId}
-        onBack={close}
-        onClose={close}
-        onViewArrivals={(intent) => onViewArrivals(intent.typeId)}
-      />
+  const paymentPill =
+    remaining === 0 ? (
+      <Pill tone="green" icon={CircleCheck}>
+        No balance due now
+      </Pill>
+    ) : (
+      <Pill tone="amber">{money(remaining, currency)} outstanding</Pill>
     );
-  }
-
-  if (step.kind === "early") {
-    return (
-      <DeskDialog
-        title="Guest arrived early"
-        subtitle={`${arrival.guest} · ${arrival.reference}`}
-        icon={<DialogIcon icon={Clock} tone="amber" />}
-        onClose={close}
-        size="sm"
-      >
-        <div className="grid grid-cols-2 rounded-lg border border-line">
-          <div className="px-4 py-3">
-            <p className="text-xs text-ink-muted">Standard check-in</p>
-            <p className="mt-1 text-xl font-bold text-ink">2:00 pm</p>
-          </div>
-          <div className="border-l border-line px-4 py-3">
-            <p className="text-xs text-ink-muted">Current time</p>
-            <p className="mt-1 text-xl font-bold text-ink">11:00 am</p>
-            <p className="text-xs text-ink-muted">{fullDay(today)}</p>
-          </div>
-        </div>
-        <div className="mt-4 rounded-lg border border-[#f6d2a5] bg-[#fef3e6] px-3.5 py-3">
-          <Pill tone="amber" className="bg-[#fde3c2]">
-            Early check-in not available
-          </Pill>
-          <p className="mt-2 text-xs text-ink">
-            This booking is not eligible for early check-in under the
-            property&apos;s current policy.
-          </p>
-        </div>
-        <p className="mt-4 text-[13px] text-ink">
-          The reservation remains confirmed. Complete check-in when the
-          permitted time begins and an eligible room is Ready.
-        </p>
-        <Callout tone="info" className="mt-3">
-          Early arrival does not change the reservation or occupy a room.
-        </Callout>
-        <div className="mt-5 flex justify-end">
-          <button type="button" onClick={close} className={primaryAction}>
-            Back to arrivals
-          </button>
-        </div>
-      </DeskDialog>
-    );
-  }
-
-  if (step.kind === "no-rooms") {
-    const blocked = data.rooms.filter(
-      (room) => room.typeId === step.typeId && !room.filler && !room.occupiedBy,
-    );
-    return (
-      <DeskDialog
-        title={`No Ready ${word}s available`}
-        subtitle={`${arrival.guest} · ${arrival.reference} · ${typeName(data, step.typeId)} · ${range}`}
-        onClose={close}
-        size="sm"
-        footer={
-          <>
-            {backToArrivals}
-            <Link href={hrefs.housekeeping} className={primaryAction}>
-              View housekeeping
-            </Link>
-          </>
-        }
-      >
-        <Callout tone="warning" icon={CircleAlert}>
-          <span className="text-[13px] font-semibold text-[#b25e09]">
-            0 eligible {word}s for check-in.
-          </span>
-        </Callout>
-        <ul className="mt-3 flex flex-col gap-2">
-          {blocked.map((room) => (
-            <li
-              key={room.id}
-              className="flex items-center justify-between gap-3 rounded-lg border border-line bg-[#f8f9fb] px-3.5 py-2.5"
-            >
-              <span className="flex items-center gap-2.5 text-[13px] font-medium text-ink">
-                <BedDouble
-                  className="size-4 text-ink-muted"
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                />
-                {room.name}
-              </span>
-              <HousekeepingTag state={room.housekeeping} />
-            </li>
-          ))}
-        </ul>
-        <p className="mt-3 border-t border-line pt-3 text-xs text-ink-muted">
-          These {word}s are not eligible for immediate occupancy.
-        </p>
-        <Callout tone="info" className="mt-3">
-          The reservation remains confirmed. Coordinate with Housekeeping or
-          report an accommodation issue if the booking cannot be honoured.
-        </Callout>
-      </DeskDialog>
-    );
-  }
 
   if (step.kind === "payment") {
-    const amount = Number(payment.amount);
+    const value = Number(payment.amount);
     const valid =
-      amount > 0 &&
-      payment.method !== "" &&
-      payment.reference.trim() !== "" &&
-      payment.confirmed;
-    const methodLabel =
-      paymentMethods.find((m) => m.value === payment.method)?.label ?? "";
+      value > 0 && payment.method.trim() !== "" && payment.confirmed;
     return (
       <DeskDialog
         title="Record payment"
@@ -477,57 +455,26 @@ export function CheckInFlow({
               Back to check-in
             </button>
             <span className="font-semibold text-ink">
-              {arrival.guest} · {arrival.reference}
+              {guest} · {reference}
             </span>
           </span>
         }
         onClose={close}
-        busy={busy}
         footer={
           <>
-            <div className="relative mr-auto">
-              {permission ? (
-                <div
-                  role="alert"
-                  className="absolute bottom-full left-0 mb-2 w-[260px] rounded-lg border border-line bg-surface p-3 shadow-lg shadow-ink/10"
-                >
-                  <div className="flex items-start gap-2.5">
-                    <Lock
-                      className="mt-0.5 size-4 shrink-0 text-[#d27b14]"
-                      strokeWidth={1.75}
-                      aria-hidden="true"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="text-[13px] font-semibold text-ink">
-                        Permission required
-                      </p>
-                      <p className="mt-0.5 text-xs text-ink-muted">
-                        Only the property owner or property manager can defer
-                        payments.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      aria-label="Dismiss"
-                      onClick={() => setPermission(false)}
-                      className={cn(
-                        "flex size-6 items-center justify-center rounded text-ink-muted hover:bg-canvas",
-                        focusRing,
-                      )}
-                    >
-                      <X className="size-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ) : null}
+            {can("payments.defer") ? (
               <button
                 type="button"
-                onClick={() =>
-                  role === "manager"
-                    ? setStep({ kind: "defer" })
-                    : setPermission((open) => !open)
-                }
-                className={secondaryAction}
+                onClick={() => {
+                  setDeferDraft({
+                    amount: String(remaining),
+                    dueDate: lead.checkOutDate,
+                    note: "",
+                    confirmed: false,
+                  });
+                  setStep({ kind: "defer" });
+                }}
+                className={cn(secondaryAction, "mr-auto")}
               >
                 <Clock
                   className="size-4"
@@ -536,7 +483,7 @@ export function CheckInFlow({
                 />
                 Defer payment
               </button>
-            </div>
+            ) : null}
             <button
               type="button"
               onClick={() => setStep({ kind: "review" })}
@@ -546,34 +493,30 @@ export function CheckInFlow({
             </button>
             <button
               type="button"
-              disabled={!valid || busy}
-              aria-busy={busy || undefined}
+              disabled={!valid}
               onClick={() => {
-                setBusy(true);
-                setTimeout(() => {
-                  recordPayment(today, reference, amount, methodLabel);
-                  setBusy(false);
-                  setPayment({
-                    amount: "",
-                    method: "",
-                    reference: "",
-                    note: "",
-                    confirmed: false,
-                  });
-                  setStep({ kind: "review" });
-                }, 700);
+                setPayments((list) => [
+                  ...list,
+                  {
+                    amount: value,
+                    method: payment.method.trim(),
+                    reference: payment.reference.trim() || undefined,
+                  },
+                ]);
+                setPayment(emptyPayment);
+                setStep({ kind: "review" });
               }}
               className={cn(primaryAction, "min-w-[132px]")}
             >
-              {busy ? <Spinner /> : "Record payment"}
+              Record payment
             </button>
           </>
         }
       >
         <div className="grid grid-cols-3 rounded-lg bg-[#eef3f9]">
           {[
-            ["Total booking", naira(arrival.total)],
-            ["Amount received", naira(arrival.received)],
+            ["Total booking", money(total, currency)],
+            ["Amount received", money(paid + queued, currency)],
           ].map(([label, value]) => (
             <div
               key={label}
@@ -587,7 +530,7 @@ export function CheckInFlow({
             <p className="text-xs text-ink-muted">Outstanding balance</p>
             <p className="mt-1">
               <Pill tone="amber" className="h-7 text-base font-bold">
-                {naira(outstanding(arrival))}
+                {money(remaining, currency)}
               </Pill>
             </p>
           </div>
@@ -598,6 +541,7 @@ export function CheckInFlow({
               id="pay-amount"
               type="number"
               min={0}
+              required
               value={payment.amount}
               onChange={(e) =>
                 setPayment({ ...payment, amount: e.target.value })
@@ -607,26 +551,17 @@ export function CheckInFlow({
             />
           </FormRow>
           <FormRow label="Payment method" required htmlFor="pay-method">
-            <select
+            <OptionSelect
+              group="frontDesk.paymentMethods"
               id="pay-method"
+              required
               value={payment.method}
-              onChange={(e) =>
-                setPayment({ ...payment, method: e.target.value })
-              }
-              className={cn(
-                fieldClasses,
-                payment.method === "" && "text-ink-placeholder",
-              )}
-            >
-              <option value="">Select payment method</option>
-              {paymentMethods.map((method) => (
-                <option key={method.value} value={method.value}>
-                  {method.label}
-                </option>
-              ))}
-            </select>
+              onChange={(method) => setPayment({ ...payment, method })}
+              placeholder="Select payment method"
+              className={fieldClasses}
+            />
           </FormRow>
-          <FormRow label="Transaction reference" required htmlFor="pay-ref">
+          <FormRow label="Transaction reference" htmlFor="pay-ref">
             <input
               id="pay-ref"
               value={payment.reference}
@@ -634,15 +569,6 @@ export function CheckInFlow({
                 setPayment({ ...payment, reference: e.target.value })
               }
               placeholder="Enter transaction reference"
-              className={fieldClasses}
-            />
-          </FormRow>
-          <FormRow label="Note (optional)" htmlFor="pay-note">
-            <input
-              id="pay-note"
-              value={payment.note}
-              onChange={(e) => setPayment({ ...payment, note: e.target.value })}
-              placeholder="Add a note"
               className={fieldClasses}
             />
           </FormRow>
@@ -658,36 +584,23 @@ export function CheckInFlow({
         </label>
         <p className="mt-2 flex items-center gap-1.5 text-xs text-ink-muted">
           <Info className="size-3.5 text-brand-500" aria-hidden="true" />
-          This records a payment already received. It does not charge the guest.
+          The payment is saved together with the check-in. It does not charge
+          the guest.
         </p>
       </DeskDialog>
     );
   }
 
   if (step.kind === "defer") {
-    const amount = outstanding(arrival);
-    const dueOptions = [
-      {
-        value: "checkout",
-        label: `At check-out · ${fullDay(arrival.checkOut)}`,
-        due: fullDay(arrival.checkOut),
-      },
-      {
-        value: "week",
-        label: `7 days after check-out · ${fullDay(shiftKey(arrival.checkOut, 7))}`,
-        due: fullDay(shiftKey(arrival.checkOut, 7)),
-      },
-    ];
-    const choice =
-      dueOptions.find((o) => o.value === defer.due) ?? dueOptions[0];
-    const valid = defer.reason.trim() !== "" && defer.confirmed;
+    const value = Number(deferDraft.amount);
+    const valid =
+      value > 0 && deferDraft.dueDate !== "" && deferDraft.confirmed;
     return (
       <DeskDialog
         title="Defer payment"
         subtitle="From check-in · Step 1 of 2"
         onClose={close}
         size="lg"
-        busy={busy}
         footer={
           <>
             <button
@@ -699,32 +612,25 @@ export function CheckInFlow({
             </button>
             <button
               type="button"
-              disabled={!valid || busy}
-              aria-busy={busy || undefined}
+              disabled={!valid}
               onClick={() => {
-                setBusy(true);
-                setTimeout(() => {
-                  deferPayment(
-                    today,
-                    reference,
-                    amount,
-                    choice.value === "checkout"
-                      ? `check-out · ${choice.due}`
-                      : choice.due,
-                  );
-                  setBusy(false);
-                  setStep({ kind: "review" });
-                }, 700);
+                setDeferral({
+                  amount: value,
+                  dueDate: deferDraft.dueDate,
+                  note: deferDraft.note,
+                });
+                setStep({ kind: "review" });
               }}
               className={cn(primaryAction, "min-w-[140px]")}
             >
-              {busy ? <Spinner /> : "Confirm deferral"}
+              Confirm deferral
             </button>
           </>
         }
       >
         <SummaryBar
-          arrival={arrival}
+          guest={guest}
+          reference={reference}
           aside={`${range} · ${nights} nights · ${accommodation} · ${adults} adults`}
         />
         <div className="mt-4 grid gap-4 sm:grid-cols-[200px_minmax(0,1fr)]">
@@ -733,14 +639,14 @@ export function CheckInFlow({
               Stay summary
             </h3>
             <dl className="pt-2">
-              <MoneyRow label="Total stay" value={naira(arrival.total)} />
-              <MoneyRow label="Paid" value={naira(arrival.received)} />
+              <MoneyRow label="Total stay" value={money(total, currency)} />
+              <MoneyRow label="Paid" value={money(paid + queued, currency)} />
               <MoneyRow
-                label="Due on arrival"
+                label="Outstanding"
                 strong
                 value={
                   <Pill tone="amber" className="font-bold">
-                    {naira(due)}
+                    {money(Math.max(0, balance - queued), currency)}
                   </Pill>
                 }
               />
@@ -750,31 +656,37 @@ export function CheckInFlow({
             <FormRow label="Amount to defer" required htmlFor="defer-amount">
               <input
                 id="defer-amount"
-                value={naira(amount)}
-                disabled
+                type="number"
+                min={0}
+                required
+                value={deferDraft.amount}
+                onChange={(e) =>
+                  setDeferDraft({ ...deferDraft, amount: e.target.value })
+                }
                 className={fieldClasses}
               />
             </FormRow>
-            <FormRow label="New due timing" required htmlFor="defer-due">
-              <select
+            <FormRow label="New due date" required htmlFor="defer-due">
+              <input
                 id="defer-due"
-                value={defer.due}
-                onChange={(e) => setDefer({ ...defer, due: e.target.value })}
+                type="date"
+                required
+                value={deferDraft.dueDate}
+                min={lead.checkInDate}
+                onChange={(e) =>
+                  setDeferDraft({ ...deferDraft, dueDate: e.target.value })
+                }
                 className={fieldClasses}
-              >
-                {dueOptions.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
+              />
             </FormRow>
-            <FormRow label="Reason" required htmlFor="defer-reason">
+            <FormRow label="Reason" htmlFor="defer-reason">
               <textarea
                 id="defer-reason"
                 rows={3}
-                value={defer.reason}
-                onChange={(e) => setDefer({ ...defer, reason: e.target.value })}
+                value={deferDraft.note}
+                onChange={(e) =>
+                  setDeferDraft({ ...deferDraft, note: e.target.value })
+                }
                 placeholder="Add a reason for the deferral"
                 className={cn(fieldClasses, "h-auto py-2")}
               />
@@ -787,9 +699,9 @@ export function CheckInFlow({
         </Callout>
         <label className="mt-4 flex items-center gap-2.5 text-[13px] text-ink">
           <Checkbox
-            checked={defer.confirmed}
+            checked={deferDraft.confirmed}
             onChange={(e) =>
-              setDefer({ ...defer, confirmed: e.target.checked })
+              setDeferDraft({ ...deferDraft, confirmed: e.target.checked })
             }
           />
           I confirm that this amount will be collected at the new payment due
@@ -802,19 +714,28 @@ export function CheckInFlow({
   if (step.kind === "review") {
     const canContinue =
       confirmed &&
-      paymentMet &&
-      chosenStays.length > 0 &&
-      (who === "contact" || lead.name.trim() !== "");
-    const pendingList = pendingStays(arrival);
-    const unselected = pendingList.filter((s) => !selected.includes(s.id));
+      chosen.length > 0 &&
+      (who === "contact" || occupant.name.trim() !== "") &&
+      can("frontdesk.write");
+    const pendingRows = rows.filter((row) => !done(row));
+    const unselected = pendingRows.filter(
+      (row) => !selected.includes(row.stayId),
+    );
     const nextLabel =
-      chosenStays.length > 1 ? `Choose ${word}s` : `Choose ${word}`;
+      needsRoom.length === 0
+        ? "Complete check-in"
+        : needsRoom.length > 1
+          ? `Choose ${word}s`
+          : `Choose ${word}`;
+    const contactEditable =
+      stay.reservation.contactEditable && can("reservations.write");
     return (
       <DeskDialog
         title={continuing ? "Continue check-in" : "Check in guest"}
         subtitle="Step 1 of 2 · Review guest and payment details"
         onClose={close}
         size="xl"
+        busy={checkIn.isPending}
         footer={
           <>
             <button type="button" onClick={close} className={secondaryAction}>
@@ -822,33 +743,46 @@ export function CheckInFlow({
             </button>
             <button
               type="button"
-              disabled={!canContinue}
-              onClick={() => goChoose(0)}
+              disabled={!canContinue || checkIn.isPending}
+              aria-busy={checkIn.isPending || undefined}
+              onClick={goNext}
               className={cn(primaryAction, "min-w-[150px]")}
             >
-              {nextLabel}
-              <ArrowRight className="size-4" aria-hidden="true" />
+              {checkIn.isPending ? (
+                <Spinner />
+              ) : (
+                <>
+                  {nextLabel}
+                  <ArrowRight className="size-4" aria-hidden="true" />
+                </>
+              )}
             </button>
           </>
         }
       >
         <SummaryBar
-          arrival={arrival}
-          aside={`${range} · ${nights} nights · ${
-            multi ? accommodation : firstType
-          } · ${adults} adults`}
+          guest={guest}
+          reference={reference}
+          aside={`${range} · ${nights} nights · ${accommodation} · ${adults} adults`}
         >
           {continuing ? (
             <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-ink-muted">
               <Pill tone="blue">
-                {before} of {arrival.stays.length} room stays checked in
+                {before} of {rows.length} {word} stays checked in
               </Pill>
               <span aria-hidden="true">|</span>
-              {pendingList.length} room stay
-              {pendingList.length === 1 ? "" : "s"} remaining
+              {pendingRows.length} {word} stay
+              {pendingRows.length === 1 ? "" : "s"} remaining
             </div>
           ) : null}
         </SummaryBar>
+
+        {stay.notice ? (
+          <Callout tone="warning" className="mt-3">
+            <span className="text-xs text-[#b25e09]">{stay.notice}</span>
+          </Callout>
+        ) : null}
+        <FormAlert error={checkIn.error} className="mt-3" />
 
         <div className="mt-4 grid gap-4 md:grid-cols-2">
           <Panel
@@ -856,7 +790,13 @@ export function CheckInFlow({
           >
             {editing ? (
               <div className="flex flex-col gap-2.5">
-                <FormRow label="Email" htmlFor="contact-email" compact>
+                <FormAlert error={contactMutation.error} />
+                <FormRow
+                  label="Email"
+                  htmlFor="contact-email"
+                  compact
+                  error={fieldError(contactMutation.error, "leadGuestEmail")}
+                >
                   <input
                     id="contact-email"
                     type="email"
@@ -867,21 +807,22 @@ export function CheckInFlow({
                     className={fieldClasses}
                   />
                 </FormRow>
-                <FormRow label="Phone" htmlFor="contact-phone" compact>
-                  <input
+                <FormRow
+                  label="Phone"
+                  htmlFor="contact-phone"
+                  compact
+                  error={fieldError(contactMutation.error, "leadGuestPhone")}
+                >
+                  <PhoneField
                     id="contact-phone"
-                    type="number"
-                    value={contact.phone}
-                    onChange={(e) =>
-                      setContact({ ...contact, phone: e.target.value })
-                    }
-                    placeholder="Enter phone number"
-                    className={fieldClasses}
+                    value={contact}
+                    onChange={(next) => setContact({ ...contact, ...next })}
                   />
                 </FormRow>
                 <div className="flex justify-end gap-2">
                   <button
                     type="button"
+                    disabled={contactMutation.isPending}
                     onClick={() => setEditing(false)}
                     className={cn(secondaryAction, "h-8 px-3 text-xs")}
                   >
@@ -889,28 +830,37 @@ export function CheckInFlow({
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      updateContact(
-                        today,
-                        reference,
-                        contact.email,
-                        contact.phone,
-                      );
-                      setEditing(false);
-                    }}
-                    className={cn(primaryAction, "h-8 px-3 text-xs")}
+                    disabled={contactMutation.isPending}
+                    aria-busy={contactMutation.isPending || undefined}
+                    onClick={() => contactMutation.mutate()}
+                    className={cn(
+                      primaryAction,
+                      "h-8 min-w-[60px] px-3 text-xs",
+                    )}
                   >
-                    Save
+                    {contactMutation.isPending ? <Spinner /> : "Save"}
                   </button>
                 </div>
               </div>
             ) : (
               <>
                 <dl>
-                  <Row label="Booking contact" value={arrival.guest} />
-                  <Row label="Email" value={arrival.email || "—"} />
-                  <Row label="Phone" value={phoneLabel(arrival.phone)} />
-                  <Row label="Booking source" value={arrival.source} />
+                  <Row label="Booking contact" value={guest} />
+                  <Row
+                    label="Email"
+                    value={stay.reservation.leadGuestEmail || "—"}
+                  />
+                  <Row
+                    label="Phone"
+                    value={stay.reservation.leadGuestPhone || "—"}
+                  />
+                  <Row
+                    label="Booking source"
+                    value={sourceLabel(
+                      stay.reservation.source,
+                      stay.reservation.sourceLabel,
+                    )}
+                  />
                   {multi ? (
                     <>
                       <Row
@@ -918,23 +868,32 @@ export function CheckInFlow({
                         value={
                           sameType
                             ? accommodation
-                            : `${arrival.stays.length} rooms · ${typeIds.length} room types`
+                            : `${rows.length} ${word}s · ${offers.length} ${word} types`
                         }
                       />
                       <Row label="Total guests" value={`${adults} adults`} />
                     </>
                   ) : null}
                 </dl>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setContact({ email: arrival.email, phone: arrival.phone });
-                    setEditing(true);
-                  }}
-                  className={cn(textLink, "mt-2 underline")}
-                >
-                  Edit contact details
-                </button>
+                {contactEditable ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContact({
+                        email: stay.reservation.leadGuestEmail ?? "",
+                        ...splitPhone(
+                          stay.reservation.leadGuestPhone,
+                          phoneCodes,
+                        ),
+                      });
+                      contactMutation.reset();
+                      setEditing(true);
+                    }}
+                    className={cn(textLink, "mt-2 underline")}
+                  >
+                    Edit contact details
+                  </button>
+                ) : null}
               </>
             )}
             {!multi && !editing ? (
@@ -978,12 +937,17 @@ export function CheckInFlow({
                       required
                       htmlFor="lead-name"
                       compact
+                      error={fieldError(
+                        checkIn.error,
+                        "stays.0.occupants.0.fullName",
+                      )}
                     >
                       <input
                         id="lead-name"
-                        value={lead.name}
+                        required
+                        value={occupant.name}
                         onChange={(e) =>
-                          setLead({ ...lead, name: e.target.value })
+                          setOccupant({ ...occupant, name: e.target.value })
                         }
                         placeholder="Enter full name"
                         className={fieldClasses}
@@ -994,15 +958,12 @@ export function CheckInFlow({
                       htmlFor="lead-phone"
                       compact
                     >
-                      <input
+                      <PhoneField
                         id="lead-phone"
-                        type="number"
-                        value={lead.phone}
-                        onChange={(e) =>
-                          setLead({ ...lead, phone: e.target.value })
+                        value={occupant}
+                        onChange={(next) =>
+                          setOccupant({ ...occupant, ...next })
                         }
-                        placeholder="Enter phone number"
-                        className={fieldClasses}
                       />
                     </FormRow>
                     <p className="flex items-center gap-1.5 text-xs text-ink-muted">
@@ -1015,84 +976,82 @@ export function CheckInFlow({
             ) : null}
           </Panel>
 
-          <Panel
-            title="Payment summary"
-            aside={
-              arrival.deferral ? (
-                <>
-                  <Pill tone="green" icon={CircleCheck}>
-                    Payment requirement met
-                  </Pill>
-                  <Pill tone="amber">Partially paid</Pill>
-                </>
-              ) : null
-            }
-          >
+          <Panel title="Payment summary" aside={paymentPill}>
             <dl>
               <MoneyRow
                 label={multi ? "Total booking" : "Total stay"}
-                value={naira(arrival.total)}
+                value={money(total, currency)}
               />
-              <MoneyRow
-                label="Amount received"
-                value={naira(arrival.received)}
-              />
-              {arrival.deferral ? (
+              <MoneyRow label="Amount received" value={money(paid, currency)} />
+              {payments.map((line, index) => (
                 <MoneyRow
-                  label="Outstanding balance"
+                  key={index}
+                  label={`Payment at check-in · ${methodLabel(line.method)}`}
                   value={
-                    <Pill tone="amber" className="font-bold">
-                      {naira(outstanding(arrival))}
-                    </Pill>
+                    <span className="flex items-center gap-1.5">
+                      {money(line.amount, currency)}
+                      <button
+                        type="button"
+                        aria-label="Remove payment"
+                        onClick={() =>
+                          setPayments((list) =>
+                            list.filter((_, i) => i !== index),
+                          )
+                        }
+                        className={cn(
+                          "flex size-5 items-center justify-center rounded text-ink-muted hover:bg-canvas",
+                          focusRing,
+                        )}
+                      >
+                        <X className="size-3.5" />
+                      </button>
+                    </span>
                   }
                 />
-              ) : null}
+              ))}
               <MoneyRow
-                label="Due on arrival"
+                label="Outstanding balance"
                 strong
                 value={
-                  arrival.deferral ? (
-                    naira(0)
-                  ) : (
-                    <Pill
-                      tone={paymentMet ? "green" : "amber"}
-                      className="font-bold"
-                    >
-                      {naira(due)}
-                    </Pill>
-                  )
+                  <Pill
+                    tone={remaining === 0 ? "green" : "amber"}
+                    className="font-bold"
+                  >
+                    {money(remaining, currency)}
+                  </Pill>
                 }
               />
             </dl>
-            {arrival.deferral ? (
+            {deferral ? (
               <div className="mt-2 flex items-start gap-2.5 rounded-lg border border-success/20 bg-success-50 px-3 py-2.5">
                 <CircleCheck
                   className="mt-0.5 size-5 shrink-0 text-success"
                   strokeWidth={1.75}
                   aria-hidden="true"
                 />
-                <div>
+                <div className="min-w-0 flex-1">
                   <p className="text-[13px] font-bold text-ink">
                     Payment deferred
                   </p>
                   <p className="mt-0.5 text-xs text-ink">
-                    {naira(arrival.deferral.amount)} is due at{" "}
-                    {arrival.deferral.due}.
-                  </p>
-                  <p className="text-xs text-ink-muted">
-                    Deferred by {arrival.deferral.by}
+                    {money(deferral.amount, currency)} is due on{" "}
+                    {fullDay(deferral.dueDate)}.
                   </p>
                 </div>
+                <button
+                  type="button"
+                  aria-label="Remove deferral"
+                  onClick={() => setDeferral(null)}
+                  className={cn(
+                    "flex size-6 items-center justify-center rounded text-ink-muted hover:bg-canvas",
+                    focusRing,
+                  )}
+                >
+                  <X className="size-3.5" />
+                </button>
               </div>
-            ) : paymentMet ? (
-              <Callout tone="success" className="mt-2" icon={CircleCheck}>
-                <span className="text-[13px] font-medium text-[#167a3e]">
-                  {multi
-                    ? "Payment requirement met"
-                    : "Payment requirement met."}
-                </span>
-              </Callout>
-            ) : (
+            ) : null}
+            {remaining > 0 && can("payments.record") ? (
               <div className="mt-2 flex items-center gap-2 rounded-lg border border-[#f6d2a5] bg-[#fef3e6] px-3 py-2">
                 <TriangleAlert
                   className="size-4 shrink-0 text-[#d27b14]"
@@ -1100,20 +1059,24 @@ export function CheckInFlow({
                   aria-hidden="true"
                 />
                 <p className="flex-1 text-xs text-ink">
-                  The remaining balance is due at check-in.
+                  Record any amount collected now. It is saved with the
+                  check-in.
                 </p>
                 <button
                   type="button"
-                  onClick={() => {
-                    setPermission(false);
-                    setStep({ kind: "payment" });
-                  }}
+                  onClick={() => setStep({ kind: "payment" })}
                   className={cn(primaryAction, "h-8 px-3 text-xs")}
                 >
                   Record payment
                 </button>
               </div>
-            )}
+            ) : remaining === 0 ? (
+              <Callout tone="success" className="mt-2" icon={CircleCheck}>
+                <span className="text-[13px] font-medium text-[#167a3e]">
+                  No balance is outstanding.
+                </span>
+              </Callout>
+            ) : null}
           </Panel>
         </div>
 
@@ -1121,34 +1084,31 @@ export function CheckInFlow({
           <>
             <p className="mt-2 flex items-center gap-1.5 text-xs text-ink-muted">
               <Info className="size-3.5" aria-hidden="true" />
-              {continuing
-                ? "Payment is shared across all room stays."
-                : `Payment is shared across all ${
-                    arrival.stays.length === 3 ? "three" : arrival.stays.length
-                  } booked room stays.`}
+              Payment is shared across all {word} stays.
             </p>
             <h3 className="mt-4 text-[15px] font-bold text-ink">
-              {continuing ? "Room stays" : "Room stays arriving now"}
+              {continuing ? `${Word} stays` : `${Word} stays arriving now`}
             </h3>
             <p className="text-xs text-ink-muted">
               {continuing
                 ? "Confirm the remaining guests have arrived."
-                : "Select only the rooms whose guests have arrived."}
+                : `Select only the ${word}s whose guests have arrived.`}
             </p>
             <div className="mt-2.5 grid gap-2.5 sm:grid-cols-3">
-              {arrival.stays.map((stay) => {
-                const label = stayLabel(arrival, stay, word);
-                const meta = `${typeName(data, stay.typeId)} · ${stay.adults} adults`;
-                if (stay.checkedIn) {
+              {rows.map((row) => {
+                const label = stayLabel(row);
+                if (done(row)) {
                   return (
                     <div
-                      key={stay.id}
+                      key={row.stayId}
                       className="rounded-lg border border-success/25 bg-success-50 px-3 py-2.5"
                     >
                       <p className="text-[13px] font-bold text-ink">{label}</p>
-                      <p className="text-xs text-ink-muted">{meta}</p>
+                      <p className="text-xs text-ink-muted">{row.offerName}</p>
                       <p className="text-xs text-ink-muted">
-                        {roomName(data, stay.roomId)}
+                        {row.assignedRoom
+                          ? `${Word} ${row.assignedRoom.identifier}`
+                          : ""}
                       </p>
                       <Pill tone="green" icon={CircleCheck} className="mt-1.5">
                         Checked in
@@ -1156,10 +1116,10 @@ export function CheckInFlow({
                     </div>
                   );
                 }
-                const checked = selected.includes(stay.id);
+                const checked = selected.includes(row.stayId);
                 return (
                   <label
-                    key={stay.id}
+                    key={row.stayId}
                     className={cn(
                       "flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 transition-colors",
                       checked
@@ -1173,8 +1133,8 @@ export function CheckInFlow({
                       onChange={(e) =>
                         setSelected((current) =>
                           e.target.checked
-                            ? [...current, stay.id]
-                            : current.filter((id) => id !== stay.id),
+                            ? [...current, row.stayId]
+                            : current.filter((id) => id !== row.stayId),
                         )
                       }
                     />
@@ -1183,21 +1143,16 @@ export function CheckInFlow({
                         {label}
                       </span>
                       <span className="block text-xs text-ink-muted">
-                        {meta}
+                        {row.offerName}
                       </span>
                       {continuing ? (
-                        <>
-                          <span className="block text-xs text-ink-muted">
-                            Not allocated
-                          </span>
-                          <Pill
-                            tone="amber"
-                            icon={CalendarDays}
-                            className="mt-1.5"
-                          >
-                            Pending
-                          </Pill>
-                        </>
+                        <Pill
+                          tone="amber"
+                          icon={CalendarDays}
+                          className="mt-1.5"
+                        >
+                          Pending
+                        </Pill>
                       ) : null}
                     </span>
                   </label>
@@ -1206,21 +1161,25 @@ export function CheckInFlow({
             </div>
             <Callout tone="info" className="mt-2.5">
               <span className="text-xs text-ink">
-                {continuing
-                  ? `Only the remaining room stay${
-                      pendingList.length === 1 ? "" : "s"
-                    } will be checked in.`
-                  : unselected.length === 0
-                    ? `${selected.length} of ${arrival.stays.length} room stays selected.`
-                    : `${selected.length} of ${arrival.stays.length} room stays selected. ${unselected
-                        .map((s) => stayLabel(arrival, s, word))
-                        .join(", ")} will remain pending.`}
+                {unselected.length === 0
+                  ? `${selected.length} of ${pendingRows.length} ${word} stays selected.`
+                  : `${selected.length} of ${pendingRows.length} ${word} stays selected. ${unselected
+                      .map(stayLabel)
+                      .join(", ")} will remain pending.`}
               </span>
             </Callout>
           </>
         ) : null}
 
         <label className="mt-4 flex items-center gap-2.5 border-t border-line pt-4 text-[13px] text-ink">
+          <Checkbox
+            checked={early}
+            onChange={(e) => setEarly(e.target.checked)}
+          />
+          Approve early arrival if the guest is checking in before{" "}
+          {clock(property.checkInTime)}.
+        </label>
+        <label className="mt-3 flex items-center gap-2.5 text-[13px] text-ink">
           <Checkbox
             checked={confirmed}
             onChange={(e) => setConfirmed(e.target.checked)}
@@ -1235,67 +1194,50 @@ export function CheckInFlow({
     );
   }
 
-  if (step.kind === "choose") {
-    const stays = chosenStays;
-    const index = Math.min(step.index, stays.length - 1);
-    const stay = stays[index];
-    const single = stays.length === 1;
+  if (step.kind === "choose" && active) {
+    const single = needsRoom.length === 1;
     const otherSelections = new Map(
-      stays
-        .filter((s) => s.id !== stay.id && assigned[s.id])
-        .map((s) => [assigned[s.id], s] as const),
+      needsRoom
+        .filter((row) => row.stayId !== active.stayId && assigned[row.stayId])
+        .map((row) => [assigned[row.stayId].spaceId, row] as const),
     );
-    const all = data.rooms.filter(
-      (room) =>
-        room.typeId === stay.typeId &&
-        !room.filler &&
-        (!room.occupiedBy || false),
-    );
-    const isEligible = (room: DeskRoom) =>
-      readyNow(room) && !otherSelections.has(room.id);
+    const rooms = candidates.data?.rooms ?? [];
+    const isEligible = (room: CandidateRoom) =>
+      room.eligible && !otherSelections.has(room.spaceId);
+    const query = search.trim().toLowerCase();
     const ordered = [
-      ...all.filter((room) => isEligible(room) || otherSelections.has(room.id)),
-      ...all.filter(
-        (room) => !isEligible(room) && !otherSelections.has(room.id),
-      ),
-    ].filter((room) =>
-      room.name.toLowerCase().includes(search.trim().toLowerCase()),
-    );
-    const eligibleCount = all.filter(isEligible).length;
-    const current = assigned[stay.id];
-    const selectedCount = stays.filter((s) => assigned[s.id]).length;
-    const remaining = pendingStays(arrival).filter(
-      (s) => !selected.includes(s.id),
-    );
-    const stayType = typeName(data, stay.typeId);
+      ...rooms.filter((room) => isEligible(room)),
+      ...rooms.filter((room) => !isEligible(room)),
+    ].filter((room) => room.identifier.toLowerCase().includes(query));
+    const eligibleCount = rooms.filter(isEligible).length;
+    const current = assigned[active.stayId];
+    const selectedCount = needsRoom.filter(
+      (row) => assigned[row.stayId],
+    ).length;
+    const last = chooseIndex === needsRoom.length - 1;
 
-    const availability = (room: DeskRoom) => {
-      const other = otherSelections.get(room.id);
+    const availability = (room: CandidateRoom) => {
+      const other = otherSelections.get(room.spaceId);
       if (other)
         return (
           <Pill tone="gray">
-            Selected for{" "}
-            {stayLabel(arrival, other, word).replace("Booked ", "")}
+            Selected for {stayLabel(other).replace("Booked ", "")}
           </Pill>
         );
-      const status = eligibilityOf(room, arrival.checkIn, arrival.checkOut);
-      if (status === "blocked")
-        return <Pill tone="gray">Maintenance blocked</Pill>;
-      if (status === "date-conflict")
-        return <Pill tone="gray">Date conflict</Pill>;
-      return (
-        <span
-          className={cn(
-            "font-semibold",
-            status === "eligible" ? "text-[#167a3e]" : "text-ink-muted",
-          )}
-        >
-          Available
-        </span>
-      );
+      if (!room.eligible)
+        return (
+          <span className="text-xs text-ink-muted">
+            {room.reason ?? "Not eligible"}
+          </span>
+        );
+      return <span className="font-semibold text-[#167a3e]">Available</span>;
     };
 
-    const list = (
+    const list = candidates.error ? (
+      <FormAlert error={candidates.error} className="mt-4" />
+    ) : !candidates.data ? (
+      <PageSpinner />
+    ) : (
       <>
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
           <label className="relative block w-full max-w-[240px]">
@@ -1316,6 +1258,24 @@ export function CheckInFlow({
             {eligibleCount === 1 ? "" : "s"}
           </p>
         </div>
+        {eligibleCount === 0 ? (
+          <Callout
+            tone="warning"
+            className="mt-3"
+            action={
+              <Link
+                href={hrefs.housekeeping}
+                className={cn(secondaryAction, "h-8 px-3 text-xs")}
+              >
+                View housekeeping
+              </Link>
+            }
+          >
+            <span className="text-[13px] font-semibold text-[#b25e09]">
+              0 eligible {word}s for check-in.
+            </span>
+          </Callout>
+        ) : null}
         <div role="radiogroup" aria-label={`Choose ${word}`} className="mt-3">
           <div className="grid grid-cols-[minmax(0,1.2fr)_minmax(0,1.2fr)_minmax(0,1fr)] px-3.5 pb-1.5 text-xs text-ink-muted">
             <span>{Word}</span>
@@ -1325,13 +1285,13 @@ export function CheckInFlow({
           <div className="flex flex-col gap-1.5">
             {ordered.map((room) => {
               const enabled = isEligible(room);
-              const active = current === room.id;
+              const picked = current?.spaceId === room.spaceId;
               return (
                 <label
-                  key={room.id}
+                  key={room.spaceId}
                   className={cn(
                     "grid grid-cols-[minmax(0,1.2fr)_minmax(0,1.2fr)_minmax(0,1fr)] items-center rounded-lg border px-3.5 py-2.5 text-[13px] transition-colors",
-                    active
+                    picked
                       ? "border-brand-500 bg-brand-50"
                       : enabled
                         ? "cursor-pointer border-line hover:border-line-strong"
@@ -1343,22 +1303,28 @@ export function CheckInFlow({
                       type="radio"
                       name="room"
                       disabled={!enabled}
-                      checked={active}
+                      checked={picked}
                       onChange={() =>
                         setAssigned((value) => ({
                           ...value,
-                          [stay.id]: room.id,
+                          [active.stayId]: {
+                            spaceId: room.spaceId,
+                            identifier: room.identifier,
+                          },
                         }))
                       }
                       className="size-4 accent-brand-500 disabled:opacity-40"
                     />
                     <span className={enabled ? "text-ink" : "text-ink-muted"}>
-                      {room.name}
+                      {Word} {room.identifier}
                     </span>
                   </span>
                   <span>{availability(room)}</span>
                   <span>
-                    <HousekeepingTag state={room.housekeeping} />
+                    <HousekeepingTag
+                      state={room.condition}
+                      label={room.conditionLabel}
+                    />
                   </span>
                 </label>
               );
@@ -1373,126 +1339,73 @@ export function CheckInFlow({
       </>
     );
 
-    if (single) {
-      return (
-        <DeskDialog
-          title={`Choose a ${word} at check-in`}
-          subtitle={`Step 2 of 2 · Select an eligible Ready ${stayType}.`}
-          onClose={close}
-          size="lg"
-          busy={busy}
-          footer={
-            <>
-              <button
-                type="button"
-                onClick={() => setStep({ kind: "review" })}
-                className={secondaryAction}
-              >
-                Back
-              </button>
-              <button
-                type="button"
-                disabled={!current || busy}
-                aria-busy={busy || undefined}
-                onClick={complete}
-                className={cn(primaryAction, "min-w-[160px]")}
-              >
-                {busy ? <Spinner /> : "Complete check-in"}
-              </button>
-            </>
-          }
-        >
-          <SummaryBar
-            arrival={arrival}
-            aside={
-              <>
-                <span aria-hidden="true">|</span>
-                <span>
-                  {range} · {nights} nights
-                </span>
-                <PaymentMet />
-              </>
-            }
-          >
-            {multi ? (
-              <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-line pt-2 text-xs text-ink-muted">
-                <span className="font-semibold text-ink">
-                  {stayLabel(arrival, stay, word)} · {stayType} · {stay.adults}{" "}
-                  adults
-                </span>
-                <Pill tone="amber">Pending</Pill>
-                {before > 0 ? (
-                  <span>
-                    {before} of {arrival.stays.length} room stays already
-                    checked in
-                  </span>
-                ) : null}
-              </div>
-            ) : null}
-          </SummaryBar>
-          {list}
-          <Callout
-            tone="info"
-            className="mt-4"
-            title={current ? `${roomName(data, current)} selected.` : undefined}
-          >
-            <span className="text-xs text-ink">
-              Availability and readiness are checked again when you complete
-              check-in.
-            </span>
-            {before > 0 ? (
-              <span className="mt-1 block text-xs text-ink-muted">
-                Previously checked-in room stays will not be changed.
-              </span>
-            ) : null}
-          </Callout>
-        </DeskDialog>
-      );
-    }
+    const busy = checkIn.isPending;
+    const back = (
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() =>
+          chooseIndex === 0
+            ? setStep({ kind: "review" })
+            : setStep({ kind: "choose", index: chooseIndex - 1 })
+        }
+        className={secondaryAction}
+      >
+        {chooseIndex === 0 ? "Back" : `Previous ${word}`}
+      </button>
+    );
+    const complete = (
+      <button
+        type="button"
+        disabled={selectedCount < needsRoom.length || busy}
+        aria-busy={busy || undefined}
+        onClick={submit}
+        className={cn(
+          primaryAction,
+          single ? "min-w-[160px]" : "min-w-[200px]",
+        )}
+      >
+        {busy ? (
+          <Spinner />
+        ) : single ? (
+          "Complete check-in"
+        ) : (
+          <>
+            Complete check-in ({chosen.length} {word}s)
+            <ArrowRight className="size-4" aria-hidden="true" />
+          </>
+        )}
+      </button>
+    );
 
-    const last = index === stays.length - 1;
     return (
       <DeskDialog
-        title={`Choose ${word}s at check-in`}
-        subtitle={`Step 2 of 2 · Select a physical ${word} for each arriving ${word} stay.`}
+        title={
+          single
+            ? `Choose a ${word} at check-in`
+            : `Choose ${word}s at check-in`
+        }
+        subtitle={
+          single
+            ? `Step 2 of 2 · Select an eligible Ready ${active.offerName}.`
+            : `Step 2 of 2 · Select a physical ${word} for each arriving ${word} stay.`
+        }
         onClose={close}
         size="lg"
         busy={busy}
         footer={
           <>
-            <button
-              type="button"
-              onClick={() =>
-                index === 0
-                  ? setStep({ kind: "review" })
-                  : setStep({ kind: "choose", index: index - 1 })
-              }
-              className={secondaryAction}
-            >
-              {index === 0 ? "Back" : `Previous ${word}`}
-            </button>
+            {back}
             {last ? (
-              <button
-                type="button"
-                disabled={selectedCount < stays.length || busy}
-                aria-busy={busy || undefined}
-                onClick={complete}
-                className={cn(primaryAction, "min-w-[200px]")}
-              >
-                {busy ? (
-                  <Spinner />
-                ) : (
-                  <>
-                    Complete check-in ({stays.length} {word}s)
-                    <ArrowRight className="size-4" aria-hidden="true" />
-                  </>
-                )}
-              </button>
+              complete
             ) : (
               <button
                 type="button"
                 disabled={!current}
-                onClick={() => goChoose(index + 1)}
+                onClick={() => {
+                  setSearch("");
+                  setStep({ kind: "choose", index: chooseIndex + 1 });
+                }}
                 className={cn(primaryAction, "min-w-[160px]")}
               >
                 Select next {word}
@@ -1503,121 +1416,117 @@ export function CheckInFlow({
         }
       >
         <SummaryBar
-          arrival={arrival}
+          guest={guest}
+          reference={reference}
           aside={
             <>
               <span aria-hidden="true">|</span>
               <span>
                 {range} · {nights} nights
               </span>
-              <PaymentMet />
+              {paymentPill}
             </>
           }
         />
-        <div
-          className={cn(
-            "mt-3 grid gap-2",
-            stays.length === 2 ? "grid-cols-2" : "grid-cols-3",
-          )}
-        >
-          {stays.map((item, position) => {
-            const room = assigned[item.id];
-            const active = position === index;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => goChoose(position)}
-                className={cn(
-                  "rounded-lg border px-3 py-2 text-left transition-colors",
-                  active
-                    ? "border-brand-500 bg-brand-50"
-                    : "border-line bg-surface hover:border-line-strong",
-                  focusRing,
-                )}
-              >
-                {sameType ? (
-                  <span className="flex items-center gap-1.5 text-[13px] font-semibold text-ink">
-                    {room ? (
-                      <CircleCheck
-                        className="size-4 text-success"
-                        aria-hidden="true"
-                      />
-                    ) : (
-                      <span
-                        aria-hidden="true"
-                        className="size-3.5 rounded-full border-2 border-[#e9a94a]"
-                      />
+        <FormAlert error={roomError ?? checkIn.error} className="mt-3" />
+        {!single ? (
+          <>
+            <div
+              className={cn(
+                "mt-3 grid gap-2",
+                needsRoom.length === 2 ? "grid-cols-2" : "grid-cols-3",
+              )}
+            >
+              {needsRoom.map((row, position) => {
+                const room = assigned[row.stayId];
+                const current = position === chooseIndex;
+                return (
+                  <button
+                    key={row.stayId}
+                    type="button"
+                    onClick={() => {
+                      setSearch("");
+                      setStep({ kind: "choose", index: position });
+                    }}
+                    className={cn(
+                      "rounded-lg border px-3 py-2 text-left transition-colors",
+                      current
+                        ? "border-brand-500 bg-brand-50"
+                        : "border-line bg-surface hover:border-line-strong",
+                      focusRing,
                     )}
-                    {stayLabel(arrival, item, word)} · {item.adults} adults
-                  </span>
-                ) : (
-                  <>
+                  >
                     <span className="block text-[13px] font-semibold text-ink">
-                      {stayLabel(arrival, item, word)}
+                      {stayLabel(row)}
                     </span>
                     <span className="block text-xs text-ink-muted">
-                      {typeName(data, item.typeId)}
+                      {row.offerName}
                     </span>
-                  </>
-                )}
-                <span
-                  className={cn(
-                    "mt-0.5 flex items-center gap-1 text-xs font-semibold",
-                    room ? "text-[#167a3e]" : "text-[#b25e09]",
-                  )}
-                >
-                  {!sameType ? (
-                    room ? (
-                      <CircleCheck className="size-3.5" aria-hidden="true" />
-                    ) : (
-                      <span
-                        aria-hidden="true"
-                        className="size-3 rounded-full border-2 border-[#e9a94a]"
-                      />
-                    )
-                  ) : null}
-                  {room ? `${roomName(data, room)} selected` : "Not selected"}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-        <div className="mt-4 flex items-center justify-between gap-3">
-          <h3 className="text-[15px] font-bold text-ink">
-            Choose {word} for {stayLabel(arrival, stay, word)}
-          </h3>
-          <span className="text-xs text-ink-muted">
-            {sameType ? stayType : `${stayType} · ${stay.adults} adults`}
-          </span>
-        </div>
+                    <span
+                      className={cn(
+                        "mt-0.5 flex items-center gap-1 text-xs font-semibold",
+                        room ? "text-[#167a3e]" : "text-[#b25e09]",
+                      )}
+                    >
+                      {room ? (
+                        <CircleCheck className="size-3.5" aria-hidden="true" />
+                      ) : (
+                        <span
+                          aria-hidden="true"
+                          className="size-3 rounded-full border-2 border-[#e9a94a]"
+                        />
+                      )}
+                      {room
+                        ? `${Word} ${room.identifier} selected`
+                        : "Not selected"}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="mt-4 flex items-center justify-between gap-3">
+              <h3 className="text-[15px] font-bold text-ink">
+                Choose {word} for {stayLabel(active)}
+              </h3>
+              <span className="text-xs text-ink-muted">{active.offerName}</span>
+            </div>
+          </>
+        ) : null}
         {list}
         <Callout
           tone="info"
           className="mt-4"
-          title={`${selectedCount} of ${stays.length} physical ${word}s selected.`}
+          title={
+            single
+              ? current
+                ? `${Word} ${current.identifier} selected.`
+                : undefined
+              : `${selectedCount} of ${needsRoom.length} physical ${word}s selected.`
+          }
         >
           <span className="text-xs text-ink">
-            {remaining.length > 0
-              ? `${remaining.map((s) => stayLabel(arrival, s, word)).join(", ")} remain${
-                  remaining.length === 1 ? "s" : ""
-                } pending. `
-              : ""}
-            Availability and readiness are checked again at confirmation.
+            Availability and readiness are checked again when you complete
+            check-in.
           </span>
+          {before > 0 ? (
+            <span className="mt-1 block text-xs text-ink-muted">
+              Previously checked-in {word} stays will not be changed.
+            </span>
+          ) : null}
         </Callout>
       </DeskDialog>
     );
   }
 
   if (step.kind === "done") {
-    const time = clockTime(step.at);
+    const roomFor = (row: DeskStayRow) =>
+      row.assignedRoom?.identifier ?? assigned[row.stayId]?.identifier ?? null;
     if (!multi) {
-      const stay = arrival.stays[0];
+      const room = roomFor(lead);
       return (
         <DeskDialog
           title="Check-in completed"
-          subtitle={`${arrival.guest} is checked in.`}
+          subtitle={`${guest} is checked in.`}
           icon={<ResultIcon />}
           centered
           onClose={close}
@@ -1625,10 +1534,7 @@ export function CheckInFlow({
           footer={
             <>
               {backToArrivals}
-              <Link
-                href={hrefs.reservation(arrival.reference)}
-                className={primaryAction}
-              >
+              <Link href={hrefs.stay(lead.stayId)} className={primaryAction}>
                 View stay
               </Link>
             </>
@@ -1637,57 +1543,29 @@ export function CheckInFlow({
           <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg bg-[#eef3f9] px-4 py-3">
             <div className="min-w-0 text-xs text-ink-muted">
               <p className="text-[15px] font-bold text-ink">
-                {arrival.reference} ·{" "}
-                {roomName(data, stay.roomId ?? step.picked[0])}
+                {reference}
+                {room ? ` · ${Word} ${room}` : ""}
               </p>
-              <p className="mt-0.5">{typeName(data, stay.typeId)}</p>
+              <p className="mt-0.5">{lead.offerName}</p>
               <p>{range}</p>
-              <p>
-                Actual check-in: {fullDay(today)} · {time}
-              </p>
+              {stay.dates.actualCheckInAt ? (
+                <p>Actual check-in: {stampFull(stay.dates.actualCheckInAt)}</p>
+              ) : null}
             </div>
             <div className="flex flex-col items-start gap-1.5">
               <Pill tone="green" icon={CircleCheck}>
                 Checked in
               </Pill>
-              <PaymentMet />
             </div>
           </div>
         </DeskDialog>
       );
     }
-    const total = arrival.stays.length;
-    const done = arrival.stays.filter((s) => s.checkedIn).length;
-    const allDone = done === total;
-    const picked = step.picked.length;
-    const newRooms = step.picked.map((id) => roomName(data, id));
-    const subtitle =
-      step.before === 0
-        ? allDone
-          ? `All ${total} room stays checked in for ${arrival.guest}.`
-          : `${done} of ${total} room stays checked in for ${arrival.guest}.`
-        : picked === 1
-          ? `The remaining room stay has been checked in for ${arrival.guest}.`
-          : `The remaining room stays have been checked in for ${arrival.guest}.`;
-    const note = allDone
-      ? step.before === 0
-        ? "All rooms are now occupied."
-        : `All ${total} room stays are now checked in. ${
-            newRooms.length === 1
-              ? `${newRooms[0]} is now occupied.`
-              : `${newRooms.join(" and ")} are now occupied.`
-          }`
-      : `The remaining room stay${total - done === 1 ? "" : "s"} can be checked in when ${
-          total - done === 1 ? "its" : "their"
-        } guests arrive.`;
-    const header =
-      sameType && step.before === 0
-        ? `${total} ${firstType} rooms`
-        : `${total} rooms`;
+    const picked = new Set(chosen.map((row) => row.stayId));
     return (
       <DeskDialog
         title="Check-in successful!"
-        subtitle={subtitle}
+        subtitle={`${chosen.length} ${word} stay${chosen.length === 1 ? "" : "s"} checked in for ${guest}.`}
         icon={<ResultIcon />}
         centered
         onClose={close}
@@ -1696,7 +1574,7 @@ export function CheckInFlow({
           <>
             {backToArrivals}
             <Link
-              href={hrefs.reservation(arrival.reference)}
+              href={hrefs.reservation(lead.reservationId)}
               className={primaryAction}
             >
               View reservation
@@ -1707,22 +1585,17 @@ export function CheckInFlow({
         <div className="overflow-hidden rounded-lg border border-line">
           <div className="flex flex-wrap items-center justify-between gap-2 bg-[#eef3f9] px-3.5 py-2.5">
             <p className="text-[13px] font-semibold text-ink">
-              {arrival.reference} · {range} · {header}
+              {reference} · {range} · {accommodation}
             </p>
-            {step.before > 0 && allDone ? (
-              <Pill tone="green" icon={CircleCheck}>
-                {total} of {total} checked in
-              </Pill>
-            ) : null}
           </div>
           <table className="w-full border-collapse text-left text-[13px]">
             <thead>
               <tr className="text-xs text-ink-muted">
                 <th scope="col" className="px-3.5 py-2 font-medium">
-                  Room stay
+                  {Word} stay
                 </th>
                 <th scope="col" className="px-3 py-2 font-medium">
-                  Physical room
+                  Physical {word}
                 </th>
                 <th scope="col" className="px-3 py-2 font-medium">
                   Status
@@ -1730,36 +1603,30 @@ export function CheckInFlow({
               </tr>
             </thead>
             <tbody>
-              {arrival.stays.map((stay) => {
-                const fresh = step.picked.includes(stay.roomId ?? "");
-                const type = typeName(data, stay.typeId);
+              {rows.map((row) => {
+                const checkedIn = done(row) || picked.has(row.stayId);
+                const room = roomFor(row);
                 return (
                   <tr
-                    key={stay.id}
+                    key={row.stayId}
                     className={cn(
                       "border-t border-line",
-                      step.before > 0 && fresh && "bg-brand-50",
+                      picked.has(row.stayId) && before > 0 && "bg-brand-50",
                     )}
                   >
                     <td className="px-3.5 py-2.5 text-ink">
-                      <span className="font-semibold">
-                        {stayLabel(arrival, stay, word)}
-                      </span>
-                      {step.before > 0
-                        ? ` / ${type}`
-                        : sameType
-                          ? ` · ${stay.adults} adults`
-                          : ` / ${type} · ${stay.adults} adults`}
+                      <span className="font-semibold">{stayLabel(row)}</span>
+                      {` / ${row.offerName}`}
                     </td>
                     <td className="px-3 py-2.5 text-ink">
-                      {stay.roomId ? (
-                        roomName(data, stay.roomId)
+                      {room ? (
+                        `${Word} ${room}`
                       ) : (
                         <Pill tone="gray">Not allocated</Pill>
                       )}
                     </td>
                     <td className="px-3 py-2.5">
-                      {stay.checkedIn ? (
+                      {checkedIn ? (
                         <Pill tone="green" icon={CircleCheck}>
                           Checked in
                         </Pill>
@@ -1775,63 +1642,60 @@ export function CheckInFlow({
             </tbody>
           </table>
         </div>
-        <Callout tone="info" className="mt-3">
-          <span className="text-xs text-ink">{note}</span>
-        </Callout>
       </DeskDialog>
     );
   }
 
-  if (step.kind === "taken") {
-    const room = data.rooms.find((r) => r.id === step.roomId);
+  if (step.kind === "blocked") {
     return (
       <DeskDialog
-        title={`Selected ${word} no longer available`}
-        subtitle={`${arrival.guest} · ${arrival.reference}`}
-        icon={<DialogIcon icon={TriangleAlert} tone="amber" />}
+        title="Check-in cannot continue"
+        subtitle={`${guest} · ${reference}`}
+        icon={<DialogIcon icon={TriangleAlert} tone="red" />}
         onClose={close}
         size="sm"
         footer={
           <>
-            <button type="button" onClick={close} className={secondaryAction}>
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={() => goChoose(0)}
+            {backToArrivals}
+            <Link
+              href={hrefs.reservation(lead.reservationId)}
               className={primaryAction}
             >
-              Choose another {word}
-            </button>
+              View reservation
+            </Link>
           </>
         }
       >
-        <div className="grid grid-cols-2 rounded-lg bg-[#eef3f9]">
-          <div className="px-4 py-3">
-            <p className="text-xs text-ink-muted">Previously selected {word}</p>
-            <p className="mt-1 text-[15px] font-bold text-ink">
-              {room?.name} · {room ? typeName(data, room.typeId) : ""}
-            </p>
-          </div>
-          <div className="border-l border-line px-4 py-3">
-            <p className="text-xs text-ink-muted">Current occupancy</p>
-            <div className="mt-1 flex flex-wrap gap-1.5">
-              <Pill tone="blue">Occupied</Pill>
-              <Pill tone="amber">Check-in not completed</Pill>
+        <dl className="divide-y divide-line rounded-lg border border-line text-[13px]">
+          {[
+            [
+              "Guest",
+              <span key="g" className="font-semibold">
+                {guest}
+              </span>,
+            ],
+            ["Stay", range],
+            [`Booked ${word} type`, offers.join(", ")],
+          ].map(([label, value]) => (
+            <div
+              key={String(label)}
+              className="grid grid-cols-2 items-center px-3.5 py-2"
+            >
+              <dt className="text-ink-muted">{label}</dt>
+              <dd className="text-ink">{value}</dd>
             </div>
-          </div>
-        </div>
-        <p className="mt-4 text-[13px] text-ink">
-          {room?.name} was allocated to another stay while you were reviewing
-          this reservation. The guest&apos;s reservation remains confirmed.
-        </p>
+          ))}
+        </dl>
+        <Callout tone="danger" className="mt-4">
+          <span className="text-xs text-danger">{step.message}</span>
+        </Callout>
       </DeskDialog>
     );
   }
 
   if (step.kind === "interrupted" || step.kind === "unconfirmed") {
     const still = step.kind === "unconfirmed";
-    const roomLabel = roomName(data, step.roomId);
+    const busy = statusCheck.isPending;
     return (
       <DeskDialog
         title={
@@ -1839,7 +1703,7 @@ export function CheckInFlow({
             ? "Check-in status still unconfirmed"
             : "We couldn't confirm the check-in"
         }
-        subtitle={`${arrival.guest} · ${arrival.reference}`}
+        subtitle={`${guest} · ${reference}`}
         icon={<DialogIcon icon={Info} tone="blue" />}
         onClose={close}
         size="sm"
@@ -1851,7 +1715,7 @@ export function CheckInFlow({
               type="button"
               disabled={busy}
               aria-busy={busy || undefined}
-              onClick={() => runStatus(step.roomId)}
+              onClick={runStatus}
               className={cn(primaryAction, "min-w-[150px]")}
             >
               {busy ? (
@@ -1870,15 +1734,11 @@ export function CheckInFlow({
           <span className="font-semibold text-ink">
             {still ? "Outcome not confirmed" : "Checking current status"}
           </span>
-          <span aria-hidden="true" className="text-ink-subtle">
-            |
-          </span>
-          <span className="text-ink-muted">
-            {still
-              ? `Selected ${word}: ${roomLabel}`
-              : `${roomLabel} (not assigned)`}
-          </span>
         </div>
+        <FormAlert
+          error={statusCheck.error ?? checkIn.error}
+          className="mt-3"
+        />
         <p className="mt-4 text-[13px] text-ink">
           {still
             ? "We still cannot verify whether the check-in was completed. Do not repeat the operation until its status is confirmed."
@@ -1886,9 +1746,7 @@ export function CheckInFlow({
         </p>
         <Callout tone="muted" className="mt-3">
           <span className="text-xs text-ink-muted">
-            {still
-              ? "Any recorded payments remain separate. You can safely check the status again or return to Arrivals."
-              : "Do not repeat the check-in until its outcome is confirmed."}
+            Do not repeat the check-in until its outcome is confirmed.
           </span>
         </Callout>
         {still ? (
@@ -1908,7 +1766,7 @@ export function CheckInFlow({
     return (
       <DeskDialog
         title="Check-in was not completed"
-        subtitle={`${arrival.guest} · ${arrival.reference}`}
+        subtitle={`${guest} · ${reference}`}
         icon={<DialogIcon icon={Info} tone="blue" />}
         onClose={close}
         size="sm"
@@ -1917,14 +1775,7 @@ export function CheckInFlow({
             {backToArrivals}
             <button
               type="button"
-              onClick={() => {
-                resumeCheckIn(today, reference);
-                const first = chosenStays[0];
-                if (first && !assigned[first.id]) {
-                  setAssigned({ ...assigned, [first.id]: step.roomId });
-                }
-                setStep({ kind: "choose", index: 0 });
-              }}
+              onClick={() => setStep({ kind: "review" })}
               className={primaryAction}
             >
               Resume check-in
@@ -1932,131 +1783,23 @@ export function CheckInFlow({
           </>
         }
       >
-        <div className="overflow-hidden rounded-lg border border-line">
-          <p className="flex items-center gap-2 bg-[#eef3f9] px-3.5 py-2.5 text-[13px] font-semibold text-ink">
-            <Info className="size-4 text-brand-500" aria-hidden="true" />
-            Status verified
-          </p>
-          <dl className="divide-y divide-line text-[13px]">
-            {[
-              ["Reservation", "Confirmed"],
-              ["Check-in", "Not completed"],
-              [`Previously selected ${word}`, roomName(data, step.roomId)],
-            ].map(([label, value]) => (
-              <div key={label} className="grid grid-cols-2 px-3.5 py-2">
-                <dt className="text-ink-muted">{label}</dt>
-                <dd className="text-ink">{value}</dd>
-              </div>
-            ))}
-          </dl>
-        </div>
+        {step.message ? (
+          <Callout tone="muted">
+            <span className="text-xs text-ink">{step.message}</span>
+          </Callout>
+        ) : null}
         <p className="mt-4 text-[13px] text-ink">
           We verified that the previous check-in was not completed. You can
           safely resume check-in.
         </p>
         <Callout tone="muted" className="mt-3">
           <span className="text-xs text-ink-muted">
-            Your payment records remain saved. Room eligibility will be checked
-            again before completion.
+            Room eligibility will be checked again before completion.
           </span>
         </Callout>
       </DeskDialog>
     );
   }
 
-  return (
-    <DeskDialog
-      title="Check-in cannot continue"
-      subtitle={`${arrival.guest} · ${arrival.reference}`}
-      icon={<DialogIcon icon={TriangleAlert} tone="red" />}
-      onClose={close}
-      size="sm"
-      footer={
-        <>
-          {backToArrivals}
-          <Link
-            href={hrefs.reservation(arrival.reference)}
-            className={primaryAction}
-          >
-            View reservation
-          </Link>
-        </>
-      }
-    >
-      <dl className="divide-y divide-line rounded-lg border border-line text-[13px]">
-        {[
-          [
-            "Guest",
-            <span key="g" className="font-semibold">
-              {arrival.guest}
-            </span>,
-          ],
-          ["Stay", range],
-          [`Booked ${word} type`, firstType],
-          [
-            "Current reservation status",
-            <Pill key="s" tone="red">
-              Cancelled
-            </Pill>,
-          ],
-        ].map(([label, value]) => (
-          <div
-            key={String(label)}
-            className="grid grid-cols-2 items-center px-3.5 py-2"
-          >
-            <dt className="text-ink-muted">{label}</dt>
-            <dd className="text-ink">{value}</dd>
-          </div>
-        ))}
-      </dl>
-      <p className="mt-4 text-[13px] text-ink">
-        This reservation was cancelled while you were reviewing the check-in. No
-        room was assigned and check-in was not completed.
-      </p>
-      <Callout tone="info" className="mt-3">
-        <span className="text-xs text-ink">
-          Any recorded payments remain in the reservation&apos;s payment
-          history. Refunds follow the applicable cancellation policy.
-        </span>
-      </Callout>
-    </DeskDialog>
-  );
-}
-
-function PaymentMet() {
-  return (
-    <Pill tone="green" icon={CircleCheck}>
-      Payment requirement met
-    </Pill>
-  );
-}
-
-function FormRow({
-  label,
-  required = false,
-  htmlFor,
-  compact = false,
-  children,
-}: {
-  label: string;
-  required?: boolean;
-  htmlFor: string;
-  compact?: boolean;
-  children: ReactNode;
-}) {
-  return (
-    <div
-      className={cn(
-        compact
-          ? "flex flex-col gap-1"
-          : "grid items-center gap-1.5 sm:grid-cols-[170px_minmax(0,1fr)]",
-      )}
-    >
-      <label htmlFor={htmlFor} className="text-[13px] text-ink">
-        {label}
-        {required ? <span className="text-danger"> *</span> : null}
-      </label>
-      {children}
-    </div>
-  );
+  return null;
 }

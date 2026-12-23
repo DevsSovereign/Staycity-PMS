@@ -2,8 +2,9 @@
 
 import { useId, useRef, useState } from "react";
 import { Image as ImageIcon, Paperclip, Upload, X } from "lucide-react";
+import { UPLOAD_LIMITS, uploadPropertyAssets } from "@/lib/api/upload";
+import { formatSize } from "@/lib/maintenance/model";
 import { cn } from "@/lib/utils/cn";
-import { formatSize } from "../details/details-parts";
 import { focusRing } from "../maintenance-parts";
 
 export type EvidenceFile = {
@@ -11,8 +12,24 @@ export type EvidenceFile = {
   name: string;
   size: number;
   type: string;
-  url?: string;
+  file: File;
 };
+
+export async function uploadEvidence(
+  propertyId: string,
+  files: File[],
+  stage: "REPORT" | "PROGRESS" | "RESOLUTION",
+) {
+  if (!files.length) return [];
+  const uploaded = await uploadPropertyAssets(propertyId, files);
+  return uploaded.map((file) => ({
+    name: file.originalName || file.filename,
+    size: file.sizeBytes,
+    type: file.mimeType,
+    url: file.url,
+    stage,
+  }));
+}
 
 type EvidenceFieldProps = {
   files: EvidenceFile[];
@@ -31,18 +48,18 @@ export function EvidenceField({
 
   const addFiles = (list: FileList | null) => {
     if (!list?.length) return;
-    onChange([
-      ...files,
-      ...Array.from(list).map((file) => ({
+    const room = UPLOAD_LIMITS.maxFiles - files.length;
+    if (room <= 0) return;
+    const added = Array.from(list)
+      .slice(0, room)
+      .map((file) => ({
         id: `${file.name}-${file.size}-${file.lastModified}-${Math.random()}`,
         name: file.name,
         size: file.size,
         type: file.type,
-        url: file.type.startsWith("image/")
-          ? URL.createObjectURL(file)
-          : undefined,
-      })),
-    ]);
+        file,
+      }));
+    onChange([...files, ...added]);
   };
 
   return (
@@ -115,7 +132,7 @@ export function EvidenceField({
           id={id}
           type="file"
           multiple
-          accept="image/*,video/*,.pdf"
+          accept={UPLOAD_LIMITS.accept}
           aria-label="Upload photos or files"
           className="sr-only"
           tabIndex={-1}

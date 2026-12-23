@@ -1,41 +1,44 @@
 "use client";
 
-import { useId, useState, useTransition, type ReactNode } from "react";
-import { BedDouble, Building2, Info, TriangleAlert } from "lucide-react";
+import { useId, useState, type ReactNode } from "react";
+import { BedDouble, Building2, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { FormAlert } from "@/components/ui/form-alert";
+import { FieldError } from "@/components/ui/field-error";
 import {
   ModalButton,
   modalFieldClasses,
   modalLabelClasses,
 } from "@/components/ui/modal";
-import { DateField } from "@/components/reservations/new/date-field";
+import { OptionSelect } from "@/components/ui/option-select";
 import { SelectMenu } from "@/components/ui/select-menu";
-import type { Severity } from "@/lib/data/maintenance";
-import type { MaintenanceIssue } from "@/lib/data/maintenance-issues";
-import { getRoomOptions } from "@/lib/data/reservation-details";
-import type { RoomTypeAvailability } from "@/lib/data/room-types";
-import { nextIssueReference, reportIssue } from "@/lib/maintenance/issue-store";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { fieldError } from "@/lib/api/errors";
+import { inventoryApi, inventoryKeys } from "@/lib/api/inventory";
+import {
+  maintenanceApi,
+  toHkRoom,
+  type IssueInput,
+  type IssueSeverity,
+} from "@/lib/api/operations";
+import { useOperationReference } from "@/lib/api/use-operation";
+import { severityOptions } from "@/lib/maintenance/model";
 import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
-import { addDays, startOfDay, toDateKey } from "@/lib/utils/dates";
-import { wait } from "@/lib/utils/wait";
 import { SeverityPill, focusRing } from "../maintenance-parts";
 import { ChoiceCard } from "../choice-card";
-import { EvidenceField, type EvidenceFile } from "./evidence-field";
+import { useRefreshMaintenance } from "../use-maintenance";
+import {
+  EvidenceField,
+  uploadEvidence,
+  type EvidenceFile,
+} from "./evidence-field";
 
 type LocationChoice = "room" | "facility";
 
-const severityOptions: { value: Severity; label: string }[] = [
-  { value: "low", label: "Low" },
-  { value: "medium", label: "Medium" },
-  { value: "high", label: "High" },
-  { value: "critical", label: "Critical" },
-];
-
-function roomLabel(name: string) {
-  return /suite|room/i.test(name) ? name : `${name} Room`;
-}
+const roomQuery = { page: 1, pageSize: 100 };
 
 function Section({
   title,
@@ -57,32 +60,22 @@ function Section({
   );
 }
 
-type ReportIssueProps = {
-  propertyId: string;
-  roomTypes: RoomTypeAvailability[];
-  issues: MaintenanceIssue[];
-};
-
-export function ReportIssue(props: ReportIssueProps) {
+export function ReportIssue() {
   const [formKey, setFormKey] = useState(0);
   return (
     <ReportIssueForm
       key={formKey}
-      {...props}
       onDone={() => setFormKey((key) => key + 1)}
     />
   );
 }
 
-function ReportIssueForm({
-  propertyId,
-  roomTypes,
-  issues,
-  onDone,
-}: ReportIssueProps & { onDone: () => void }) {
+function ReportIssueForm({ onDone }: { onDone: () => void }) {
   const id = useId();
   const router = useRouter();
-  const [today] = useState(() => startOfDay(new Date()));
+  const { propertyId, routeKey } = useWorkspace();
+  const refresh = useRefreshMaintenance();
+  const op = useOperationReference("OP-ISSUE");
   const [location, setLocation] = useState<LocationChoice>("room");
   const [room, setRoom] = useState("");
   const [facility, setFacility] = useState("");
@@ -91,73 +84,87 @@ function ReportIssueForm({
   const [description, setDescription] = useState("");
   const [files, setFiles] = useState<EvidenceFile[]>([]);
   const [block, setBlock] = useState(true);
-  const [blockStart, setBlockStart] = useState(today);
-  const [blockEnd, setBlockEnd] = useState(() => addDays(today, 2));
-  const [pending, startTransition] = useTransition();
+  const [blockReason, setBlockReason] = useState("");
 
-  const issuesHref = `/properties/${propertyId}/maintenance/issues`;
-  const rooms = roomTypes.flatMap((type) =>
-    getRoomOptions(type.id, type.totalRooms).map((value) => ({
-      value,
-      roomType: type.name,
-      label: `${value} - ${roomLabel(type.name)} - Floor ${value.replace(/\D/g, "").charAt(0)}`,
-    })),
-  );
+  const spaces = useQuery({
+    queryKey: inventoryKeys.spaces(propertyId, roomQuery),
+    queryFn: () => inventoryApi.spaces(propertyId, roomQuery),
+    select: (data) => (data.items ?? []).map(toHkRoom),
+  });
+
+  const issuesHref = `/properties/${routeKey}/maintenance/issues`;
+  const rooms = (spaces.data ?? []).map((item) => ({
+    value: item.spaceId,
+    identifier: item.identifier,
+    label: [
+      item.identifier,
+      item.roomType,
+      item.floor ? `Floor ${item.floor}` : null,
+    ]
+      .filter(Boolean)
+      .join(" - "),
+  }));
   const isRoom = location === "room";
+  const selectedRoom = rooms.find((item) => item.value === room);
+  const roomName = selectedRoom ? `Room ${selectedRoom.identifier}` : "";
   const place = isRoom ? room : facility.trim();
+  const blocked = isRoom && block;
   const ready = Boolean(
-    place && title.trim() && severity && description.trim(),
+    place &&
+    title.trim() &&
+    severity &&
+    description.trim() &&
+    (!blocked || blockReason.trim()),
   );
 
-  const changeBlockStart = (date: Date) => {
-    setBlockStart(date);
-    if (blockEnd < date) setBlockEnd(date);
-  };
-
-  const submit = () =>
-    startTransition(async () => {
-      await wait(800);
-      const now = new Date();
-      const reference = nextIssueReference(propertyId, issues);
-      const blocked = isRoom && block;
-      reportIssue(propertyId, {
-        reference,
+  const report = useMutation({
+    mutationFn: async () => {
+      const evidence = await uploadEvidence(
+        propertyId,
+        files.map((item) => item.file),
+        "REPORT",
+      );
+      const body: IssueInput = {
         title: title.trim(),
-        location: place,
-        locationKind: isRoom ? "rooms" : "facilities",
-        roomType: isRoom
-          ? rooms.find((item) => item.value === room)?.roomType
-          : undefined,
-        severity: severity as Severity,
-        status: "reported",
-        technician: null,
-        block: !isRoom
-          ? null
-          : !blocked
-            ? "none"
-            : blockStart > today
-              ? "scheduled"
-              : "active",
-        reportedAt: `${toDateKey(now)}T${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`,
         description: description.trim(),
-        blockStart: blocked ? toDateKey(blockStart) : undefined,
-        blockEnd: blocked ? toDateKey(blockEnd) : undefined,
-        evidence: files.map(({ name, size, type, url }) => ({
-          name,
-          size,
-          type,
-          url,
-        })),
+        locationType: isRoom ? "SPACE" : "FACILITY",
+        ...(isRoom
+          ? {
+              spaceId: room,
+              blockRoom: block,
+              ...(block ? { blockReason: blockReason.trim() } : {}),
+            }
+          : { facilityLocation: facility.trim() }),
+        severity: severity as IssueSeverity,
+        ...(evidence.length ? { evidence: { files: evidence } } : {}),
+      };
+      return maintenanceApi.report(propertyId, {
+        ...body,
+        operationReference: op.current(),
       });
+    },
+    onSuccess: async (data) => {
+      op.settle();
+      await refresh();
+      const reference =
+        typeof data?.reference === "string" ? data.reference : title.trim();
+      const where = isRoom ? roomName : facility.trim();
       toast({
         title: "Issue reported",
         description: blocked
-          ? `${reference} was reported and ${place} is blocked for maintenance.`
-          : `${reference} was reported for ${place}.`,
+          ? `${reference} was reported and ${where} is blocked for maintenance.`
+          : `${reference} was reported for ${where}.`,
       });
       router.push(issuesHref);
       onDone();
-    });
+    },
+    onError: (error) => op.settle(error),
+  });
+
+  const pending = report.isPending;
+  const submit = () => {
+    if (ready && !pending) report.mutate();
+  };
 
   return (
     <>
@@ -165,7 +172,7 @@ function ReportIssueForm({
         <ol className="flex items-center gap-1.5">
           <li>
             <Link
-              href={`/properties/${propertyId}/maintenance`}
+              href={`/properties/${routeKey}/maintenance`}
               className={cn(
                 "rounded font-semibold text-brand-600 hover:text-brand-700",
                 focusRing,
@@ -237,6 +244,11 @@ function ReportIssueForm({
                     placeholder="Select a room"
                     className="[&>button]:h-10"
                   />
+                  <FormAlert error={spaces.error} className="mt-2" />
+                  <FieldError
+                    id={`${id}-room-error`}
+                    message={fieldError(report.error, "spaceId")}
+                  />
                 </>
               ) : (
                 <>
@@ -292,7 +304,7 @@ function ReportIssueForm({
                   options={severityOptions}
                   placeholder="Select severity"
                   renderOption={(option) => (
-                    <SeverityPill value={option.value as Severity} />
+                    <SeverityPill value={option.value as IssueSeverity} />
                   )}
                   className="[&>button]:h-10"
                 />
@@ -327,6 +339,7 @@ function ReportIssueForm({
             <EvidenceField files={files} onChange={setFiles} />
           </Section>
 
+          <FormAlert error={report.error} className="mt-5" />
           <div className="flex flex-wrap justify-end gap-3 py-5">
             <ModalButton
               tone="secondary"
@@ -355,8 +368,8 @@ function ReportIssueForm({
               Room availability impact
             </h2>
             <p className="mt-0.5 text-[13px] text-ink-muted">
-              Does this issue require {room || "this room"} to be taken out of
-              available inventory?
+              Does this issue require {roomName || "this room"} to be taken out
+              of available inventory?
             </p>
             <div
               role="radiogroup"
@@ -380,21 +393,24 @@ function ReportIssueForm({
             </div>
             {block ? (
               <>
-                <div className="mt-4 flex flex-col gap-3.5">
-                  <DateField
-                    label="Block starts"
-                    value={blockStart}
-                    onChange={changeBlockStart}
-                    floating
-                    className="sm:w-full"
+                <div className="mt-4">
+                  <label
+                    htmlFor={`${id}-block-reason`}
+                    className={modalLabelClasses}
+                  >
+                    Block reason <span className="text-danger">*</span>
+                  </label>
+                  <OptionSelect
+                    group="maintenance.blockReasons"
+                    id={`${id}-block-reason`}
+                    value={blockReason}
+                    onChange={setBlockReason}
+                    placeholder="Select a block reason"
+                    className={modalFieldClasses}
                   />
-                  <DateField
-                    label="Expected block end"
-                    value={blockEnd}
-                    onChange={setBlockEnd}
-                    minDate={blockStart}
-                    floating
-                    className="sm:w-full"
+                  <FieldError
+                    id={`${id}-block-reason-error`}
+                    message={fieldError(report.error, "blockReason")}
                   />
                 </div>
                 <div className="mt-4 rounded-lg border border-[#f7d9a4] bg-[#fef6e7] px-3.5 py-3">
@@ -406,15 +422,11 @@ function ReportIssueForm({
                     Room availability will be affected
                   </p>
                   <p className="mt-1 text-xs text-ink-muted">
-                    {room || "This room"} will be excluded from eligible
+                    {roomName || "This room"} will be excluded from eligible
                     inventory during the block. Release the block when repairs
                     are complete.
                   </p>
                 </div>
-                <p className="mt-3 flex items-center gap-2 text-xs text-ink-muted italic">
-                  <Info className="size-4 shrink-0" strokeWidth={1.75} />
-                  Expected end dates can be extended if repairs take longer.
-                </p>
               </>
             ) : null}
           </aside>

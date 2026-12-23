@@ -1,9 +1,9 @@
 "use client";
 
-import { useParams } from "next/navigation";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
 
 export function useReservationHref() {
-  const { propertyId } = useParams<{ propertyId: string }>();
-  return (reference: string) =>
-    `/properties/${propertyId}/reservations/${reference}`;
+  const { routeKey } = useWorkspace();
+  return (reservationId: string) =>
+    `/properties/${routeKey}/reservations/${encodeURIComponent(reservationId)}`;
 }

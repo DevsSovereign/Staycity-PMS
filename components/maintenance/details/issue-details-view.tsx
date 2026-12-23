@@ -6,6 +6,7 @@ import {
   Building2,
   Calendar,
   Check,
+  ChevronDown,
   ChevronRight,
   CircleCheck,
   ExternalLink,
@@ -22,34 +23,43 @@ import {
   UserRound,
 } from "lucide-react";
 import Link from "next/link";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { FormAlert } from "@/components/ui/form-alert";
+import { LoadError } from "@/components/ui/load-error";
 import { Menu, menuItemClasses } from "@/components/ui/menu";
-import { currentUser } from "@/lib/data/current-user";
+import { PageSpinner } from "@/components/ui/page-spinner";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { humanize } from "@/lib/api/labels";
+import {
+  maintenanceApi,
+  maintenanceKeys,
+  toBlock,
+  toIssue,
+  type IssueRecord,
+  type IssueSeverity,
+  type RosterMember,
+} from "@/lib/api/operations";
+import { useOperationReference } from "@/lib/api/use-operation";
 import {
   formatDay,
   formatLongStamp,
   formatStamp,
-  stampOf,
-  type Attachment,
-  type EventKind,
-  type IssueDetail,
-  type IssueEvent,
-} from "@/lib/data/issue-details";
-import {
-  isOpenIssue,
-  type MaintenanceIssue,
-  type Technician,
-} from "@/lib/data/maintenance-issues";
-import {
-  saveIssueDetail,
-  useIssueDetail,
-  useIssues,
-} from "@/lib/maintenance/issue-store";
+  issueEvents,
+  severityOptions,
+} from "@/lib/maintenance/model";
 import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
-import { startOfDay } from "@/lib/utils/dates";
+import { useToday } from "@/lib/hooks/use-today";
+import { UPLOAD_LIMITS } from "@/lib/api/upload";
+import { parseDateKey, startOfDay } from "@/lib/utils/dates";
 import { SeverityPill, StatusPill, focusRing } from "../maintenance-parts";
-import type { EvidenceFile } from "../report/evidence-field";
+import { uploadEvidence, type EvidenceFile } from "../report/evidence-field";
 import { TechnicianAvatar } from "../team/team-parts";
+import {
+  useIssueList,
+  useRefreshMaintenance,
+  useTechnicians,
+} from "../use-maintenance";
 import { AssignModal } from "./assign-modal";
 import {
   AttachmentItem,
@@ -71,8 +81,6 @@ import {
   StartWorkModal,
   type BlockDraft,
 } from "./issue-modals";
-
-type Entry = [EventKind, string, string?, string?];
 
 type ModalKind =
   "start" | "note" | "resolve" | "release" | "extend" | "block" | "assign";
@@ -97,277 +105,245 @@ const textLink = cn(
   focusRing,
 );
 
-const fileId = () => `file-${Date.now()}-${Math.random()}`;
+const rolesOf = (member: RosterMember | undefined) =>
+  member?.roles.map((role) => humanize(role)).join(", ") ?? "";
 
-const toAttachments = (files: EvidenceFile[]): Attachment[] =>
-  files.map(({ id, name, size, type, url }) => ({ id, name, size, type, url }));
-
-type IssueDetailsViewProps = {
-  propertyId: string;
-  reference: string;
-  base: IssueDetail | null;
-  technicians: Technician[];
-  issues: MaintenanceIssue[];
-};
-
-export function IssueDetailsView({
-  propertyId,
-  reference,
-  base,
-  technicians,
-  issues: initialIssues,
-}: IssueDetailsViewProps) {
-  const detail = useIssueDetail(propertyId, reference, base);
-  const issues = useIssues(propertyId, initialIssues);
+export function IssueDetailsView({ issueId }: { issueId: string }) {
+  const { propertyId, routeKey, can } = useWorkspace();
+  const refresh = useRefreshMaintenance();
+  const statusOp = useOperationReference("OP-ISSUE-STATUS");
+  const blockOp = useOperationReference("OP-BLOCK");
   const [modal, setModal] = useState<ModalKind | null>(null);
-  const [today] = useState(() => startOfDay(new Date()));
+  const todayKey = useToday();
+  const [browserToday] = useState(() => startOfDay(new Date()));
+  const today = todayKey ? parseDateKey(todayKey) : browserToday;
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const maintenanceHref = `/properties/${propertyId}/maintenance`;
-  const issuesHref = `${maintenanceHref}/issues`;
-  const roomHref = `/properties/${propertyId}/rooms`;
+  const query = useQuery({
+    queryKey: maintenanceKeys.issue(propertyId, issueId),
+    queryFn: () => maintenanceApi.issue(propertyId, issueId),
+    select: toIssue,
+  });
+  const roster = useTechnicians();
+  const openList = useIssueList();
+  const spaceId = query.data?.spaceId ?? "";
+  const blockQuery = { status: "ACTIVE" as const, spaceId, pageSize: 100 };
+  const activeBlocks = useQuery({
+    queryKey: maintenanceKeys.blocks(propertyId, blockQuery),
+    queryFn: () => maintenanceApi.blocks(propertyId, blockQuery),
+    enabled: Boolean(spaceId),
+    select: (data) => (data.items ?? []).map(toBlock),
+  });
 
-  if (!detail) {
+  const update = (body: Parameters<typeof maintenanceApi.updateIssue>[2]) =>
+    maintenanceApi.updateIssue(propertyId, issueId, body);
+
+  const evidenceUpload = useMutation({
+    mutationFn: async (list: File[]) => {
+      const added = await uploadEvidence(
+        propertyId,
+        list.slice(0, UPLOAD_LIMITS.maxFiles),
+        "PROGRESS",
+      );
+      await update({
+        evidence: {
+          files: [...(query.data?.evidence ?? []), ...added],
+        },
+      });
+      return added;
+    },
+    onSuccess: async (added) => {
+      await refresh();
+      toast({
+        title: "Evidence added",
+        description:
+          added.length === 1
+            ? `${added[0].name} was attached to ${query.data?.reference ?? "this issue"}.`
+            : `${added.length} files were attached to ${query.data?.reference ?? "this issue"}.`,
+      });
+    },
+  });
+
+  const severityChange = useMutation({
+    mutationFn: (severity: IssueSeverity) => update({ severity }),
+    onSuccess: () => refresh(),
+  });
+
+  if (query.isPending) return <PageSpinner />;
+  if (query.isError) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center py-20 text-center">
-        <p className="text-xl font-bold text-ink">Issue not found</p>
-        <p className="mt-1.5 text-sm text-ink-muted">
-          We couldn&apos;t find maintenance issue {reference.toUpperCase()}.
-        </p>
-        <Link href={issuesHref} className={cn(primaryButton, "mt-5")}>
-          Back to all issues
-        </Link>
-      </div>
+      <LoadError
+        error={query.error}
+        onRetry={() => query.refetch()}
+        retrying={query.isFetching}
+      />
     );
   }
 
-  const user = currentUser.name;
-  const isRoom = detail.locationKind === "rooms";
-  const resolved = detail.status === "resolved";
-  const block = detail.block;
+  const detail: IssueRecord = query.data;
+  const maintenanceHref = `/properties/${routeKey}/maintenance`;
+  const roomHref = detail.spaceId
+    ? `/properties/${routeKey}/housekeeping/rooms/${detail.spaceId}`
+    : `/properties/${routeKey}/rooms`;
+  const issuesHref = `${maintenanceHref}/issues`;
+  const canWrite = can("maintenance.write");
+  const isRoom = detail.locationType === "SPACE";
+  const resolved = detail.status === "RESOLVED";
   const location = detail.location;
+  const technicians = roster.data?.technicians ?? [];
   const technician = technicians.find(
-    (item) => item.value === detail.technician,
+    (item) => item.staffIdentityId === detail.technicianId,
   );
-  const activeTechnicians = technicians.filter(
-    (item) => item.status === "active",
-  );
-  const openCounts = issues
-    .filter(isOpenIssue)
+  const activeTechnicians = technicians.filter((item) => item.assignable);
+  const openCounts = (openList.data?.items ?? [])
+    .filter((issue) => issue.status !== "RESOLVED")
     .reduce<Record<string, number>>((counts, issue) => {
-      if (issue.technician)
-        counts[issue.technician] = (counts[issue.technician] ?? 0) + 1;
+      if (issue.technicianId)
+        counts[issue.technicianId] = (counts[issue.technicianId] ?? 0) + 1;
       return counts;
     }, {});
-  const otherBlocks = issues.filter(
-    (issue) =>
-      issue.reference !== detail.reference &&
-      issue.location === location &&
-      issue.block === "active" &&
-      isOpenIssue(issue),
+  const otherBlocks = (activeBlocks.data ?? []).filter(
+    (block) => block.issueId !== detail.id && block.id !== detail.block?.id,
   ).length;
+  const blockId = detail.block?.id ?? "";
 
   const closeModal = () => setModal(null);
 
-  const update = (patch: Partial<IssueDetail>, entries: Entry[]) => {
-    const at = stampOf(new Date());
-    const events: IssueEvent[] = entries.map(
-      ([kind, title, by, note], index) => ({
-        id: `${kind}-${at}-${Math.random()}-${index}`,
-        kind,
-        title,
-        at,
-        by: by ?? user,
-        note: note || undefined,
-      }),
-    );
-    saveIssueDetail(propertyId, {
-      ...detail,
-      ...patch,
-      events: [...events, ...detail.events],
-    });
-    return at;
+  const finish = async (title: string, description: string) => {
+    await refresh();
+    closeModal();
+    toast({ title, description });
   };
 
   const technicianOf = (value: string) =>
-    technicians.find((item) => item.value === value);
+    technicians.find((item) => item.staffIdentityId === value);
 
-  const startWork = ({
+  const startWork = async ({
     technician: next,
     note,
   }: {
     technician: string;
     note: string;
   }) => {
-    const changed = next !== detail.technician;
-    const at = stampOf(new Date());
-    update(
-      {
-        status: "in-progress",
-        technician: next,
-        assignedAt: changed ? at : detail.assignedAt,
-        assignedBy: changed ? user : detail.assignedBy,
-        work: { startedAt: at, startedBy: user, note: note || undefined },
-      },
-      [
-        ["started", "Work started", undefined, note],
-        ...(changed
-          ? [
-              [
-                "assigned",
-                `Technician assigned to ${technicianOf(next)?.short ?? next}`,
-              ] as Entry,
-            ]
-          : []),
-      ],
-    );
-    closeModal();
-    toast({
-      title: "Work started",
-      description: `${detail.reference} is now In Progress.`,
-    });
+    if (next && next !== detail.technicianId) {
+      await update({
+        technicianId: next,
+        technicianName: technicianOf(next)?.fullName,
+      });
+    }
+    try {
+      await maintenanceApi.setStatus(propertyId, issueId, {
+        status: "IN_PROGRESS",
+        ...(note ? { note } : {}),
+        operationReference: statusOp.current(),
+      });
+      statusOp.settle();
+    } catch (error) {
+      statusOp.settle(error);
+      throw error;
+    }
+    await finish("Work started", `${detail.reference} is now In Progress.`);
   };
 
-  const saveNote = (note: string) => {
-    update(
-      {
-        work: detail.work
-          ? { ...detail.work, note, progressNote: true }
-          : undefined,
-      },
-      [["note", "Progress note added", undefined, note]],
+  const saveNote = async (note: string) => {
+    await update({ note });
+    await finish(
+      "Progress note saved",
+      `Your update was added to ${detail.reference}.`,
     );
-    closeModal();
-    toast({
-      title: "Progress note saved",
-      description: `Your update was added to ${detail.reference}.`,
-    });
   };
 
-  const resolve = ({
+  const resolve = async ({
     note,
     evidence,
   }: {
     note: string;
     evidence: EvidenceFile[];
   }) => {
-    const at = stampOf(new Date());
-    const resolution = {
-      resolvedAt: at,
-      resolvedBy: user,
-      note,
-      evidence: toAttachments(evidence),
-    };
-    const entries: Entry[] = [];
-    let nextBlock = block;
-    if (block?.status === "active") {
-      const handoff = otherBlocks === 0;
-      nextBlock = { ...block, status: "released", releasedAt: at, handoff };
-      if (handoff) entries.push(["handoff", "Housekeeping handoff", "System"]);
-      entries.push([
-        "released",
-        "Maintenance block released",
-        "System",
-        "The linked maintenance issue was resolved.",
-      ]);
-    } else if (block?.status === "scheduled") {
-      nextBlock = { status: "none" };
-      entries.push(["released", "Scheduled block cancelled", "System"]);
+    if (evidence.length) {
+      const uploaded = await uploadEvidence(
+        propertyId,
+        evidence.map((item) => item.file),
+        "RESOLUTION",
+      );
+      await update({
+        evidence: { files: [...detail.evidence, ...uploaded] },
+      });
     }
-    entries.push(["resolved", "Issue resolved", undefined, note]);
-    update({ status: "resolved", resolution, block: nextBlock }, entries);
-    closeModal();
-    toast({
-      title: "Issue resolved",
-      description:
-        block?.status === "active" && otherBlocks === 0
-          ? `${detail.reference} was resolved and ${location} was returned to Housekeeping as Dirty.`
-          : `${detail.reference} was marked as resolved.`,
-    });
+    try {
+      await maintenanceApi.setStatus(propertyId, issueId, {
+        status: "RESOLVED",
+        resolutionNote: note,
+        operationReference: statusOp.current(),
+      });
+      statusOp.settle();
+    } catch (error) {
+      statusOp.settle(error);
+      throw error;
+    }
+    await finish(
+      "Issue resolved",
+      detail.block?.status === "ACTIVE" && otherBlocks === 0
+        ? `${detail.reference} was resolved and ${location} was returned to Housekeeping as Dirty.`
+        : `${detail.reference} was marked as resolved.`,
+    );
   };
 
-  const release = (reason: string) => {
-    if (!block) return;
-    const at = stampOf(new Date());
-    if (block.status === "scheduled") {
-      update({ block: { status: "none" } }, [
-        ["released", "Scheduled block cancelled", undefined, reason],
-      ]);
-      closeModal();
-      toast({
-        title: "Scheduled block cancelled",
-        description: `${location} will stay in eligible inventory.`,
-      });
+  const release = async (reason: string) => {
+    const scheduled = detail.block?.status === "SCHEDULED";
+    await maintenanceApi.releaseBlock(propertyId, blockId, reason);
+    if (scheduled) {
+      await finish(
+        "Scheduled block cancelled",
+        `${location} will stay in eligible inventory.`,
+      );
       return;
     }
-    const handoff = otherBlocks === 0;
-    update(
-      { block: { ...block, status: "released", releasedAt: at, handoff } },
-      [
-        ...(handoff
-          ? [["handoff", "Housekeeping handoff", "System"] as Entry]
-          : []),
-        ["released", "Maintenance block released", undefined, reason],
-      ],
-    );
-    closeModal();
-    toast({
-      title: "Maintenance block released",
-      description: handoff
+    await finish(
+      "Maintenance block released",
+      otherBlocks === 0
         ? `${location} was returned to Housekeeping as Dirty.`
         : `Another active block remains on ${location}.`,
-    });
+    );
   };
 
-  const extend = ({ end, reason }: { end: string; reason: string }) => {
-    if (!block) return;
-    update({ block: { ...block, end } }, [
-      ["block", "Maintenance block extended", undefined, reason],
-    ]);
-    closeModal();
-    toast({
-      title: "Maintenance block extended",
-      description: `${location} will stay blocked until ${formatDay(end)}.`,
+  const extend = async ({ end, reason }: { end: string; reason: string }) => {
+    await maintenanceApi.updateBlock(propertyId, blockId, {
+      expectedEndDate: end,
     });
+    if (reason) await update({ note: reason });
+    await finish(
+      "Maintenance block extended",
+      `${location} will stay blocked until ${formatDay(end)}.`,
+    );
   };
 
-  const blockRoom = ({ mode, start, end, note }: BlockDraft) => {
+  const blockRoom = async ({ mode, start, end, reason, note }: BlockDraft) => {
     const now = mode === "now";
-    update({ block: { status: now ? "active" : "scheduled", start, end } }, [
-      [
-        "block",
-        now ? "Maintenance block activated" : "Maintenance block scheduled",
-        undefined,
-        note,
-      ],
-    ]);
-    closeModal();
-    toast({
-      title: now ? "Room blocked" : "Maintenance block scheduled",
-      description: now
+    try {
+      await maintenanceApi.createBlock(propertyId, {
+        spaceId: detail.spaceId ?? "",
+        issueId: detail.id,
+        reason,
+        startDate: start,
+        expectedEndDate: end,
+        operationReference: blockOp.current(),
+      });
+      blockOp.settle();
+    } catch (error) {
+      blockOp.settle(error);
+      throw error;
+    }
+    if (note) await update({ note });
+    await finish(
+      now ? "Room blocked" : "Maintenance block scheduled",
+      now
         ? `${location} was removed from eligible inventory.`
         : `${location} will be blocked from ${formatDay(start)} to ${formatDay(end)}.`,
-    });
+    );
   };
 
-  const flagConflict = (date: string) => {
-    update({}, [
-      [
-        "flagged",
-        "Reservation conflict flagged for review",
-        undefined,
-        `Selected dates conflict with reservations on ${formatDay(date)}.`,
-      ],
-    ]);
-    closeModal();
-    toast({
-      title: "Conflict flagged for review",
-      description: `The Property Manager and Front Desk were notified about ${location} on ${formatDay(date)}.`,
-      tone: "info",
-    });
-  };
-
-  const assign = ({
+  const assign = async ({
     technician: next,
     reason,
   }: {
@@ -375,49 +351,16 @@ export function IssueDetailsView({
     reason: string;
   }) => {
     const target = technicianOf(next);
-    const reassigned = Boolean(detail.technician);
-    update(
-      { technician: next, assignedAt: stampOf(new Date()), assignedBy: user },
-      [
-        [
-          "assigned",
-          `Technician ${reassigned ? "reassigned" : "assigned"} to ${target?.short ?? next}`,
-          undefined,
-          reason,
-        ],
-      ],
+    const reassigned = Boolean(detail.technicianId);
+    await update({
+      technicianId: next,
+      technicianName: target?.fullName,
+      ...(reason ? { note: reason } : {}),
+    });
+    await finish(
+      reassigned ? "Technician reassigned" : "Technician assigned",
+      `${target?.fullName ?? ""} is now handling ${detail.reference}.`,
     );
-    closeModal();
-    toast({
-      title: reassigned ? "Technician reassigned" : "Technician assigned",
-      description: `${target?.label ?? next} is now handling ${detail.reference}.`,
-    });
-  };
-
-  const addEvidence = (list: FileList | null) => {
-    if (!list?.length) return;
-    const added = Array.from(list).map((file) => ({
-      id: fileId(),
-      name: file.name,
-      size: file.size,
-      type: file.type,
-      url: file.type.startsWith("image/")
-        ? URL.createObjectURL(file)
-        : undefined,
-    }));
-    update({ evidence: [...detail.evidence, ...added] }, [
-      [
-        "evidence",
-        added.length === 1 ? "Evidence added" : `${added.length} files added`,
-      ],
-    ]);
-    toast({
-      title: "Evidence added",
-      description:
-        added.length === 1
-          ? `${added[0].name} was attached to ${detail.reference}.`
-          : `${added.length} files were attached to ${detail.reference}.`,
-    });
   };
 
   const meta = [
@@ -428,16 +371,70 @@ export function IssueDetailsView({
       : ["Facility"]),
   ].filter(Boolean);
 
-  const addEvidenceButton = (className?: string) => (
-    <button
-      type="button"
-      onClick={() => fileRef.current?.click()}
-      className={cn(smallButton, className)}
-    >
-      <Plus className="size-4" />
-      Add evidence
-    </button>
+  const reportEvidence = detail.evidence.filter(
+    (file) => file.stage !== "RESOLUTION",
   );
+  const resolutionEvidence = detail.evidence.filter(
+    (file) => file.stage === "RESOLUTION",
+  );
+  const latestNote = detail.notes.at(-1);
+
+  const addEvidenceButton = (className?: string) =>
+    canWrite ? (
+      <button
+        type="button"
+        onClick={() => fileRef.current?.click()}
+        disabled={evidenceUpload.isPending}
+        className={cn(smallButton, className)}
+      >
+        <Plus className="size-4" />
+        Add evidence
+      </button>
+    ) : null;
+
+  const severityControl =
+    canWrite && !resolved ? (
+      <Menu
+        floating
+        align="start"
+        triggerLabel="Change severity"
+        triggerClassName={cn(
+          "inline-flex items-center gap-1 rounded-full",
+          focusRing,
+        )}
+        trigger={
+          <>
+            <SeverityPill
+              value={detail.severity}
+              label={detail.severityLabel}
+            />
+            <ChevronDown className="size-3.5 text-ink-muted" />
+          </>
+        }
+      >
+        {(close) => (
+          <>
+            {severityOptions.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  close();
+                  if (option.value !== detail.severity)
+                    severityChange.mutate(option.value);
+                }}
+                className={cn(menuItemClasses, "text-[13px]")}
+              >
+                <SeverityPill value={option.value} />
+              </button>
+            ))}
+          </>
+        )}
+      </Menu>
+    ) : (
+      <SeverityPill value={detail.severity} label={detail.severityLabel} />
+    );
 
   return (
     <>
@@ -489,13 +486,14 @@ export function IssueDetailsView({
                   Resolved
                 </span>
               ) : (
-                <StatusPill value={detail.status} />
+                <StatusPill value={detail.status} label={detail.statusLabel} />
               )}
-              <SeverityPill value={detail.severity} />
+              {severityControl}
             </span>
           </div>
+          <FormAlert error={severityChange.error} className="mt-3" />
         </div>
-        {detail.status === "reported" ? (
+        {!canWrite ? null : detail.status === "REPORTED" ? (
           <button
             type="button"
             onClick={() => setModal("start")}
@@ -504,7 +502,7 @@ export function IssueDetailsView({
             <Play className="size-4" strokeWidth={2} />
             Start work
           </button>
-        ) : detail.status === "in-progress" ? (
+        ) : detail.status === "IN_PROGRESS" ? (
           <div className="flex flex-wrap gap-3">
             <button
               type="button"
@@ -530,12 +528,13 @@ export function IssueDetailsView({
         ref={fileRef}
         type="file"
         multiple
-        accept="image/*,video/*,.pdf"
+        accept={UPLOAD_LIMITS.accept}
         aria-label="Add evidence"
         className="sr-only"
         tabIndex={-1}
         onChange={(e) => {
-          addEvidence(e.target.files);
+          const list = Array.from(e.target.files ?? []);
+          if (list.length) evidenceUpload.mutate(list);
           e.target.value = "";
         }}
       />
@@ -549,10 +548,13 @@ export function IssueDetailsView({
                 label="Reported by"
                 value={
                   <>
-                    {detail.reportedBy.name}{" "}
-                    <span className="font-normal">
-                      ({detail.reportedBy.role})
-                    </span>
+                    {detail.reportedBy ?? "—"}
+                    {detail.reportedByRole ? (
+                      <span className="font-normal">
+                        {" "}
+                        ({humanize(detail.reportedByRole)})
+                      </span>
+                    ) : null}
                   </>
                 }
               />
@@ -573,13 +575,14 @@ export function IssueDetailsView({
           <Card
             title="Evidence & attachments"
             action={
-              detail.evidence.length && !resolved ? addEvidenceButton() : null
+              reportEvidence.length && !resolved ? addEvidenceButton() : null
             }
           >
-            {detail.evidence.length ? (
+            <FormAlert error={evidenceUpload.error} className="mb-3" />
+            {reportEvidence.length ? (
               <ul className="flex flex-col gap-3">
-                {detail.evidence.map((file) => (
-                  <AttachmentItem key={file.id} file={file} />
+                {reportEvidence.map((file, index) => (
+                  <AttachmentItem key={`${file.name}-${index}`} file={file} />
                 ))}
               </ul>
             ) : (
@@ -595,34 +598,32 @@ export function IssueDetailsView({
             )}
           </Card>
 
-          {detail.work && !resolved ? (
+          {detail.startedAt && !resolved ? (
             <Card title="Work progress">
               <FactRow>
                 <Fact
                   icon={<Calendar className="size-4" strokeWidth={1.75} />}
                   label="Started on"
-                  value={formatLongStamp(detail.work.startedAt)}
+                  value={formatLongStamp(detail.startedAt)}
                 />
                 <Fact
                   icon={<User className="size-4" strokeWidth={1.75} />}
                   label="Started by"
-                  value={detail.work.startedBy}
+                  value={detail.startedBy ?? "—"}
                 />
               </FactRow>
-              {detail.work.note ? (
+              {latestNote?.body ? (
                 <div className="mt-4 border-t border-line pt-4">
                   <p className="text-xs font-semibold text-ink-muted">
-                    {detail.work.progressNote ? "Progress note" : "Note"}
+                    Progress note
                   </p>
-                  <p className="mt-1 text-[13px] text-ink">
-                    {detail.work.note}
-                  </p>
+                  <p className="mt-1 text-[13px] text-ink">{latestNote.body}</p>
                 </div>
               ) : null}
             </Card>
           ) : null}
 
-          {detail.resolution ? (
+          {resolved ? (
             <Card
               title="Resolution details"
               icon={
@@ -635,24 +636,24 @@ export function IssueDetailsView({
               <FactRow>
                 <Fact
                   label="Resolved on"
-                  value={formatLongStamp(detail.resolution.resolvedAt)}
+                  value={formatLongStamp(detail.resolvedAt)}
                 />
-                <Fact
-                  label="Resolved by"
-                  value={detail.resolution.resolvedBy}
-                />
+                <Fact label="Resolved by" value={detail.resolvedBy ?? "—"} />
               </FactRow>
               <div className="mt-4 border-t border-line pt-4">
                 <p className="text-[13px] font-bold text-ink">
                   Resolution note
                 </p>
                 <p className="mt-1 text-[13px] text-ink">
-                  {detail.resolution.note}
+                  {detail.resolutionNote ?? "—"}
                 </p>
-                {detail.resolution.evidence.length ? (
+                {resolutionEvidence.length ? (
                   <ul className="mt-4 flex flex-col gap-3">
-                    {detail.resolution.evidence.map((file) => (
-                      <AttachmentItem key={file.id} file={file} />
+                    {resolutionEvidence.map((file, index) => (
+                      <AttachmentItem
+                        key={`${file.name}-${index}`}
+                        file={file}
+                      />
                     ))}
                   </ul>
                 ) : null}
@@ -665,7 +666,7 @@ export function IssueDetailsView({
           <ImpactCard
             detail={detail}
             isRoom={isRoom}
-            resolved={resolved}
+            resolved={resolved || !canWrite}
             otherBlocks={otherBlocks}
             roomHref={roomHref}
             onBlock={() => setModal("block")}
@@ -674,28 +675,29 @@ export function IssueDetailsView({
           />
 
           <Card title="Technician assignment">
-            {detail.technician ? (
+            {detail.technicianId || detail.technicianName ? (
               <div className="flex flex-wrap items-center gap-3">
                 <TechnicianAvatar
-                  name={technician?.label ?? detail.technician}
+                  name={technician?.fullName ?? detail.technicianName ?? ""}
                   index={Math.max(
                     0,
-                    technicians.indexOf(technician as Technician),
+                    technicians.findIndex(
+                      (item) => item.staffIdentityId === detail.technicianId,
+                    ),
                   )}
                 />
                 <div className="min-w-0 flex-1">
                   <p className="text-[13px] font-bold text-ink">
-                    {technician?.label ?? detail.technician}
+                    {technician?.fullName ?? detail.technicianName}
                   </p>
-                  {technician?.specialty ? (
+                  {technician ? (
                     <p className="text-xs text-ink-muted">
-                      {technician.specialty}
+                      {rolesOf(technician)}
                     </p>
                   ) : null}
                   {!resolved && detail.assignedAt ? (
                     <p className="mt-0.5 text-xs text-ink-muted">
                       Assigned {formatStamp(detail.assignedAt)}
-                      {detail.assignedBy ? ` by ${detail.assignedBy}` : ""}
                     </p>
                   ) : null}
                 </div>
@@ -703,7 +705,7 @@ export function IssueDetailsView({
                   <span className="text-xs text-ink-muted">
                     Last assigned technician
                   </span>
-                ) : (
+                ) : canWrite ? (
                   <button
                     type="button"
                     onClick={() => setModal("assign")}
@@ -712,7 +714,7 @@ export function IssueDetailsView({
                     <ArrowLeftRight className="size-4" strokeWidth={1.75} />
                     Reassign technician
                   </button>
-                )}
+                ) : null}
               </div>
             ) : (
               <>
@@ -733,7 +735,7 @@ export function IssueDetailsView({
                     ) : null}
                   </div>
                 </div>
-                {!resolved ? (
+                {!resolved && canWrite ? (
                   <button
                     type="button"
                     onClick={() => setModal("assign")}
@@ -747,7 +749,7 @@ export function IssueDetailsView({
           </Card>
 
           <Card title="Issue activity">
-            <Timeline events={detail.events} resolved={resolved} />
+            <Timeline events={issueEvents(detail)} resolved={resolved} />
           </Card>
         </div>
       </div>
@@ -788,7 +790,6 @@ export function IssueDetailsView({
           detail={detail}
           onClose={closeModal}
           onConfirm={extend}
-          onFlag={flagConflict}
         />
       ) : null}
       {modal === "block" ? (
@@ -797,13 +798,12 @@ export function IssueDetailsView({
           today={today}
           onClose={closeModal}
           onConfirm={blockRoom}
-          onFlag={flagConflict}
         />
       ) : null}
       {modal === "assign" ? (
         <AssignModal
           detail={detail}
-          technicians={technicians}
+          technicians={activeTechnicians}
           openCounts={openCounts}
           onClose={closeModal}
           onConfirm={assign}
@@ -823,7 +823,7 @@ function ImpactCard({
   onExtend,
   onRelease,
 }: {
-  detail: IssueDetail;
+  detail: IssueRecord;
   isRoom: boolean;
   resolved: boolean;
   otherBlocks: number;
@@ -846,7 +846,7 @@ function ImpactCard({
     </button>
   );
 
-  if (!isRoom || !block) {
+  if (!isRoom) {
     return (
       <Card title="Maintenance impact">
         <div className="flex items-center gap-4">
@@ -865,8 +865,8 @@ function ImpactCard({
     );
   }
 
-  if (block.status === "active" || block.status === "scheduled") {
-    const active = block.status === "active";
+  if (block && (block.status === "ACTIVE" || block.status === "SCHEDULED")) {
+    const active = block.status === "ACTIVE";
     return (
       <Card
         title="Maintenance impact"
@@ -888,19 +888,19 @@ function ImpactCard({
         <p className="mt-1 text-xs text-ink-muted">
           {active
             ? `${location} is excluded from eligible inventory during the blocked period.`
-            : `${location} will be excluded from eligible inventory from ${block.start ? formatDay(block.start) : "the start date"}.`}
+            : `${location} will be excluded from eligible inventory from ${block.startDate ? formatDay(block.startDate) : "the start date"}.`}
         </p>
         <div className="mt-3 border-t border-line pt-3">
           <FactRow>
             <Fact
               icon={<Calendar className="size-4" strokeWidth={1.75} />}
               label="Block starts"
-              value={block.start ? formatDay(block.start) : "—"}
+              value={formatDay(block.startDate)}
             />
             <Fact
               icon={<Calendar className="size-4" strokeWidth={1.75} />}
               label="Expected block end"
-              value={block.end ? formatDay(block.end) : "—"}
+              value={formatDay(block.expectedEndDate)}
             />
           </FactRow>
         </div>
@@ -952,7 +952,8 @@ function ImpactCard({
     );
   }
 
-  if (block.status === "released") {
+  if (block?.status === "RELEASED") {
+    const handoff = otherBlocks === 0;
     return (
       <Card title="Maintenance impact">
         <div className="flex items-start gap-3">
@@ -969,9 +970,9 @@ function ImpactCard({
               </p>
             ) : null}
           </div>
-          <BlockPill status="released" />
+          <BlockPill status="RELEASED" />
         </div>
-        {block.handoff ? (
+        {handoff ? (
           <InfoBox
             tone="info"
             className="mt-4"
@@ -996,7 +997,7 @@ function ImpactCard({
         {!resolved ? (
           <div className="mt-4 flex items-center gap-4">
             {blockButton}
-            {block.handoff ? null : viewRoom()}
+            {handoff ? null : viewRoom()}
           </div>
         ) : null}
       </Card>

@@ -4,27 +4,30 @@ import { useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { properties } from "@/lib/data/properties";
-import { formatNaira } from "@/lib/data/room-rates";
+import { useMutation } from "@tanstack/react-query";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
 import {
-  compareRoomNames,
-  type ApprovedRoomType,
-} from "@/lib/data/room-registration";
-import { maxPhotos, minPhotos, plural } from "@/lib/data/room-type-details";
+  inventoryApi,
+  type ActivationChecklist,
+  type Offer,
+  type Space,
+} from "@/lib/api/inventory";
+import { humanize } from "@/lib/api/labels";
+import { housekeepingApi } from "@/lib/api/operations";
+import { plural } from "@/lib/rooms/format";
 import {
-  assessRooms,
-  useRegisteredRooms,
-} from "@/lib/rooms/registration-store";
-import {
-  activateRoomType,
-  useRoomTypeDetails,
-} from "@/lib/rooms/room-type-store";
-import { useAccount } from "@/lib/settings/settings-store";
+  spaceConditionLabel,
+  offerName,
+  useActivationChecklist,
+  useInventoryRefresh,
+} from "@/lib/rooms/inventory";
 import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
-import { wait } from "@/lib/utils/wait";
 import { Checkbox } from "../ui/checkbox";
+import { FormAlert } from "../ui/form-alert";
+import { LoadError } from "../ui/load-error";
 import { Modal, ModalButton, ModalFooter } from "../ui/modal";
+import { PageSpinner } from "../ui/page-spinner";
 import { outlineButton, primaryButton } from "./room-parts";
 import {
   Breadcrumb,
@@ -35,89 +38,40 @@ import {
   type PillTone,
 } from "./type-parts";
 
-export type RequirementStatus =
-  "Complete" | "Incomplete" | "In progress" | "Not started";
+export function requirementTone(met: boolean): PillTone {
+  return met ? "green" : "amber";
+}
 
-export const requirementTones: Record<RequirementStatus, PillTone> = {
-  Complete: "green",
-  Incomplete: "amber",
-  "In progress": "blue",
-  "Not started": "gray",
-};
-
-export function useActivation(
-  propertyId: string,
-  roomType: { id: string; name: string },
-) {
-  const details = useRoomTypeDetails(propertyId, roomType);
-  const rooms = useRegisteredRooms(propertyId)
-    .filter((room) => room.roomTypeId === roomType.id)
-    .sort((a, b) => compareRoomNames(a.name, b.name));
-  const assessed = rooms.filter(
-    (room) => room.housekeeping !== "not-assessed",
-  ).length;
-  const content: RequirementStatus =
-    details.name &&
-    details.description &&
-    details.photos.length >= minPhotos &&
-    details.photos.length <= maxPhotos
-      ? "Complete"
-      : "Incomplete";
-  const listing: RequirementStatus =
-    content === "Complete" && details.nightlyRate > 0
-      ? "Complete"
-      : "Incomplete";
-  const registration: RequirementStatus = rooms.length
-    ? "Complete"
-    : "Incomplete";
-  const assessment: RequirementStatus =
-    rooms.length && assessed === rooms.length
-      ? "Complete"
-      : assessed
-        ? "In progress"
-        : "Not started";
-  const rates: RequirementStatus =
-    details.nightlyRate > 0 ? "Complete" : "Incomplete";
-  return {
-    details,
-    rooms,
-    assessed,
-    content,
-    listing,
-    registration,
-    assessment,
-    rates,
-    ready:
-      content === "Complete" &&
-      registration === "Complete" &&
-      assessment === "Complete" &&
-      rates === "Complete",
-  };
+export function requirementLabel(met: boolean) {
+  return met ? "Complete" : "Incomplete";
 }
 
 export function AssessRoomsModal({
-  propertyId,
   rooms,
   onClose,
 }: {
-  propertyId: string;
-  rooms: { id: string; name: string }[];
+  rooms: Pick<Space, "id" | "identifier" | "condition">[];
   onClose: () => void;
 }) {
+  const { propertyId } = useWorkspace();
+  const refresh = useInventoryRefresh();
   const [selected, setSelected] = useState(() => rooms.map((room) => room.id));
-  const [pending, setPending] = useState(false);
-
-  const confirm = async () => {
-    setPending(true);
-    await wait(700);
-    assessRooms(propertyId, selected, "ready");
-    toast({
-      title: "Assessment recorded",
-      description: `${plural(selected.length, "room")} marked Ready.`,
-      tone: "success",
-    });
-    onClose();
-  };
+  const assess = useMutation({
+    mutationFn: async (ids: string[]) => {
+      for (const id of ids)
+        await housekeepingApi.assess(propertyId, id, { condition: "READY" });
+    },
+    onSettled: () => refresh(),
+    onSuccess: (_, ids) => {
+      toast({
+        title: "Assessment recorded",
+        description: `${plural(ids.length, "room")} marked Ready.`,
+        tone: "success",
+      });
+      onClose();
+    },
+  });
+  const pending = assess.isPending;
 
   return (
     <Modal
@@ -140,20 +94,21 @@ export function AssessRoomsModal({
                   )
                 }
               />
-              <span className="font-semibold">Room {room.name}</span>
+              <span className="font-semibold">Room {room.identifier}</span>
               <span className="ml-auto text-xs text-ink-muted">
-                Not assessed
+                {spaceConditionLabel(room)}
               </span>
             </label>
           </li>
         ))}
       </ul>
+      <FormAlert error={assess.error} className="mt-4" />
       <ModalFooter>
         <ModalButton tone="secondary" onClick={onClose} disabled={pending}>
           Cancel
         </ModalButton>
         <ModalButton
-          onClick={confirm}
+          onClick={() => assess.mutate(selected)}
           pending={pending}
           disabled={!selected.length}
         >
@@ -166,69 +121,69 @@ export function AssessRoomsModal({
 
 export function ActivateRoomType({
   propertyId,
-  roomType,
+  offer,
 }: {
   propertyId: string;
-  roomType: ApprovedRoomType;
+  offer: Offer;
+}) {
+  const checklist = useActivationChecklist(offer.id);
+  if (checklist.isPending) return <PageSpinner />;
+  if (checklist.error)
+    return (
+      <LoadError
+        error={checklist.error}
+        onRetry={() => checklist.refetch()}
+        retrying={checklist.isFetching}
+      />
+    );
+  return (
+    <ActivationView
+      propertyId={propertyId}
+      offer={offer}
+      checklist={checklist.data}
+    />
+  );
+}
+
+function ActivationView({
+  propertyId,
+  offer,
+  checklist,
+}: {
+  propertyId: string;
+  offer: Offer;
+  checklist: ActivationChecklist;
 }) {
   const router = useRouter();
-  const account = useAccount();
-  const activation = useActivation(propertyId, roomType);
-  const { details } = activation;
+  const workspace = useWorkspace();
+  const refresh = useInventoryRefresh();
   const [confirmed, setConfirmed] = useState(false);
-  const [pending, setPending] = useState(false);
   const roomsHref = `/properties/${propertyId}/rooms`;
-  const typeHref = `${roomsHref}/types/${roomType.id}`;
-  const published =
-    properties.find((property) => property.id === propertyId)?.isPublished ??
-    false;
-  const alreadyActive = details.status === "active" && !pending;
-
-  const rows: {
-    requirement: string;
-    status: RequirementStatus | "Ready";
-    detail: string;
-  }[] = [
-    {
-      requirement: "Public content is ready",
-      status: activation.content,
-      detail: `${details.photos.length} current photos`,
+  const typeHref = `${roomsHref}/types/${offer.id}`;
+  const name = checklist.offer.name || offerName(offer);
+  const activate = useMutation({
+    mutationFn: () =>
+      inventoryApi.activate(
+        workspace.propertyId,
+        offer.id,
+        checklist.managementDeclarationRequired
+          ? { managementDeclaration: true }
+          : {},
+      ),
+    onSuccess: async () => {
+      await refresh();
+      toast({ title: "Room type activated", description: name });
+      router.push(typeHref);
     },
-    {
-      requirement: "Physical registration",
-      status: activation.registration,
-      detail: `${activation.rooms.length} compatible ${activation.rooms.length === 1 ? "room" : "rooms"}`,
-    },
-    {
-      requirement: "Assessment",
-      status: activation.assessment,
-      detail: `${activation.assessed} assessed ${activation.assessed === 1 ? "room" : "rooms"}`,
-    },
-    {
-      requirement: "Rates & guest terms",
-      status: activation.rates,
-      detail: details.nightlyRate
-        ? `${formatNaira(details.nightlyRate)} nightly`
-        : "No nightly rate",
-    },
-    {
-      requirement: "Sales settings",
-      status: "Ready",
-      detail: "Direct + Marketplace",
-    },
-  ];
-
-  const activate = async () => {
-    setPending(true);
-    await wait(1000);
-    activateRoomType(propertyId, roomType, account.name);
-    router.push(`${typeHref}?saved=1`);
-  };
+  });
+  const pending = activate.isPending;
+  const alreadyActive = checklist.offer.isActive && !pending;
+  const canActivate = workspace.can("inventory.write");
+  const published = workspace.property.publicationStatus === "PUBLISHED";
 
   return (
     <div className="flex flex-1 flex-col px-4 pt-5 pb-10 sm:px-6">
       <Breadcrumb
-        separator="slash"
         items={[
           { label: "Rooms & Inventory", href: roomsHref },
           { label: "Activate accommodation" },
@@ -252,7 +207,7 @@ export function ActivateRoomType({
           )}
         >
           <p className="text-base font-bold text-ink">
-            {details.name} is already active
+            {name} is already active
           </p>
           <p className="mt-1 text-[13px] text-ink-muted">
             This offer is open for eligible new sales.
@@ -293,26 +248,22 @@ export function ActivateRoomType({
                     </tr>
                   </thead>
                   <tbody>
-                    {rows.map((row) => (
+                    {checklist.requirements.map((row) => (
                       <tr
-                        key={row.requirement}
+                        key={row.key}
                         className="border-b border-line last:border-b-0"
                       >
                         <td className="px-3 py-3 font-semibold text-ink">
-                          {row.requirement}
+                          {row.label}
                         </td>
                         <td className="px-3 py-3">
-                          <Pill
-                            tone={
-                              row.status === "Ready"
-                                ? "blue"
-                                : requirementTones[row.status]
-                            }
-                          >
-                            {row.status}
+                          <Pill tone={requirementTone(row.met)}>
+                            {requirementLabel(row.met)}
                           </Pill>
                         </td>
-                        <td className="px-3 py-3 text-ink">{row.detail}</td>
+                        <td className="px-3 py-3 text-ink">
+                          {row.detail ?? "—"}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -322,17 +273,13 @@ export function ActivateRoomType({
                 <Checkbox
                   className="mt-px"
                   checked={confirmed}
-                  disabled={!activation.ready || pending}
+                  disabled={!checklist.ready || pending || !canActivate}
                   onChange={(event) => setConfirmed(event.target.checked)}
                 />
                 I confirm this accommodation name and all guest-facing details
                 are accurate.
               </label>
-              {!activation.ready ? (
-                <p className="mt-2 text-xs text-ink-muted">
-                  Complete every requirement before activating this offer.
-                </p>
-              ) : null}
+              <FormAlert error={activate.error} className="mt-4" />
             </section>
 
             <div className="flex flex-col gap-4">
@@ -347,13 +294,17 @@ export function ActivateRoomType({
                       label: "Property",
                       value: (
                         <Pill tone={published ? "green" : "gray"}>
-                          {published ? "Published" : "Unpublished"}
+                          {humanize(workspace.property.publicationStatus)}
                         </Pill>
                       ),
                     },
                     {
                       label: "Offer",
-                      value: <Pill tone="gray">Draft</Pill>,
+                      value: (
+                        <Pill tone="gray">
+                          {humanize(checklist.offer.status)}
+                        </Pill>
+                      ),
                     },
                     {
                       label: "After activation",
@@ -382,8 +333,10 @@ export function ActivateRoomType({
             </Link>
             <button
               type="button"
-              onClick={activate}
-              disabled={!activation.ready || !confirmed || pending}
+              onClick={() => activate.mutate()}
+              disabled={
+                !checklist.ready || !confirmed || pending || !canActivate
+              }
               aria-busy={pending || undefined}
               className={cn(
                 primaryButton,

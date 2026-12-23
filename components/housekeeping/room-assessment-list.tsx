@@ -2,47 +2,91 @@
 
 import Link from "next/link";
 import { useMemo, useState, type FormEvent } from "react";
-import { BedDouble, ChevronLeft, ChevronRight, Search, X } from "lucide-react";
-import { HousekeepingPageFrame } from "@/components/housekeeping/housekeeping-page-frame";
 import {
-  createRoomActivity,
-  saveRoomInventory,
-  type HousekeepingCondition,
-} from "@/lib/data/room-inventory";
-import { useRoomInventory } from "@/components/rooms-inventory/use-room-inventory";
+  BedDouble,
+  ChevronLeft,
+  ChevronRight,
+  LoaderCircle,
+  Search,
+  X,
+} from "lucide-react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { HousekeepingPageFrame } from "@/components/housekeeping/housekeeping-page-frame";
+import { FormAlert } from "@/components/ui/form-alert";
+import { LoadError } from "@/components/ui/load-error";
+import { PageSpinner } from "@/components/ui/page-spinner";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import type { SpaceCondition } from "@/lib/api/inventory";
+import {
+  housekeepingApi,
+  housekeepingKeys,
+  toHkRoom,
+} from "@/lib/api/operations";
 import { cn } from "@/lib/utils/cn";
+import {
+  conditionLabel,
+  conditionLabels,
+  listPageSize,
+  useRefreshHousekeeping,
+} from "./hk-shared";
+
+type AssessedCondition = Exclude<SpaceCondition, "NOT_ASSESSED">;
 
 const pageSize = 5;
 
-const conditionStyles = {
-  Dirty: "bg-amber-50 text-amber-800",
-  Clean: "bg-brand-50 text-brand-700",
-  Ready: "bg-brand-100 text-brand-700",
-  "Not assessed": "bg-canvas text-ink-muted",
+const assessmentQuery = { page: 1, pageSize: listPageSize };
+
+const conditionStyles: Record<SpaceCondition, string> = {
+  DIRTY: "bg-amber-50 text-amber-800",
+  CLEAN: "bg-brand-50 text-brand-700",
+  READY: "bg-brand-100 text-brand-700",
+  NOT_ASSESSED: "bg-canvas text-ink-muted",
 };
 
-const conditionDescriptions: Record<HousekeepingCondition, string> = {
-  Dirty: "The room needs cleaning.",
-  Clean: "Cleaning is complete; the final room check is still needed.",
-  Ready: "The room has passed its final housekeeping check.",
+const conditionDescriptions: Record<AssessedCondition, string> = {
+  DIRTY: "The room needs cleaning.",
+  CLEAN: "Cleaning is complete; the final room check is still needed.",
+  READY: "The room has passed its final housekeeping check.",
 };
 
-export function RoomAssessmentList({ propertyId }: { propertyId: string }) {
-  const rooms = useRoomInventory(propertyId);
+export function RoomAssessmentList() {
+  const { propertyId, routeKey, can } = useWorkspace();
+  const refresh = useRefreshHousekeeping();
+  const assessments = useQuery({
+    queryKey: housekeepingKeys.assessments(propertyId, assessmentQuery),
+    queryFn: () => housekeepingApi.assessments(propertyId, assessmentQuery),
+  });
+  const rooms = useMemo(
+    () => (assessments.data?.items ?? []).map(toHkRoom),
+    [assessments.data],
+  );
   const [query, setQuery] = useState("");
   const [roomTypeFilter, setRoomTypeFilter] = useState("all");
   const [floorFilter, setFloorFilter] = useState("all");
   const [sortOrder, setSortOrder] = useState("number-ascending");
   const [currentPage, setCurrentPage] = useState(1);
-  const [activeRoomNumber, setActiveRoomNumber] = useState<string | null>(null);
-  const [condition, setCondition] = useState<HousekeepingCondition>("Dirty");
+  const [activeSpaceId, setActiveSpaceId] = useState<string | null>(null);
+  const [condition, setCondition] = useState<AssessedCondition>("DIRTY");
+
+  const assess = useMutation({
+    mutationFn: (body: { condition: AssessedCondition } | { defer: true }) =>
+      housekeepingApi.assess(propertyId, activeSpaceId ?? "", body),
+    onSuccess: async () => {
+      await refresh();
+      setActiveSpaceId(null);
+    },
+  });
 
   const roomTypes = useMemo(
-    () => [...new Set(rooms.map((room) => room.roomType))].sort(),
+    () =>
+      [...new Set(rooms.map((room) => room.roomType))].filter(Boolean).sort(),
     [rooms],
   );
   const floors = useMemo(
-    () => [...new Set(rooms.map((room) => room.floor))].sort((a, b) => a - b),
+    () =>
+      [
+        ...new Set(rooms.flatMap((room) => (room.floor ? [room.floor] : []))),
+      ].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })),
     [rooms],
   );
   const filteredRooms = useMemo(() => {
@@ -51,72 +95,71 @@ export function RoomAssessmentList({ propertyId }: { propertyId: string }) {
       .filter((room) => {
         const matchesSearch =
           !searchTerm ||
-          room.number.toLowerCase().includes(searchTerm) ||
+          room.identifier.toLowerCase().includes(searchTerm) ||
           room.roomType.toLowerCase().includes(searchTerm);
         const matchesType =
           roomTypeFilter === "all" || room.roomType === roomTypeFilter;
         const matchesFloor =
-          floorFilter === "all" || room.floor === Number(floorFilter);
+          floorFilter === "all" || room.floor === floorFilter;
         return matchesSearch && matchesType && matchesFloor;
       })
       .sort((a, b) =>
         sortOrder === "number-descending"
-          ? b.number.localeCompare(a.number, undefined, { numeric: true })
-          : a.number.localeCompare(b.number, undefined, { numeric: true }),
+          ? b.identifier.localeCompare(a.identifier, undefined, {
+              numeric: true,
+            })
+          : a.identifier.localeCompare(b.identifier, undefined, {
+              numeric: true,
+            }),
       );
   }, [floorFilter, query, roomTypeFilter, rooms, sortOrder]);
+
+  if (assessments.isPending) return <PageSpinner />;
+  if (assessments.isError) {
+    return (
+      <LoadError
+        error={assessments.error}
+        onRetry={() => assessments.refetch()}
+        retrying={assessments.isFetching}
+      />
+    );
+  }
 
   const pageCount = Math.max(1, Math.ceil(filteredRooms.length / pageSize));
   const visibleRooms = filteredRooms.slice(
     (currentPage - 1) * pageSize,
     currentPage * pageSize,
   );
-  const assessedCount = rooms.filter((room) => room.condition !== null).length;
-  const allRoomsAssessed = rooms.length > 0 && assessedCount === rooms.length;
-  const activeRoom = rooms.find((room) => room.number === activeRoomNumber);
+  const progress = assessments.data.progress;
+  const totalRooms = Number(progress?.total ?? 0);
+  const assessedCount = Number(progress?.assessed ?? 0);
+  const allRoomsAssessed =
+    totalRooms > 0 && Number(progress?.outstanding ?? 0) === 0;
+  const activeRoom = rooms.find((room) => room.spaceId === activeSpaceId);
   const firstVisibleRoom = filteredRooms.length
     ? (currentPage - 1) * pageSize + 1
     : 0;
-  const lastVisibleRoom = Math.min(currentPage * pageSize, filteredRooms.length);
-  const roomsHref = `/properties/${propertyId}/rooms`;
+  const lastVisibleRoom = Math.min(
+    currentPage * pageSize,
+    filteredRooms.length,
+  );
+  const roomsHref = `/properties/${routeKey}/rooms`;
+  const canWrite = can("housekeeping.write");
 
-  const openAssessment = (roomNumber: string) => {
-    const room = rooms.find((item) => item.number === roomNumber);
-    if (!room) return;
+  const openAssessment = (spaceId: string) => {
+    assess.reset();
+    setActiveSpaceId(spaceId);
+    setCondition("DIRTY");
+  };
 
-    setActiveRoomNumber(room.number);
-    setCondition(room.condition ?? "Dirty");
+  const closeAssessment = () => {
+    if (!assess.isPending) setActiveSpaceId(null);
   };
 
   const saveAssessment = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!activeRoom) return;
-
-    saveRoomInventory(
-      propertyId,
-      rooms.map((room) => {
-        if (room.number !== activeRoom.number) return room;
-        const activity = createRoomActivity(
-          `Assessed as ${condition}`,
-          room.cleaner,
-        );
-        return {
-          ...room,
-          condition,
-          activities: [...(room.activities ?? []), activity],
-          ...(condition !== "Dirty"
-            ? {
-                housekeepingChecks: {
-                  roomAndSurfaces: true,
-                  bathroom: true,
-                  linenAndAmenities: true,
-                },
-              }
-            : {}),
-        };
-      }),
-    );
-    setActiveRoomNumber(null);
+    assess.mutate({ condition });
   };
 
   return (
@@ -132,22 +175,24 @@ export function RoomAssessmentList({ propertyId }: { propertyId: string }) {
           <BedDouble className="size-[18px]" aria-hidden="true" />
         </span>
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-semibold text-ink">Assess registered rooms</p>
+          <p className="text-sm font-semibold text-ink">
+            Assess registered rooms
+          </p>
           <p className="mt-0.5 text-xs text-ink-muted">
-            {assessedCount} of {rooms.length} rooms assessed
+            {assessedCount} of {totalRooms} rooms assessed
           </p>
           <div
             role="progressbar"
             aria-label="Room assessment progress"
             aria-valuemin={0}
-            aria-valuemax={rooms.length}
+            aria-valuemax={totalRooms}
             aria-valuenow={assessedCount}
             className="mt-2 h-1.5 max-w-md overflow-hidden rounded-full bg-brand-100"
           >
             <span
               className="block h-full rounded-full bg-brand-500 transition-[width]"
               style={{
-                width: `${rooms.length ? (assessedCount / rooms.length) * 100 : 0}%`,
+                width: `${totalRooms ? (assessedCount / totalRooms) * 100 : 0}%`,
               }}
             />
           </div>
@@ -257,26 +302,31 @@ export function RoomAssessmentList({ propertyId }: { propertyId: string }) {
                 </thead>
                 <tbody className="divide-y divide-line">
                   {visibleRooms.map((room) => (
-                    <tr key={room.number} className="text-[13px] text-ink">
-                      <td className="px-4 py-3 font-semibold">{room.number}</td>
+                    <tr key={room.spaceId} className="text-[13px] text-ink">
+                      <td className="px-4 py-3 font-semibold">
+                        {room.identifier}
+                      </td>
                       <td className="px-4 py-3">{room.roomType}</td>
-                      <td className="px-4 py-3">Floor {room.floor}</td>
+                      <td className="px-4 py-3">
+                        {room.floor ? `Floor ${room.floor}` : "—"}
+                      </td>
                       <td className="px-4 py-3">
                         <span
                           className={cn(
                             "rounded-full px-2.5 py-1 text-xs font-semibold",
-                            conditionStyles[room.condition ?? "Not assessed"],
+                            conditionStyles[room.condition],
                           )}
                         >
-                          {room.condition ?? "Not assessed"}
+                          {conditionLabel(room)}
                         </span>
                       </td>
                       <td className="px-4 py-3">
-                        {room.condition === null ? (
+                        {room.condition === "NOT_ASSESSED" ? (
                           <button
                             type="button"
-                            onClick={() => openAssessment(room.number)}
-                            className="h-8 rounded-md border border-brand-500 px-3 text-xs font-semibold text-brand-500 transition-colors hover:bg-brand-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30"
+                            disabled={!canWrite}
+                            onClick={() => openAssessment(room.spaceId)}
+                            className="h-8 rounded-md border border-brand-500 px-3 text-xs font-semibold text-brand-500 transition-colors hover:bg-brand-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30 disabled:cursor-not-allowed disabled:border-line disabled:text-ink-subtle"
                           >
                             Assess Room
                           </button>
@@ -296,12 +346,16 @@ export function RoomAssessmentList({ propertyId }: { propertyId: string }) {
               <p className="text-sm font-semibold text-ink">
                 {rooms.length
                   ? "No rooms match those filters"
-                  : "No rooms registered yet"}
+                  : totalRooms
+                    ? "All rooms assessed"
+                    : "No rooms registered yet"}
               </p>
               <p className="mt-1 text-xs text-ink-muted">
                 {rooms.length
                   ? "Try a different search term or filter."
-                  : "Register rooms in Rooms & Inventory before starting assessments."}
+                  : totalRooms
+                    ? "Every registered room has a housekeeping condition."
+                    : "Register rooms in Rooms & Inventory before starting assessments."}
               </p>
             </div>
           )}
@@ -310,7 +364,10 @@ export function RoomAssessmentList({ propertyId }: { propertyId: string }) {
               Showing {firstVisibleRoom} to {lastVisibleRoom} of{" "}
               {filteredRooms.length} rooms
             </p>
-            <nav aria-label="Room assessment pages" className="flex items-center gap-1">
+            <nav
+              aria-label="Room assessment pages"
+              className="flex items-center gap-1"
+            >
               <button
                 type="button"
                 onClick={() => setCurrentPage((page) => Math.max(1, page - 1))}
@@ -358,7 +415,7 @@ export function RoomAssessmentList({ propertyId }: { propertyId: string }) {
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 px-4 py-6"
           onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setActiveRoomNumber(null);
+            if (event.target === event.currentTarget) closeAssessment();
           }}
         >
           <section
@@ -373,15 +430,20 @@ export function RoomAssessmentList({ propertyId }: { propertyId: string }) {
                   id="assessment-dialog-title"
                   className="text-lg font-bold text-ink"
                 >
-                  Assess Room {activeRoom.number}
+                  Assess Room {activeRoom.identifier}
                 </h2>
                 <p className="mt-1 text-xs text-ink-muted">
-                  {activeRoom.roomType} · Floor {activeRoom.floor}
+                  {[
+                    activeRoom.roomType,
+                    activeRoom.floor ? `Floor ${activeRoom.floor}` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setActiveRoomNumber(null)}
+                onClick={closeAssessment}
                 aria-label="Close assessment"
                 className="flex size-8 items-center justify-center rounded-md text-ink-muted hover:bg-canvas focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30"
               >
@@ -393,10 +455,10 @@ export function RoomAssessmentList({ propertyId }: { propertyId: string }) {
               <span
                 className={cn(
                   "rounded-full px-2.5 py-1 text-[11px] font-medium",
-                  conditionStyles[activeRoom.condition ?? "Not assessed"],
+                  conditionStyles[activeRoom.condition],
                 )}
               >
-                {activeRoom.condition ?? "Not assessed"}
+                {conditionLabel(activeRoom)}
               </span>
             </p>
             <form onSubmit={saveAssessment}>
@@ -404,7 +466,7 @@ export function RoomAssessmentList({ propertyId }: { propertyId: string }) {
                 <legend className="mb-2 text-xs text-ink-muted">
                   Record the condition you found.
                 </legend>
-                {(["Dirty", "Clean", "Ready"] as const).map((option) => (
+                {(["DIRTY", "CLEAN", "READY"] as const).map((option) => (
                   <label
                     key={option}
                     className={cn(
@@ -424,7 +486,7 @@ export function RoomAssessmentList({ propertyId }: { propertyId: string }) {
                     />
                     <span>
                       <span className="block text-xs font-semibold text-ink">
-                        {option}
+                        {conditionLabels[option]}
                       </span>
                       <span className="mt-0.5 block text-[11px] text-ink-muted">
                         {conditionDescriptions[option]}
@@ -433,10 +495,12 @@ export function RoomAssessmentList({ propertyId }: { propertyId: string }) {
                   </label>
                 ))}
               </fieldset>
+              <FormAlert error={assess.error} className="mt-4" />
               <div className="mt-4 flex items-center justify-between border-t border-line pt-3">
                 <button
                   type="button"
-                  onClick={() => setActiveRoomNumber(null)}
+                  disabled={assess.isPending}
+                  onClick={() => assess.mutate({ defer: true })}
                   className="text-xs font-semibold text-brand-500 hover:text-brand-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30"
                 >
                   Defer assessment
@@ -444,16 +508,24 @@ export function RoomAssessmentList({ propertyId }: { propertyId: string }) {
                 <div className="flex gap-2">
                   <button
                     type="button"
-                    onClick={() => setActiveRoomNumber(null)}
+                    onClick={closeAssessment}
                     className="h-9 rounded-lg border border-line px-4 text-xs font-semibold text-ink hover:bg-canvas focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    className="h-9 rounded-lg bg-brand-500 px-4 text-xs font-semibold text-white hover:bg-brand-600 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand-500/25"
+                    disabled={assess.isPending}
+                    className="inline-flex h-9 items-center justify-center rounded-lg bg-brand-500 px-4 text-xs font-semibold text-white hover:bg-brand-600 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand-500/25 disabled:opacity-50"
                   >
-                    Save condition
+                    {assess.isPending ? (
+                      <LoaderCircle
+                        className="size-4 animate-spin"
+                        aria-label="Loading"
+                      />
+                    ) : (
+                      "Save condition"
+                    )}
                   </button>
                 </div>
               </div>
