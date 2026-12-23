@@ -13,7 +13,13 @@ const tones: Record<string, string> = {
   NO_SHOW: "bg-[#fef6e7] text-[#b45309]",
 };
 
-export function StatusBadge({ status }: { status: string }) {
+export function StatusBadge({
+  status,
+  label,
+}: {
+  status: string;
+  label?: string | null;
+}) {
   return (
     <span
       className={cn(
@@ -22,7 +28,7 @@ export function StatusBadge({ status }: { status: string }) {
       )}
     >
       <span className="size-1.5 rounded-full bg-current" aria-hidden="true" />
-      {humanize(status)}
+      {label || humanize(status)}
     </span>
   );
 }

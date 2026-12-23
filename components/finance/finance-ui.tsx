@@ -13,7 +13,76 @@ import {
 import { LoadError } from "@/components/ui/load-error";
 import { PageSpinner } from "@/components/ui/page-spinner";
 import type { FinanceActivity } from "@/lib/api/finance";
+import { humanize } from "@/lib/api/labels";
+import type { OptionGroup } from "@/lib/api/options";
+import { useOptionGroup, useOptionsQuery } from "@/lib/api/use-options";
 import { cn } from "@/lib/utils/cn";
+
+export function FinanceOptionSelect({
+  group,
+  fallback,
+  value,
+  onChange,
+  placeholder,
+  required,
+  className,
+}: {
+  group: OptionGroup;
+  fallback: readonly string[];
+  value: string;
+  onChange: (value: string) => void;
+  placeholder: string;
+  required?: boolean;
+  className?: string;
+}) {
+  const { options, available, pending } = useOptionGroup(group);
+  const choices = available
+    ? options
+        .filter(
+          (option) => option.selectable !== false || option.value === value,
+        )
+        .map((option) => ({
+          value: option.value,
+          label: option.label,
+          disabled: option.permitted === false,
+        }))
+    : fallback.map((item) => ({
+        value: item,
+        label: humanize(item),
+        disabled: false,
+      }));
+  return (
+    <select
+      value={value}
+      required={required}
+      disabled={pending}
+      onChange={(event) => onChange(event.target.value)}
+      className={className}
+    >
+      <option value="">{placeholder}</option>
+      {choices.map((item) => (
+        <option key={item.value} value={item.value} disabled={item.disabled}>
+          {item.label}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+export function useMethodRequiresReference(method: string) {
+  const query = useOptionsQuery();
+  const raw = query.data?.groups["finance.receiptMethods"];
+  if (!method || !Array.isArray(raw)) return null;
+  const match = raw.find(
+    (item): item is Record<string, unknown> =>
+      Boolean(item) &&
+      typeof item === "object" &&
+      (item as Record<string, unknown>).value === method,
+  );
+  return match && typeof match.requiresReference === "boolean"
+    ? match.requiresReference
+    : null;
+}
 
 export function FinanceMoney({
   amount,
@@ -269,7 +338,14 @@ export function FinancePeriodPicker() {
   const [open, setOpen] = useState(false);
   const [from, setFrom] = useState(period.from ?? "");
   const [to, setTo] = useState(period.to ?? "");
-  const shown = overview.data?.period;
+  const loaded = overview.data?.period;
+  const shown = loaded
+    ? {
+        from: loaded.from.slice(0, 10),
+        to: loaded.to.slice(0, 10),
+        days: loaded.days,
+      }
+    : undefined;
   const label = shown
     ? `${formatFinanceDate(shown.from)} – ${formatFinanceDate(shown.to)}`
     : period.from && period.to

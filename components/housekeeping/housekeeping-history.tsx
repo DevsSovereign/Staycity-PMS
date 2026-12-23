@@ -16,6 +16,7 @@ import {
   toHkEvent,
   type HkEvent,
 } from "@/lib/api/operations";
+import { useToday } from "@/lib/hooks/use-today";
 import { cn } from "@/lib/utils/cn";
 import { listPageSize } from "./hk-shared";
 
@@ -124,6 +125,7 @@ function activityBadgeClass(activity: HkEvent) {
 
 export function HousekeepingHistory() {
   const { propertyId } = useWorkspace();
+  const propertyToday = useToday();
   const history = useQuery({
     queryKey: housekeepingKeys.history(propertyId, historyQuery),
     queryFn: () => housekeepingApi.history(propertyId, historyQuery),
@@ -138,7 +140,7 @@ export function HousekeepingHistory() {
       saveFile(
         blob,
         filename ??
-          `housekeeping-history-${new Date().toISOString().slice(0, 10)}.csv`,
+          `housekeeping-history-${propertyToday ?? new Date().toISOString().slice(0, 10)}.csv`,
       ),
   });
   const [query, setQuery] = useState("");
@@ -293,8 +295,9 @@ export function HousekeepingHistory() {
                 const nextFilter = event.target.value as DateFilter;
                 setDateFilter(nextFilter);
                 if (nextFilter !== "all" && nextFilter !== "custom") {
-                  const now = new Date();
-                  setReferenceDay(formatLocalDateValue(now));
+                  const day = propertyToday ?? formatLocalDateValue(new Date());
+                  const now = new Date(`${day}T00:00:00`);
+                  setReferenceDay(day);
                   setTodayOptionLabel(
                     `Today, ${new Intl.DateTimeFormat("en", {
                       day: "numeric",

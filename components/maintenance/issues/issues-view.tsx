@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   CircleCheck,
   CircleAlert,
@@ -24,14 +24,11 @@ import {
   blockState,
   emptyIssueFilters,
   formatStamp,
-  inRange,
   issueFilterGroups,
-  type DateReported,
   type IssueFilters,
   type RoomBlock,
 } from "@/lib/maintenance/model";
 import { cn } from "@/lib/utils/cn";
-import { startOfDay } from "@/lib/utils/dates";
 import { Pagination } from "../../reservations/pagination";
 import {
   SeverityPill,
@@ -45,7 +42,6 @@ import {
   useMaintenanceOverview,
   useTechnicians,
 } from "../use-maintenance";
-import { DateReportedMenu } from "./date-reported-menu";
 import { IssueFiltersMenu } from "./issue-filters-menu";
 
 const pageSize = 6;
@@ -79,8 +75,13 @@ const cell = "h-14 px-3 whitespace-nowrap first:pl-4";
 const apiStatuses = ["REPORTED", "IN_PROGRESS", "RESOLVED"];
 const apiSeverities = ["LOW", "MEDIUM", "HIGH", "CRITICAL"];
 
-function serverQuery(filters: IssueFilters): IssueQuery {
+const selected = (value: string) => (value === "all" ? undefined : value);
+
+function serverQuery(filters: IssueFilters, search: string): IssueQuery {
   return {
+    search: search || undefined,
+    technicianId: selected(filters.technician),
+    blockId: selected(filters.blockId),
     status: apiStatuses.includes(filters.status)
       ? (filters.status as IssueStatus)
       : undefined,
@@ -104,13 +105,21 @@ export function IssuesView({
   const { routeKey, can } = useWorkspace();
   const issuesHref = `/properties/${routeKey}/maintenance/issues`;
   const [search, setSearch] = useState("");
+  const [term, setTerm] = useState("");
   const [filters, setFilters] = useState<IssueFilters>(initialFilters);
-  const [date, setDate] = useState<DateReported>({ preset: "all" });
   const [page, setPage] = useState(1);
-  const [today] = useState(() => startOfDay(new Date()));
   const overview = useMaintenanceOverview();
   const roster = useTechnicians();
-  const list = useIssueList(serverQuery(filters));
+  const list = useIssueList({
+    ...serverQuery(filters, term),
+    page,
+    pageSize,
+  });
+
+  useEffect(() => {
+    const timer = setTimeout(() => setTerm(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
 
   const technicianOptions = (roster.data?.technicians ?? []).map((item) => ({
     value: item.staffIdentityId,
@@ -126,7 +135,6 @@ export function IssuesView({
     };
   const changeSearch = withFirstPage(setSearch);
   const changeFilters = withFirstPage(setFilters);
-  const changeDate = withFirstPage(setDate);
 
   if (list.isPending || overview.isPending) return <PageSpinner />;
   if (list.isError || overview.isError) {
@@ -143,39 +151,26 @@ export function IssuesView({
     );
   }
 
-  const term = search.trim().toLowerCase();
-  const issues = list.data.items;
-  const results = issues
-    .filter((issue) => {
-      if (
-        term &&
-        ![issue.title, issue.reference, issue.location].some((value) =>
-          value.toLowerCase().includes(term),
-        )
-      )
-        return false;
-      if (filters.status === "open" && issue.status === "RESOLVED")
-        return false;
-      if (filters.block !== "all" && blockState(issue) !== filters.block)
-        return false;
-      if (filters.technician !== "all") {
-        const technician = issue.technicianId ?? "unassigned";
-        if (technician !== filters.technician) return false;
-      }
-      return inRange(issue.reportedAt, date, today);
-    })
-    .sort((a, b) => b.reportedAt.localeCompare(a.reportedAt));
-  const pageCount = Math.max(1, Math.ceil(results.length / pageSize));
+  const pageResults = list.data.items;
+  const resultCount = list.data.total;
+  const pageCount = list.data.totalPages;
   const firstIndex = (page - 1) * pageSize;
-  const pageResults = results.slice(firstIndex, firstIndex + pageSize);
   const totals = overview.data.totals;
   const totalIssues = Number(totals?.issues ?? 0);
   const filtered =
-    Boolean(term) ||
-    date.preset !== "all" ||
-    Object.values(filters).some((value) => value !== "all");
+    Boolean(term) || Object.values(filters).some((value) => value !== "all");
 
-  const chips = groups.flatMap((group) => {
+  const blockChip =
+    filters.blockId !== "all"
+      ? [
+          {
+            key: "blockId",
+            label: "Room block",
+            remove: () => changeFilters({ ...filters, blockId: "all" }),
+          },
+        ]
+      : [];
+  const groupChips = groups.flatMap((group) => {
     const option = group.options.find(
       (item) => item.value === filters[group.key],
     );
@@ -189,11 +184,12 @@ export function IssuesView({
         ]
       : [];
   });
+  const chips = [...groupChips, ...blockChip];
 
   const clearAll = () => {
     setSearch("");
+    setTerm("");
     setFilters(emptyIssueFilters);
-    setDate({ preset: "all" });
     setPage(1);
   };
 
@@ -298,7 +294,6 @@ export function IssuesView({
             ) : null}
           </label>
           <div className="relative flex gap-2.5">
-            <DateReportedMenu value={date} onChange={changeDate} />
             <IssueFiltersMenu
               value={filters}
               groups={groups}
@@ -346,7 +341,7 @@ export function IssuesView({
           </ul>
         ) : null}
 
-        {!issues.length && !filtered ? (
+        {!resultCount && !filtered ? (
           <div className="flex flex-col items-center px-4 py-12 text-center">
             <span className="relative flex size-20 items-center justify-center rounded-full bg-brand-50 text-brand-500">
               <ClipboardList
@@ -377,7 +372,7 @@ export function IssuesView({
               </Link>
             ) : null}
           </div>
-        ) : !results.length ? (
+        ) : !resultCount ? (
           <div className="flex flex-col items-center px-4 py-12 text-center">
             <span className="flex size-16 items-center justify-center rounded-full bg-brand-50 text-brand-500">
               <Search
@@ -441,10 +436,16 @@ export function IssuesView({
                             {issue.location}
                           </td>
                           <td className={cell}>
-                            <SeverityPill value={issue.severity} />
+                            <SeverityPill
+                              value={issue.severity}
+                              label={issue.severityLabel}
+                            />
                           </td>
                           <td className={cell}>
-                            <StatusPill value={issue.status} />
+                            <StatusPill
+                              value={issue.status}
+                              label={issue.statusLabel}
+                            />
                           </td>
                           <td className={cn(cell, "text-ink")}>
                             {issue.technicianName ?? "Unassigned"}
@@ -488,7 +489,7 @@ export function IssuesView({
             <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
               <p className="text-[13px] text-ink-muted">
                 Showing {firstIndex + 1}–{firstIndex + pageResults.length} of{" "}
-                {results.length} {results.length === 1 ? "issue" : "issues"}
+                {resultCount} {resultCount === 1 ? "issue" : "issues"}
               </p>
               {pageCount > 1 ? (
                 <Pagination

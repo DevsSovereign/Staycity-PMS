@@ -38,6 +38,7 @@ import {
   type GuestRole,
 } from "@/lib/api/guests";
 import { humanize } from "@/lib/api/labels";
+import { useOptionGroup } from "@/lib/api/use-options";
 
 const selectClasses =
   "h-9 rounded-lg border border-line bg-surface px-3 text-[13px] text-ink outline-none focus:border-brand-500";
@@ -149,6 +150,10 @@ function GuestProfileContent({
   onCorrect: (booking: GuestBooking) => void;
 }) {
   const { routeKey, can } = useWorkspace();
+  const sourceOptions = useOptionGroup("reservation.sources");
+  const sourceChoices = sourceOptions.available
+    ? sourceOptions.options
+    : reservationSources.map((value) => ({ value, label: humanize(value) }));
   const [filters, setFilters] = useState<GuestProfileQuery>({});
   const filtered = Boolean(filters.source || filters.role || filters.outcome);
   const history = useGuestProfile(guest.id, filters);
@@ -322,7 +327,10 @@ function GuestProfileContent({
           {stay ? (
             <div className="space-y-3 text-[13px]">
               <div className="flex flex-wrap items-center gap-2">
-                <ReservationStatusBadge value={stay.outcome} />
+                <ReservationStatusBadge
+                  value={stay.outcome}
+                  label={stay.outcomeLabel}
+                />
               </div>
               {stay.accommodation ? (
                 <p className="font-semibold text-ink">{stay.accommodation}</p>
@@ -375,9 +383,9 @@ function GuestProfileContent({
               aria-label="Filter by source"
             >
               <option value="">All sources</option>
-              {reservationSources.map((value) => (
-                <option key={value} value={value}>
-                  {humanize(value)}
+              {sourceChoices.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
                 </option>
               ))}
             </select>
@@ -466,7 +474,7 @@ function GuestProfileContent({
                         {formatBookedRange(item.checkInDate, item.checkOutDate)}
                       </td>
                       <td className="px-4 py-3 text-ink">
-                        {humanize(item.source) || "—"}
+                        {item.sourceLabel ?? (humanize(item.source) || "—")}
                       </td>
                       <td className="px-4 py-3 text-ink">
                         {humanize(item.role) || "—"}
@@ -475,7 +483,10 @@ function GuestProfileContent({
                         {item.accommodation ?? "—"}
                       </td>
                       <td className="px-4 py-3">
-                        <ReservationStatusBadge value={item.outcome} />
+                        <ReservationStatusBadge
+                          value={item.outcome}
+                          label={item.outcomeLabel}
+                        />
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-3">

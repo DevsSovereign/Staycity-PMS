@@ -53,6 +53,7 @@ export type ReservationInput = {
   leadGuestName: string;
   leadGuestEmail?: string;
   leadGuestPhone?: string;
+  expectedArrivalTime?: string | null;
   paymentTerm: PaymentTerm;
   rooms: ReservationRoomInput[];
   payments?: (PaymentInput & { type: "PAYMENT" | "DEFERRAL" })[];
@@ -76,7 +77,9 @@ export type CalendarStay = {
   reference: string;
   guestName: string;
   reservationStatus: ReservationStatus;
+  statusLabel?: string | null;
   source: ReservationSource;
+  sourceLabel?: string | null;
   stayStatus: string;
   offerId: string;
   room: { id: string; identifier: string } | null;
@@ -175,6 +178,7 @@ export type ContactUpdate = {
   leadGuestName?: string;
   leadGuestEmail?: string;
   leadGuestPhone?: string;
+  expectedArrivalTime?: string | null;
   notes?: string;
 };
 
@@ -449,7 +453,6 @@ export const staffBookingSources: ReservationSource[] = [
   "DIRECT",
   "WALK_IN",
   "OPENING_CALENDAR",
-  "SPREADSHEET_IMPORT",
 ];
 
 export const paymentTerms: PaymentTerm[] = [
@@ -516,6 +519,7 @@ export type ReservationStay = {
   offerId: string | null;
   offerName: string | null;
   status: string | null;
+  statusLabel: string | null;
   checkInDate: DateKey | null;
   checkOutDate: DateKey | null;
   adults: number;
@@ -529,12 +533,15 @@ export type ReservationRecord = {
   id: string;
   reference: string;
   status: string;
+  statusLabel: string | null;
   source: string | null;
+  sourceLabel: string | null;
   entryMethod: string | null;
   paymentTerm: string | null;
   leadGuestName: string;
   leadGuestEmail: string | null;
   leadGuestPhone: string | null;
+  expectedArrivalTime: string | null;
   notes: string | null;
   currency: string;
   totalAmount: number | null;
@@ -546,6 +553,7 @@ export type ReservationRecord = {
   contactEditable: boolean | null;
   noShow: boolean;
   lateArrivalUntil: Timestamp | null;
+  date: DateKey | null;
   stays: ReservationStay[];
   proposals: Loose[];
 };
@@ -562,6 +570,7 @@ function readStay(raw: Loose): ReservationStay {
       offer?.approvedName,
     ),
     status: text(raw.status, raw.stayStatus),
+    statusLabel: text(raw.statusLabel, raw.stayStatusLabel),
     checkInDate: dateKey(raw.checkInDate, raw.from),
     checkOutDate: dateKey(raw.checkOutDate, raw.until),
     adults: amount(raw.adults) ?? 0,
@@ -589,12 +598,15 @@ export function readReservation(raw: unknown): ReservationRecord {
     id: text(data.id, data.reservationId) ?? "",
     reference: text(data.reference, data.reservationReference) ?? "",
     status: text(data.status, data.reservationStatus) ?? "",
+    statusLabel: text(data.statusLabel, data.reservationStatusLabel),
     source: text(data.source),
+    sourceLabel: text(data.sourceLabel),
     entryMethod: text(data.entryMethod),
     paymentTerm: text(data.paymentTerm),
     leadGuestName: text(data.leadGuestName, data.guestName) ?? "",
     leadGuestEmail: text(data.leadGuestEmail, data.guestEmail),
     leadGuestPhone: text(data.leadGuestPhone, data.guestPhone),
+    expectedArrivalTime: text(data.expectedArrivalTime)?.slice(0, 5) ?? null,
     notes: text(data.notes),
     currency: text(data.currency, ledger?.currency) ?? "NGN",
     totalAmount: amount(data.totalAmount, ledger?.totalAmount),
@@ -611,6 +623,7 @@ export function readReservation(raw: unknown): ReservationRecord {
       Boolean(text(data.noShowAt, data.noShowRecordedAt)) ||
       (stays.length > 0 && stays.every((stay) => stay.status === "NO_SHOW")),
     lateArrivalUntil: text(lateArrival?.until, data.lateArrivalUntil),
+    date: dateKey(data.date),
     stays,
     proposals: list(data.proposals ?? data.openProposals),
   };
@@ -630,8 +643,10 @@ export type ReservationEvent = {
   guestName: string | null;
   checkInDate: DateKey | null;
   source: string | null;
+  sourceLabel: string | null;
   offerName: string | null;
   reservationStatus: string | null;
+  reservationStatusLabel: string | null;
 };
 
 export function readReservationEvent(raw: unknown): ReservationEvent {
@@ -680,11 +695,21 @@ export function readReservationEvent(raw: unknown): ReservationEvent {
       context.scheduledArrival,
     ),
     source: text(data.source, reservation.source, context.source),
+    sourceLabel: text(
+      data.sourceLabel,
+      reservation.sourceLabel,
+      context.sourceLabel,
+    ),
     offerName: text(data.offerName, context.offerName),
     reservationStatus: text(
       data.reservationStatus,
       reservation.status,
       context.reservationStatus,
+    ),
+    reservationStatusLabel: text(
+      data.reservationStatusLabel,
+      reservation.statusLabel,
+      context.reservationStatusLabel,
     ),
   };
 }

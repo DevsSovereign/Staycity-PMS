@@ -37,6 +37,9 @@ async function PropertyIssues({ searchParams }: Pick<Props, "searchParams">) {
       filters[group.key] = value;
     }
   }
+  if (typeof query.blockId === "string" && query.blockId) {
+    filters.blockId = query.blockId;
+  }
 
   return <IssuesView key={JSON.stringify(filters)} initialFilters={filters} />;
 }

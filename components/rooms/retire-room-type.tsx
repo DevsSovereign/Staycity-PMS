@@ -12,6 +12,7 @@ import { offerName, useInventoryRefresh } from "@/lib/rooms/inventory";
 import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
 import { FormAlert } from "../ui/form-alert";
+import { OptionSelect } from "../ui/option-select";
 import { outlineButton, primaryButton } from "./room-parts";
 import { offerStatus } from "./room-type-form";
 import {
@@ -95,12 +96,14 @@ export function RetireRoomType({
               <label htmlFor="retire-reason" className={fieldLabel}>
                 Reason <span className="text-danger">*</span>
               </label>
-              <input
+              <OptionSelect
+                group="inventory.offerRetirementReasons"
                 id="retire-reason"
                 required
                 value={reason}
                 aria-invalid={Boolean(reasonError)}
-                onChange={(event) => setReason(event.target.value)}
+                onChange={setReason}
+                placeholder="Select a reason"
                 className={fieldInput}
               />
               {reasonError ? (

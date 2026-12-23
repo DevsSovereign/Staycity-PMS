@@ -9,9 +9,27 @@ import {
   housekeepingApi,
   housekeepingKeys,
   maintenanceKeys,
+  toReadinessChecks,
   toWorkloadEntry,
   type ReadinessCheck,
+  type ReadinessCheckOption,
 } from "@/lib/api/operations";
+
+export function conditionLabel(room: {
+  condition: SpaceCondition;
+  conditionLabel?: string | null;
+}) {
+  return room.conditionLabel || conditionLabels[room.condition];
+}
+
+export function occupancyLabel(room: {
+  occupancy: string | null;
+  occupancyLabel?: string | null;
+}) {
+  return (
+    room.occupancyLabel || (room.occupancy ? humanize(room.occupancy) : "—")
+  );
+}
 
 export const conditionLabels: Record<SpaceCondition, string> = {
   NOT_ASSESSED: "Not assessed",
@@ -27,9 +45,13 @@ const checkLabels: Record<ReadinessCheck, string> = {
   READY_FOR_ASSIGNMENT: "Ready for guest assignment",
 };
 
-export function checkLabel(check: ReadinessCheck) {
-  return checkLabels[check] ?? humanize(check);
+export function checkLabel(check: ReadinessCheckOption) {
+  return check.label || checkLabels[check.key] || humanize(check.key);
 }
+
+const contractChecks: ReadinessCheckOption[] = contractReadinessChecks.map(
+  (key) => ({ key, label: null }),
+);
 
 export const listPageSize = 100;
 
@@ -73,12 +95,16 @@ export function useReadinessChecks() {
     queryFn: () => housekeepingApi.readinessChecks(propertyId),
     retry: false,
     staleTime: Infinity,
+    select: (data) => ({
+      checks: toReadinessChecks(data.checks),
+      required: data.required,
+    }),
   });
   return {
     checks:
-      query.data?.checks?.length && !query.isError
+      query.data?.checks.length && !query.isError
         ? query.data.checks
-        : contractReadinessChecks,
+        : contractChecks,
     required: query.data?.required ?? false,
   };
 }

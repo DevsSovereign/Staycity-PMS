@@ -1,5 +1,6 @@
 "use client";
 
+import { OptionLabel } from "@/components/ui/option-select";
 import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -727,7 +728,10 @@ function CalendarView({
                               </Link>
                             </p>
                             <p className="mt-0.5 text-xs text-ink-muted">
-                              {block.reason}
+                              <OptionLabel
+                                group="maintenance.blockReasons"
+                                value={block.reason}
+                              />
                             </p>
                           </div>
                           <span

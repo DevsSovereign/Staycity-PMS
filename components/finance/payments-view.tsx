@@ -52,6 +52,7 @@ import {
   financeApi,
   financeKeys,
   financeSources,
+  type FilterOption,
   type FinanceSource,
   type PaymentRecord,
   type PaymentStatus,
@@ -123,6 +124,19 @@ export function PaymentsView() {
     queryFn: () => financeApi.paymentFilters(propertyId),
   });
 
+  const sources: FilterOption[] = filterOptions.data?.sources.length
+    ? filterOptions.data.sources
+    : financeSources.map((value) => ({ value, label: null, appliesTo: null }));
+  const statusLabels = new Map(
+    (filterOptions.data?.statuses ?? []).map((item) => [
+      item.value,
+      item.label ?? humanize(item.value),
+    ]),
+  );
+  const statusesFor = (source: string) =>
+    (filterOptions.data?.statuses ?? []).filter(
+      (item) => !source || !item.appliesTo || item.appliesTo === source,
+    );
   const filtered =
     Boolean(search) || Object.values(filters).some((value) => value !== "");
   const currency = overview.data?.property.currency ?? "NGN";
@@ -223,9 +237,9 @@ export function PaymentsView() {
               aria-label="Source"
             >
               <option value="">All sources</option>
-              {financeSources.map((item) => (
-                <option key={item} value={item}>
-                  {humanize(item)}
+              {sources.map((item) => (
+                <option key={item.value} value={item.value}>
+                  {item.label ?? humanize(item.value)}
                 </option>
               ))}
             </select>
@@ -242,9 +256,9 @@ export function PaymentsView() {
               aria-label="Status"
             >
               <option value="">All statuses</option>
-              {(filterOptions.data?.statuses ?? []).map((item) => (
-                <option key={item} value={item}>
-                  {humanize(item)}
+              {statusesFor(filters.source).map((item) => (
+                <option key={item.value} value={item.value}>
+                  {item.label ?? humanize(item.value)}
                 </option>
               ))}
             </select>
@@ -310,7 +324,8 @@ export function PaymentsView() {
                       <td className="px-4 py-3">
                         {row.status ? (
                           <FinancePill tone={paymentStatusTone(row.status)}>
-                            {humanize(row.status)}
+                            {statusLabels.get(row.status) ??
+                              humanize(row.status)}
                           </FinancePill>
                         ) : (
                           "—"
@@ -354,6 +369,7 @@ export function PaymentsView() {
         <PaymentDetailsDrawer
           paymentId={selectedId}
           canCorrect={can("finance.receipt.correct")}
+          canReport={can("finance.issue.report")}
           onClose={() => setSelectedId(null)}
           onCorrect={() => {
             setCorrectId(selectedId);
@@ -417,7 +433,8 @@ export function PaymentsView() {
         <FilterPaymentsModal
           filters={filters}
           methods={filterOptions.data?.methods ?? []}
-          statuses={filterOptions.data?.statuses ?? []}
+          sources={sources}
+          statusesFor={statusesFor}
           onClose={() => setFiltersOpen(false)}
           onApply={(next) => {
             setFilters(next);
@@ -453,6 +470,7 @@ function usePayment(paymentId: string) {
 function PaymentDetailsDrawer({
   paymentId,
   canCorrect,
+  canReport,
   onClose,
   onCorrect,
   onReport,
@@ -460,6 +478,7 @@ function PaymentDetailsDrawer({
 }: {
   paymentId: string;
   canCorrect: boolean;
+  canReport: boolean;
   onClose: () => void;
   onCorrect: () => void;
   onReport: () => void;
@@ -736,13 +755,16 @@ function PaymentDetailsDrawer({
             >
               View receipt
             </button>
-            {kind === "direct" && !isCorrected ? (
+            {canReport &&
+            payment.source !== "MARKETPLACE" &&
+            kind === "direct" &&
+            !isCorrected ? (
               <button
                 type="button"
                 onClick={onReport}
                 className="text-brand-600 hover:text-brand-700"
               >
-                Report payment correction
+                Report payment discrepancy
               </button>
             ) : null}
             {kind === "direct" && canCorrect ? (
@@ -913,14 +935,16 @@ function SelectReservationModal({
 function FilterPaymentsModal({
   filters,
   methods,
-  statuses,
+  sources,
+  statusesFor,
   onClose,
   onApply,
   onReset,
 }: {
   filters: Filters;
-  methods: string[];
-  statuses: string[];
+  methods: FilterOption[];
+  sources: FilterOption[];
+  statusesFor: (source: string) => FilterOption[];
   onClose: () => void;
   onApply: (next: Filters) => void;
   onReset: () => void;
@@ -975,8 +999,8 @@ function FilterPaymentsModal({
           >
             <option value="">All methods</option>
             {methods.map((item) => (
-              <option key={item} value={item}>
-                {humanize(item)}
+              <option key={item.value} value={item.value}>
+                {item.label ?? humanize(item.value)}
               </option>
             ))}
           </select>
@@ -995,9 +1019,9 @@ function FilterPaymentsModal({
             className={financeFieldClasses}
           >
             <option value="">All sources</option>
-            {financeSources.map((item) => (
-              <option key={item} value={item}>
-                {humanize(item)}
+            {sources.map((item) => (
+              <option key={item.value} value={item.value}>
+                {item.label ?? humanize(item.value)}
               </option>
             ))}
           </select>
@@ -1016,9 +1040,9 @@ function FilterPaymentsModal({
             className={financeFieldClasses}
           >
             <option value="">All statuses</option>
-            {statuses.map((item) => (
-              <option key={item} value={item}>
-                {humanize(item)}
+            {statusesFor(draft.source).map((item) => (
+              <option key={item.value} value={item.value}>
+                {item.label ?? humanize(item.value)}
               </option>
             ))}
           </select>
@@ -1153,13 +1177,16 @@ function ReportDiscrepancyModal({
   const { propertyId } = useWorkspace();
   const invalidate = useInvalidateFinance();
   const payment = usePayment(paymentId);
-  const [discrepancy, setDiscrepancy] = useState("");
-  const [reference, setReference] = useState("");
+  const [reportedAmount, setReportedAmount] = useState("");
+  const [note, setNote] = useState("");
+  const [evidence, setEvidence] = useState("");
+  const parsed = Number(reportedAmount);
   const report = useMutation({
     mutationFn: () =>
       financeApi.reportDiscrepancy(propertyId, paymentId, {
-        discrepancy: discrepancy.trim(),
-        supportingReference: reference.trim() || undefined,
+        reportedAmount: parsed,
+        note: note.trim(),
+        evidenceReference: evidence.trim() || undefined,
       }),
     onSuccess: () => {
       void invalidate();
@@ -1167,11 +1194,16 @@ function ReportDiscrepancyModal({
     },
   });
   const data = payment.data;
+  const ready =
+    reportedAmount.trim() !== "" &&
+    Number.isFinite(parsed) &&
+    parsed >= 0 &&
+    Boolean(note.trim());
 
   return (
     <Modal
       onClose={onClose}
-      title="Report payment correction"
+      title="Report payment discrepancy"
       description={
         data
           ? [data.reference, data.guestName, "Direct receipt"]
@@ -1183,34 +1215,65 @@ function ReportDiscrepancyModal({
       busy={report.isPending}
     >
       <div className="space-y-4">
-        <FinanceAlert tone="warning" title="Management action required">
-          Only the property owner or Property Manager can correct a recorded
-          receipt. Report the discrepancy with supporting information.
+        <FinanceAlert tone="warning" title="Management review">
+          This opens a financial issue for the property owner or Property
+          Manager. The recorded amount is not changed.
         </FinanceAlert>
+
+        {data ? (
+          <div className="rounded-xl border border-line px-3 py-1">
+            <FinanceDetailRow
+              label="Recorded amount"
+              value={formatMoney(data.amount, data.currency)}
+            />
+          </div>
+        ) : null}
 
         <label className="block">
           <span className={financeLabelClasses}>
-            Reported discrepancy <span className="text-danger">*</span>
+            Amount actually received <span className="text-danger">*</span>
           </span>
-          <textarea
-            value={discrepancy}
+          <input
+            type="number"
+            min={0}
             required
-            onChange={(event) => setDiscrepancy(event.target.value)}
-            rows={3}
-            className="w-full rounded-lg border border-line px-3 py-2 text-[13px] outline-none focus:border-brand-500"
+            value={reportedAmount}
+            onChange={(event) => setReportedAmount(event.target.value)}
+            className={financeFieldClasses}
           />
           <FieldError
-            id="discrepancy"
-            message={fieldError(report.error, "discrepancy")}
+            id="discrepancy-amount"
+            message={fieldError(report.error, "reportedAmount")}
           />
         </label>
 
         <label className="block">
-          <span className={financeLabelClasses}>Supporting reference</span>
+          <span className={financeLabelClasses}>
+            Note <span className="text-danger">*</span>
+          </span>
+          <textarea
+            value={note}
+            required
+            onChange={(event) => setNote(event.target.value)}
+            rows={3}
+            className="w-full rounded-lg border border-line px-3 py-2 text-[13px] outline-none focus:border-brand-500"
+          />
+          <FieldError
+            id="discrepancy-note"
+            message={fieldError(report.error, "note")}
+          />
+        </label>
+
+        <label className="block">
+          <span className={financeLabelClasses}>Evidence reference</span>
           <input
-            value={reference}
-            onChange={(event) => setReference(event.target.value)}
+            value={evidence}
+            onChange={(event) => setEvidence(event.target.value)}
             className={financeFieldClasses}
+          />
+          <FieldError
+            id="discrepancy-evidence"
+            message={fieldError(report.error, "evidenceReference")}
           />
         </label>
 
@@ -1221,7 +1284,7 @@ function ReportDiscrepancyModal({
             Cancel
           </ModalButton>
           <ModalButton
-            disabled={!discrepancy.trim()}
+            disabled={!ready}
             pending={report.isPending}
             onClick={() => report.mutate()}
           >

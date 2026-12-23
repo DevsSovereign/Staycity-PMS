@@ -1,5 +1,7 @@
 "use client";
 
+import { useOptionLabel } from "@/lib/api/use-options";
+import { OptionLabel } from "@/components/ui/option-select";
 import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -249,6 +251,7 @@ function EmptyNote({ children }: { children: ReactNode }) {
 }
 
 function NightlyView({ propertyId, today }: CalendarProps & { today: string }) {
+  const blockReason = useOptionLabel("maintenance.blockReasons");
   const workspace = useWorkspace();
   const apiId = workspace.propertyId;
   const [weekStart, setWeekStart] = useState(today);
@@ -310,7 +313,7 @@ function NightlyView({ propertyId, today }: CalendarProps & { today: string }) {
     .map((block) => ({
       key: block.id,
       href: `${roomsHref}/blocks/${encodeURIComponent(block.reference)}`,
-      title: `Room ${block.space?.identifier ?? ""} · ${block.reason}`,
+      title: `Room ${block.space?.identifier ?? ""} · ${blockReason(block.reason)}`,
       meta: `${
         block.expectedEndDate
           ? shortRange(
@@ -878,7 +881,11 @@ export function AvailabilityBreakdown({
                         focusRing,
                       )}
                     >
-                      Room {block.room.identifier} · {block.reason}
+                      Room {block.room.identifier} ·{" "}
+                      <OptionLabel
+                        group="maintenance.blockReasons"
+                        value={block.reason}
+                      />
                     </Link>
                     <p className="mt-1 text-xs text-ink-muted">
                       {block.expectedEndDate
@@ -900,7 +907,15 @@ export function AvailabilityBreakdown({
                       {restrictionChannelLabels[item.channel] ??
                         humanize(item.channel)}{" "}
                       · {humanize(item.source)}
-                      {item.reason ? ` · ${item.reason}` : ""}
+                      {item.reason ? (
+                        <>
+                          {" · "}
+                          <OptionLabel
+                            group="maintenance.blockReasons"
+                            value={item.reason}
+                          />
+                        </>
+                      ) : null}
                     </p>
                   </li>
                 ))}

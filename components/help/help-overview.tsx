@@ -76,6 +76,10 @@ export function HelpOverview() {
         />
         {!casesQuery.data ? (
           <QueryState query={casesQuery} />
+        ) : !casesQuery.data.available ? (
+          <p className="mt-4 rounded-lg bg-[#f2f4f7] px-4 py-6 text-center text-[13px] text-ink-muted">
+            {casesQuery.data.message}
+          </p>
         ) : requests.length ? (
           <RequestsTable requests={requests} />
         ) : (

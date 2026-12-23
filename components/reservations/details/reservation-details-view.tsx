@@ -26,6 +26,7 @@ import {
 } from "@/lib/utils/dates";
 import {
   formatStamp,
+  formatTime,
   nightsBetween,
   offerSummary,
   plural,
@@ -69,7 +70,7 @@ export function ReservationDetailsView({
 }) {
   const { propertyId, routeKey, can } = useWorkspace();
   const queryClient = useQueryClient();
-  const today = useToday();
+  const browserToday = useToday();
   const [modal, setModal] = useState<ModalId | null>(null);
   const [sent, setSent] = useState<{ to: string; at: string } | null>(null);
   const offers = useOffers();
@@ -139,6 +140,7 @@ export function ReservationDetailsView({
     toast({ title, description });
   };
 
+  const today = reservation.date ?? browserToday;
   const writable = can("reservations.write");
   const status = reservation.status;
   const stays = reservation.stays;
@@ -169,7 +171,7 @@ export function ReservationDetailsView({
     reservation.checkOutDate,
   );
   const roomTypeName = offerSummary(stays, offerList) || "—";
-  const source = sourceLabel(reservation.source);
+  const source = sourceLabel(reservation.source, reservation.sourceLabel);
   const stayRange =
     reservation.checkInDate && reservation.checkOutDate
       ? formatDateRange(
@@ -194,11 +196,17 @@ export function ReservationDetailsView({
       }
     : null;
   const stay = can("frontdesk.write") ? stayAction(reservation) : null;
+  const checkedInStay = stays.find((item) => item.status === "CHECKED_IN");
   const headerStatus = reservation.noShow
     ? "NO_SHOW"
-    : stays.some((item) => item.status === "CHECKED_IN")
+    : checkedInStay
       ? "CHECKED_IN"
       : status;
+  const headerLabel = reservation.noShow
+    ? null
+    : checkedInStay
+      ? checkedInStay.statusLabel
+      : reservation.statusLabel;
 
   const actions: ReservationAction[] = [
     ...(stay
@@ -265,7 +273,7 @@ export function ReservationDetailsView({
             <h1 className="text-heading font-bold text-ink">
               Reservation Details
             </h1>
-            <StatusBadge status={headerStatus} />
+            <StatusBadge status={headerStatus} label={headerLabel} />
             {paymentBadge ? (
               <Pill className={paymentBadge.className}>
                 {paymentBadge.label}
@@ -384,6 +392,14 @@ export function ReservationDetailsView({
                     .filter(Boolean)
                     .join(", "),
                 },
+                ...(reservation.expectedArrivalTime
+                  ? [
+                      {
+                        label: "Expected arrival time",
+                        value: formatTime(reservation.expectedArrivalTime),
+                      },
+                    ]
+                  : []),
               ]}
             />
             {reservation.lateArrivalUntil ? (
@@ -414,7 +430,10 @@ export function ReservationDetailsView({
                     ? humanize(reservation.entryMethod)
                     : "—",
                 },
-                { label: "Booking status", value: humanize(status) || "—" },
+                {
+                  label: "Booking status",
+                  value: reservation.statusLabel || humanize(status) || "—",
+                },
                 { label: "Special requests", value: reservation.notes || "—" },
               ]}
             />
@@ -496,6 +515,7 @@ export function ReservationDetailsView({
             name: reservation.leadGuestName,
             email: reservation.leadGuestEmail ?? "",
             phone: reservation.leadGuestPhone ?? "",
+            expectedArrivalTime: reservation.expectedArrivalTime ?? "",
           }}
           onSaved={(next) =>
             finish(

@@ -215,9 +215,19 @@ const conditionTones: Record<string, Tone> = {
   OUT_OF_SERVICE: "red",
 };
 
-export function HousekeepingTag({ state }: { state: string | null }) {
+export function HousekeepingTag({
+  state,
+  label,
+}: {
+  state: string | null;
+  label?: string | null;
+}) {
   if (!state) return <span className="text-ink-subtle">—</span>;
-  return <Pill tone={conditionTones[state] ?? "gray"}>{humanize(state)}</Pill>;
+  return (
+    <Pill tone={conditionTones[state] ?? "gray"}>
+      {label || humanize(state)}
+    </Pill>
+  );
 }
 
 export function Callout({

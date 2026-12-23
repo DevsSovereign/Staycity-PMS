@@ -10,7 +10,8 @@ import { inventoryApi, type PreviewItem } from "@/lib/api/inventory";
 import { fieldError } from "@/lib/api/errors";
 import { useOperationReference } from "@/lib/api/use-operation";
 import {
-  conditionLabel,
+  spaceConditionLabel,
+  spaceOccupancyLabel,
   isOccupiedSpace,
   isRetiredSpace,
   itemText,
@@ -20,6 +21,7 @@ import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
 import { Checkbox } from "../ui/checkbox";
 import { FormAlert } from "../ui/form-alert";
+import { OptionSelect } from "../ui/option-select";
 import { LoadError } from "../ui/load-error";
 import { SelectMenu } from "../ui/select-menu";
 import { roomHref } from "./physical-parts";
@@ -312,14 +314,15 @@ export function RetirePhysicalRoom({
               <label htmlFor="retire-reason" className={fieldLabel}>
                 Reason <span className="text-danger">*</span>
               </label>
-              <textarea
+              <OptionSelect
+                group="inventory.spaceRetirementReasons"
                 id="retire-reason"
-                rows={3}
                 required
                 value={reason}
                 aria-invalid={Boolean(fieldError(retire.error, "reason"))}
-                onChange={(event) => setReason(event.target.value)}
-                className={cn(fieldInput, "h-auto resize-none py-2.5")}
+                onChange={setReason}
+                placeholder="Select a reason"
+                className={fieldInput}
               />
               {fieldError(retire.error, "reason") ? (
                 <p className="mt-1 text-xs text-danger">
@@ -515,7 +518,7 @@ export function ChangeRoomType({
                   label: "Current room",
                   value: (
                     <Pill tone={occupied ? "blue" : "gray"}>
-                      {occupied ? "Occupied" : "Vacant"}
+                      {spaceOccupancyLabel(room)}
                     </Pill>
                   ),
                 },
@@ -775,7 +778,7 @@ export function RoomTypeChanged({
                   label: "Condition",
                   value: (
                     <Pill tone={room.condition === "READY" ? "green" : "amber"}>
-                      {conditionLabel(room.condition)}
+                      {spaceConditionLabel(room)}
                     </Pill>
                   ),
                 },

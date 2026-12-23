@@ -32,8 +32,11 @@ import { buttonClasses } from "@/components/ui/button";
 import { LoadError } from "@/components/ui/load-error";
 import { PageSpinner } from "@/components/ui/page-spinner";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
+import type { UseQueryResult } from "@tanstack/react-query";
 import {
   guestRelationships,
+  type GuestDirectory,
+  type GuestDirectorySummary,
   type GuestQuery,
   type GuestRelationship,
 } from "@/lib/api/guests";
@@ -107,23 +110,35 @@ function CountValue({
 
 function SummaryCard({
   query,
+  field,
+  directory,
   ...props
 }: {
   query: GuestQuery;
+  field: keyof Omit<GuestDirectorySummary, "monthStart">;
+  directory: UseQueryResult<GuestDirectory>;
   label: string;
   detail: string;
   icon: typeof UsersRound;
   iconClassName: string;
 }) {
-  const count = useGuestCount(query);
+  const summary = directory.data?.summary;
+  const fallback = useGuestCount(query, directory.isSuccess && !summary);
+  const value = summary ? (summary[field] ?? undefined) : fallback.data;
   return (
     <GuestSummaryCard
       {...props}
       value={
         <CountValue
-          value={count.data}
-          isPending={count.isPending}
-          isError={count.isError}
+          value={value}
+          isPending={
+            summary ? false : directory.isPending || fallback.isPending
+          }
+          isError={
+            summary
+              ? summary[field] === null
+              : directory.isError || fallback.isError
+          }
         />
       }
     />
@@ -205,6 +220,8 @@ export function GuestsOverview() {
       <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <SummaryCard
           query={{}}
+          field="totalProfiles"
+          directory={directory}
           label="Guest records"
           detail="All recorded profiles"
           icon={UsersRound}
@@ -212,6 +229,8 @@ export function GuestsOverview() {
         />
         <SummaryCard
           query={{ relationship: "RETURNING" }}
+          field="returningGuests"
+          directory={directory}
           label="Returning guests"
           detail="Two or more actual visits"
           icon={RefreshCcw}
@@ -219,6 +238,8 @@ export function GuestsOverview() {
         />
         <SummaryCard
           query={{ currentlyStaying: true }}
+          field="currentlyStaying"
+          directory={directory}
           label="Currently staying"
           detail="Identified guests with active stays"
           icon={BedDouble}
@@ -226,6 +247,8 @@ export function GuestsOverview() {
         />
         <SummaryCard
           query={{ relationship: "FIRST_TIME" }}
+          field="firstTimeGuests"
+          directory={directory}
           label="First-time guests"
           detail="One actual visit so far"
           icon={UserPlus}

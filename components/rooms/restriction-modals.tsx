@@ -23,8 +23,8 @@ import {
   shiftDay,
 } from "@/lib/rooms/format";
 import {
-  conditionLabel,
-  isOccupiedSpace,
+  spaceConditionLabel,
+  spaceOccupancyLabel,
   isRetiredOffer,
   isRetiredSpace,
   offerName,
@@ -39,6 +39,7 @@ import { parseDateKey, toDateKey } from "@/lib/utils/dates";
 import { DateField } from "../reservations/new/date-field";
 import { Checkbox } from "../ui/checkbox";
 import { FormAlert } from "../ui/form-alert";
+import { OptionSelect } from "../ui/option-select";
 import {
   Modal,
   ModalButton,
@@ -163,7 +164,7 @@ function FieldMessage({ message }: { message?: string }) {
 
 function spaceLabel(space: Space) {
   const blocked = space.sellingState === "VACANT_BLOCKED";
-  return `Room ${space.identifier} · ${isOccupiedSpace(space) ? "Occupied" : "Vacant"} · ${conditionLabel(space.condition)}${blocked ? " · Blocked" : ""}`;
+  return `Room ${space.identifier} · ${spaceOccupancyLabel(space)} · ${spaceConditionLabel(space)}${blocked ? " · Blocked" : ""}`;
 }
 
 export function useBlockForm({
@@ -387,12 +388,13 @@ export function BlockFormFields({
         <label htmlFor={`${id}-reason`} className={modalLabelClasses}>
           Reason <span className="text-danger">*</span>
         </label>
-        <input
+        <OptionSelect
+          group="maintenance.blockReasons"
           id={`${id}-reason`}
-          type="text"
           required
           value={form.reason}
-          onChange={(event) => form.setReason(event.target.value)}
+          onChange={form.setReason}
+          placeholder="Select a reason"
           className={modalFieldClasses}
         />
         <FieldMessage message={fieldError(error, "reason")} />
@@ -635,12 +637,13 @@ export function StopSellingModal({
           <label htmlFor={`${id}-reason`} className={modalLabelClasses}>
             Reason <span className="text-danger">*</span>
           </label>
-          <input
+          <OptionSelect
+            group="inventory.sellingPauseReasons"
             id={`${id}-reason`}
-            type="text"
             required
             value={reason}
-            onChange={(event) => setReason(event.target.value)}
+            onChange={setReason}
+            placeholder="Select a reason"
             className={modalFieldClasses}
           />
           <FieldMessage message={fieldError(save.error, "reason")} />

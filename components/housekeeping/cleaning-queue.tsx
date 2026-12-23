@@ -27,7 +27,7 @@ import {
   type HkRoom,
 } from "@/lib/api/operations";
 import { cn } from "@/lib/utils/cn";
-import { conditionLabels, listPageSize } from "./hk-shared";
+import { conditionLabel, listPageSize } from "./hk-shared";
 
 type QueueFilter = "all" | "awaiting-cleaning" | "unassigned";
 
@@ -339,7 +339,7 @@ export function CleaningQueue() {
                             conditionStyles[room.condition],
                           )}
                         >
-                          {conditionLabels[room.condition]}
+                          {conditionLabel(room)}
                         </span>
                       </td>
                       <td className="px-4 py-3">

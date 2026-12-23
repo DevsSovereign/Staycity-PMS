@@ -78,8 +78,10 @@ export type GuestBooking = {
   checkInDate: DateKey | null;
   checkOutDate: DateKey | null;
   source: string | null;
+  sourceLabel: string | null;
   role: string | null;
   outcome: string | null;
+  outcomeLabel: string | null;
   accommodation: string | null;
 };
 
@@ -96,6 +98,22 @@ export type GuestProfile = GuestSummary & {
   statistics: GuestStatistics;
   currentStay: GuestBooking | null;
   bookings: GuestBooking[];
+};
+
+export type GuestDirectorySummary = {
+  totalProfiles: number | null;
+  returningGuests: number | null;
+  firstTimeGuests: number | null;
+  notYetStayed: number | null;
+  currentlyStaying: number | null;
+  firstTimeArrivalsThisMonth: number | null;
+  monthStart: DateKey | null;
+};
+
+export type GuestDirectory = Paginated<GuestSummary> & {
+  filteredCount: number | null;
+  summary: GuestDirectorySummary | null;
+  date: DateKey | null;
 };
 
 export type GuestNote = {
@@ -166,9 +184,34 @@ export type GuestRequestUpdateInput = {
 
 export type GuestRequestRouteInput = { team: string; note?: string };
 
-export type GuestRequestEscalationInput = { reason: string; note?: string };
+export type GuestRequestEscalationReason =
+  | "UNABLE_TO_FULFIL"
+  | "REQUIRES_SUPPORT_INTERVENTION"
+  | "GUEST_COMPLAINT_NEEDS_FOLLOW_UP"
+  | "BOOKING_OR_PAYMENT_DECISION"
+  | "OTHER";
 
-export type Option = { value: string; label: string };
+export const guestRequestEscalationReasons: GuestRequestEscalationReason[] = [
+  "UNABLE_TO_FULFIL",
+  "REQUIRES_SUPPORT_INTERVENTION",
+  "GUEST_COMPLAINT_NEEDS_FOLLOW_UP",
+  "BOOKING_OR_PAYMENT_DECISION",
+  "OTHER",
+];
+
+export type GuestRequestEscalationInput = {
+  reason: string;
+  detail?: string;
+  supportCaseId?: string;
+  supportCaseReference?: string;
+};
+
+export type Option = {
+  value: string;
+  label: string;
+  suggestedTeam?: string | null;
+  note?: string | null;
+};
 
 export type GuestRequestOptions = {
   categories: Option[];
@@ -301,8 +344,14 @@ function readBooking(raw: Raw, index: number): GuestBooking {
     checkInDate: text(raw.checkInDate, reservation.checkInDate),
     checkOutDate: text(raw.checkOutDate, reservation.checkOutDate),
     source: text(raw.source, reservation.source),
+    sourceLabel: text(raw.sourceLabel, reservation.sourceLabel),
     role: text(raw.role),
     outcome: text(raw.outcome, raw.status, reservation.status),
+    outcomeLabel: text(
+      raw.outcomeLabel,
+      raw.statusLabel,
+      reservation.statusLabel,
+    ),
     accommodation: text(
       raw.accommodation,
       raw.offerName,
@@ -380,9 +429,26 @@ function readOptions(value: unknown): Option[] {
   return value.flatMap((item): Option[] => {
     if (typeof item === "string") return [{ value: item, label: item }];
     const raw = record(item);
-    const code = text(raw.value, raw.code, raw.key, raw.id);
+    const code = text(
+      raw.value,
+      raw.category,
+      raw.code,
+      raw.key,
+      raw.id,
+      raw.team,
+      raw.status,
+      raw.priority,
+      raw.reason,
+    );
     if (!code) return [];
-    return [{ value: code, label: text(raw.label, raw.name) ?? code }];
+    return [
+      {
+        value: code,
+        label: text(raw.label, raw.name) ?? code,
+        suggestedTeam: text(raw.suggestedTeam),
+        note: text(raw.note),
+      },
+    ];
   });
 }
 
@@ -392,7 +458,9 @@ export function readGuestRequestOptions(data: unknown): GuestRequestOptions {
     categories: readOptions(raw.categories),
     priorities: readOptions(raw.priorities),
     teams: readOptions(raw.teams),
-    escalationReasons: readOptions(raw.escalationReasons ?? raw.reasons),
+    escalationReasons: readOptions(
+      raw.escalationReasons ?? raw.reasons ?? guestRequestEscalationReasons,
+    ),
     statuses: readOptions(raw.statuses),
     origins: readOptions(raw.origins),
   };
@@ -459,6 +527,28 @@ function readPage<T>(data: unknown, read: (raw: Raw) => T): Paginated<T> {
   };
 }
 
+function readDirectory(data: unknown): GuestDirectory {
+  const raw = record(data);
+  const summary =
+    raw.summary && typeof raw.summary === "object" ? record(raw.summary) : null;
+  return {
+    ...readPage(data, readSummary),
+    filteredCount: count(raw.filteredCount),
+    date: text(raw.date),
+    summary: summary
+      ? {
+          totalProfiles: count(summary.totalProfiles),
+          returningGuests: count(summary.returningGuests),
+          firstTimeGuests: count(summary.firstTimeGuests),
+          notYetStayed: count(summary.notYetStayed),
+          currentlyStaying: count(summary.currentlyStaying),
+          firstTimeArrivalsThisMonth: count(summary.firstTimeArrivalsThisMonth),
+          monthStart: text(summary.monthStart),
+        }
+      : null,
+  };
+}
+
 const guest = (profileId: string) =>
   `hms/guests/${encodeURIComponent(profileId)}`;
 const guestRequest = (requestId: string) =>
@@ -466,10 +556,7 @@ const guestRequest = (requestId: string) =>
 
 export const guestsApi = {
   list: async (propertyId: string, query: GuestQuery = {}) =>
-    readPage(
-      await request<unknown>("hms/guests", { propertyId, query }),
-      readSummary,
-    ),
+    readDirectory(await request<unknown>("hms/guests", { propertyId, query })),
 
   lookup: async (propertyId: string, body: GuestLookup) => {
     const data = await request<unknown>("hms/guests/lookup", {

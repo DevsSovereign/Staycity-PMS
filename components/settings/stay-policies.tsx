@@ -23,6 +23,7 @@ import {
   CardHeading,
   FormActions,
   Notice,
+  OptionField,
   Pill,
   QueryState,
   SelectField,
@@ -404,18 +405,28 @@ function StayPolicyForm({ policy }: { policy: StayPolicy }) {
   ) => (
     <label className="block">
       <span className={fieldLabel}>{label}</span>
-      <input
-        type="number"
-        min={0}
-        inputMode="numeric"
-        value={draft[key]}
-        aria-describedby={`${key}-message`}
-        onChange={(event) => set(key, event.target.value)}
-        className={cn(
-          fieldInput,
-          "[appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none",
-        )}
-      />
+      {key === "preparationMinutes" ? (
+        <OptionField
+          group="settings.preparationMinutes"
+          value={draft[key]}
+          onChange={(value) => set(key, value)}
+          describedBy={`${key}-message`}
+          fallbackType="number"
+        />
+      ) : (
+        <input
+          type="number"
+          min={0}
+          inputMode="numeric"
+          value={draft[key]}
+          aria-describedby={`${key}-message`}
+          onChange={(event) => set(key, event.target.value)}
+          className={cn(
+            fieldInput,
+            "[appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none",
+          )}
+        />
+      )}
       {fieldError(error, key) ? (
         <span
           id={`${key}-message`}
@@ -448,6 +459,7 @@ function StayPolicyForm({ policy }: { policy: StayPolicy }) {
             <TimeField
               id="checkInWindowOpens"
               label="Check-in window opens"
+              group="settings.checkInTimes"
               value={draft.checkInWindowOpens}
               onChange={(value) => set("checkInWindowOpens", value)}
               error={fieldError(error, "checkInWindowOpens")}
@@ -455,6 +467,7 @@ function StayPolicyForm({ policy }: { policy: StayPolicy }) {
             <TimeField
               id="checkInCutOffTime"
               label="Check-in cutoff"
+              group="settings.checkInCutOffTimes"
               value={draft.checkInCutOffTime}
               onChange={(value) => set("checkInCutOffTime", value)}
               error={fieldError(error, "checkInCutOffTime")}
@@ -526,6 +539,7 @@ function StayPolicyForm({ policy }: { policy: StayPolicy }) {
             <TimeField
               id="lateCheckOutUntil"
               label="Late checkout until"
+              group="settings.lateCheckOutUntilTimes"
               value={draft.lateCheckOutUntil}
               onChange={(value) => set("lateCheckOutUntil", value)}
               error={fieldError(error, "lateCheckOutUntil")}

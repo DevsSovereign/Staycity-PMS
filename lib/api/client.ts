@@ -5,6 +5,7 @@ type QueryValue = string | number | boolean | null | undefined;
 export type RequestOptions = {
   method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   body?: unknown;
+  form?: FormData;
   query?: Record<string, QueryValue | QueryValue[]>;
   propertyId?: string;
   signal?: AbortSignal;
@@ -53,13 +54,15 @@ async function send(path: string, options: RequestOptions) {
   if (options.body !== undefined)
     headers.set("content-type", "application/json");
   if (options.propertyId) headers.set("x-property-id", options.propertyId);
+  const body =
+    options.form ??
+    (options.body === undefined ? undefined : JSON.stringify(options.body));
 
   const run = () =>
     fetch(buildUrl(path, options.query), {
       method: options.method ?? "GET",
       headers,
-      body:
-        options.body === undefined ? undefined : JSON.stringify(options.body),
+      body,
       signal: options.signal,
       credentials: "same-origin",
     });
@@ -92,6 +95,16 @@ export async function request<T>(path: string, options: RequestOptions = {}) {
     throw new ApiError(response.status, envelope.error, envelope.correlationId);
   }
   return envelope.data as T;
+}
+
+export async function requestForm<T>(path: string, options: RequestOptions) {
+  const response = await send(path, { ...options, method: "POST" });
+  if (!response.ok) throw await toError(response);
+  const envelope = await response.json();
+  if (envelope?.success === false) {
+    throw new ApiError(response.status, envelope.error, envelope.correlationId);
+  }
+  return (envelope && "data" in envelope ? envelope.data : envelope) as T;
 }
 
 export async function requestRoute<T>(url: string, body?: unknown) {

@@ -7,7 +7,7 @@ import { FormAlert } from "@/components/ui/form-alert";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { maintenanceApi, type HkRoom } from "@/lib/api/operations";
 import { useOperationReference } from "@/lib/api/use-operation";
-import { readFileAsDataUrl } from "@/lib/maintenance/model";
+import { uploadPropertyAssets } from "@/lib/api/upload";
 import { useRefreshHousekeeping } from "./hk-shared";
 
 type Props = {
@@ -26,17 +26,18 @@ export function MaintenanceIssueDialog({ room, onClose, onReported }: Props) {
 
   const report = useMutation({
     mutationFn: async () => {
-      const evidence = photo
+      const uploaded = photo
+        ? await uploadPropertyAssets(propertyId, [photo])
+        : [];
+      const evidence = uploaded.length
         ? {
-            files: [
-              {
-                name: photo.name,
-                size: photo.size,
-                type: photo.type,
-                url: await readFileAsDataUrl(photo),
-                stage: "REPORT" as const,
-              },
-            ],
+            files: uploaded.map((file) => ({
+              name: file.originalName || file.filename,
+              size: file.sizeBytes,
+              type: file.mimeType,
+              url: file.url,
+              stage: "REPORT" as const,
+            })),
           }
         : undefined;
       return maintenanceApi.report(propertyId, {

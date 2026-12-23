@@ -129,7 +129,13 @@ export function StayStatusBadge({
   );
 }
 
-export function ReservationStatusBadge({ value }: { value: string | null }) {
+export function ReservationStatusBadge({
+  value,
+  label,
+}: {
+  value: string | null;
+  label?: string | null;
+}) {
   if (!value) return null;
   return (
     <span
@@ -155,7 +161,7 @@ export function ReservationStatusBadge({ value }: { value: string | null }) {
         ].includes(value) && "bg-canvas text-ink-muted",
       )}
     >
-      {humanize(value)}
+      {label ?? humanize(value)}
     </span>
   );
 }

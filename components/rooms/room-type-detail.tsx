@@ -34,6 +34,8 @@ import { humanize } from "@/lib/api/labels";
 import { floorLabel, shiftDay } from "@/lib/rooms/format";
 import {
   conditionLabel,
+  spaceConditionLabel,
+  spaceOccupancyLabel,
   formatMoney,
   isOccupiedSpace,
   isRetiredSpace,
@@ -51,6 +53,7 @@ import {
 import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
 import { FormAlert } from "../ui/form-alert";
+import { OptionSelect } from "../ui/option-select";
 import { LoadError } from "../ui/load-error";
 import { Menu, menuItemClasses } from "../ui/menu";
 import {
@@ -522,13 +525,14 @@ function DeactivateModal({
       <label htmlFor="deactivate-reason" className={modalLabelClasses}>
         Reason <span className="text-danger">*</span>
       </label>
-      <textarea
+      <OptionSelect
+        group="inventory.offerRetirementReasons"
         id="deactivate-reason"
-        rows={3}
         required
         value={reason}
-        onChange={(event) => setReason(event.target.value)}
-        className="w-full resize-none rounded-lg border border-line bg-surface px-3 py-2.5 text-[13px] text-ink outline-none focus:border-brand-500"
+        onChange={setReason}
+        placeholder="Select a reason"
+        className="h-10 w-full rounded-lg border border-line bg-surface px-3 text-[13px] text-ink outline-none focus:border-brand-500"
       />
       <FormAlert error={deactivate.error} className="mt-4" />
       <ModalFooter>
@@ -1058,12 +1062,12 @@ function RoomsTab({ offer, propertyId }: { offer: Offer; propertyId: string }) {
                   </td>
                   <td className="px-3 py-3">
                     <Pill tone={occupied ? "blue" : "gray"}>
-                      {occupied ? "Occupied" : "Vacant"}
+                      {spaceOccupancyLabel(room)}
                     </Pill>
                   </td>
                   <td className="px-3 py-3">
                     <Pill tone={conditionTones[room.condition] ?? "gray"}>
-                      {conditionLabel(room.condition)}
+                      {spaceConditionLabel(room)}
                     </Pill>
                   </td>
                   <td className="px-3 py-3 text-ink">

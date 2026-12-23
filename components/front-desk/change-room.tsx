@@ -5,6 +5,10 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { Checkbox } from "@/components/ui/checkbox";
 import { FormAlert } from "@/components/ui/form-alert";
+import {
+  OptionSelect,
+  useOptionRequiresNote,
+} from "@/components/ui/option-select";
 import { PageSpinner } from "@/components/ui/page-spinner";
 import { fieldError, isApiError } from "@/lib/api/errors";
 import { frontDeskApi, frontDeskKeys } from "@/lib/api/front-desk";
@@ -61,6 +65,11 @@ export function ChangeRoomFlow({
   const [selected, setSelected] = useState(preselect?.spaceId ?? "");
   const [search, setSearch] = useState("");
   const [reason, setReason] = useState("");
+  const [note, setNote] = useState("");
+  const noteRequired = useOptionRequiresNote(
+    "frontDesk.roomChangeReasons",
+    reason,
+  );
   const [confirmed, setConfirmed] = useState(false);
 
   const shortlet = property.propertyKind === "SHORTLET";
@@ -72,6 +81,7 @@ export function ChangeRoomFlow({
         stayId,
         newSpaceId: spaceId,
         reason: reason.trim(),
+        note: noteRequired ? note.trim() : undefined,
         confirmTransferred: true,
         operationReference: op.current(),
       }),
@@ -346,7 +356,10 @@ export function ChangeRoomFlow({
                       )}
                     </td>
                     <td className="px-3 py-2.5">
-                      <HousekeepingTag state={room.condition} />
+                      <HousekeepingTag
+                        state={room.condition}
+                        label={room.conditionLabel}
+                      />
                     </td>
                   </tr>
                 );
@@ -375,7 +388,11 @@ export function ChangeRoomFlow({
 
   if (step.kind === "confirm") {
     const departure = fullDay(stay.dates.checkOutDate);
-    const valid = reason.trim() !== "" && confirmed && can("frontdesk.write");
+    const valid =
+      reason.trim() !== "" &&
+      (!noteRequired || note.trim() !== "") &&
+      confirmed &&
+      can("frontdesk.write");
     return (
       <DeskDialog
         title="Confirm room change"
@@ -457,18 +474,43 @@ export function ChangeRoomFlow({
         >
           Reason *
         </label>
-        <input
+        <OptionSelect
+          group="frontDesk.roomChangeReasons"
           id="change-room-reason"
           required
           value={reason}
-          onChange={(event) => setReason(event.target.value)}
-          placeholder="Enter a reason"
+          onChange={setReason}
+          placeholder="Select a reason"
           className={cn(fieldClasses, "mt-1.5")}
         />
         {fieldError(change.error, "reason") ? (
           <p role="alert" className="mt-1 text-xs text-danger">
             {fieldError(change.error, "reason")}
           </p>
+        ) : null}
+        {noteRequired ? (
+          <>
+            <label
+              htmlFor="change-room-note"
+              className="mt-3 block text-xs font-semibold text-ink"
+            >
+              Note *
+            </label>
+            <textarea
+              id="change-room-note"
+              required
+              rows={2}
+              value={note}
+              onChange={(event) => setNote(event.target.value)}
+              placeholder="Add details"
+              className={cn(fieldClasses, "mt-1.5 h-auto py-2")}
+            />
+            {fieldError(change.error, "note") ? (
+              <p role="alert" className="mt-1 text-xs text-danger">
+                {fieldError(change.error, "note")}
+              </p>
+            ) : null}
+          </>
         ) : null}
         <h3 className="mt-4 text-[15px] font-bold text-ink">{Word} handover</h3>
         <div className="mt-2 overflow-x-auto rounded-lg border border-line">

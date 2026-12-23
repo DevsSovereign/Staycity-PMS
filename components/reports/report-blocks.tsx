@@ -2,15 +2,22 @@
 
 import { Fragment, type ReactNode } from "react";
 import { CircleAlert } from "lucide-react";
+import { sectionRoutes } from "@/components/finance/finance-data";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { humanize } from "@/lib/api/labels";
 import type {
   MetricDefinition,
+  RecordSubject,
   ReportBlock,
+  ReportMetric,
   ReportPeriodQuery,
   ReportSectionData,
 } from "@/lib/api/reports";
-import { formatDateKey, formatMetric } from "@/lib/reports/format";
+import {
+  formatDateKey,
+  formatMetric,
+  formatTimestamp,
+} from "@/lib/reports/format";
 import { periodSearch } from "@/lib/reports/use-report-period";
 import { cn } from "@/lib/utils/cn";
 import { LineChart, chartColors, type LineSeries } from "./report-charts";
@@ -34,25 +41,41 @@ const metaKeys = new Set([
   "label",
   "state",
   "note",
+  "reason",
+  "unavailable",
   "records",
   "description",
   "scope",
   "unit",
+  "basis",
+  "currency",
   "link",
   "links",
   "path",
+  "index",
 ]);
 
 const sectionMetaKeys = new Set([
+  "meta",
+  "headlines",
   "period",
   "generatedAt",
   "dataThrough",
+  "historyNote",
+  "comparison",
+  "currency",
   "sections",
   "exploreReports",
   "property",
   "permissions",
   "roles",
 ]);
+
+const hiddenColumns = new Set(["id", "index", "link", "links", "comparison"]);
+
+function isNoteKey(key: string) {
+  return /(^note$|Note$|Unavailable$|unavailableReason$)/.test(key);
+}
 
 const axisKeys = [
   "date",
@@ -94,6 +117,90 @@ function isBlock(value: unknown): value is ReportBlock {
   return isObject(value) && typeof value.state === "string";
 }
 
+function isMetric(value: unknown): value is ReportMetric {
+  return (
+    isObject(value) &&
+    typeof value.key === "string" &&
+    typeof value.unit === "string" &&
+    "value" in value
+  );
+}
+
+function noteOf(value: Record<string, unknown>) {
+  for (const key of ["note", "reason"]) {
+    if (typeof value[key] === "string" && value[key]) return value[key];
+  }
+  return null;
+}
+
+function unavailableNotes(value: Record<string, unknown>) {
+  if (!Array.isArray(value.unavailable)) return [];
+  return value.unavailable
+    .map((item) =>
+      typeof item === "string"
+        ? item
+        : isObject(item)
+          ? (["reason", "message", "note", "label", "key"]
+              .map((key) => item[key])
+              .find((entry) => typeof entry === "string") as string | undefined)
+          : undefined,
+    )
+    .filter((item): item is string => Boolean(item));
+}
+
+type Link = { href: string; label: string };
+
+function linkOf(
+  value: Record<string, unknown>,
+  routeKey: string,
+  query: ReportPeriodQuery,
+): Link | null {
+  const search = periodSearch(query);
+  const withFilter = (filter: unknown) => {
+    if (!isObject(filter)) return search;
+    const params = new URLSearchParams(search.replace(/^\?/, ""));
+    for (const [key, item] of Object.entries(filter)) {
+      if (typeof item === "string" || typeof item === "number") {
+        params.set(key, String(item));
+      }
+    }
+    const text = params.toString();
+    return text ? `?${text}` : "";
+  };
+  const records = isObject(value.records) ? value.records : null;
+  if (records && typeof records.subject === "string") {
+    return {
+      href: `/properties/${routeKey}/reports/records/${records.subject}${withFilter(records.filter)}`,
+      label: "View records",
+    };
+  }
+  const link = isObject(value.link) ? value.link : null;
+  if (!link) return null;
+  if (typeof link.records === "string") {
+    return {
+      href: `/properties/${routeKey}/reports/records/${link.records as RecordSubject}${withFilter(link.filter)}`,
+      label: "View records",
+    };
+  }
+  if (link.module === "FINANCE" && typeof link.path === "string") {
+    const route =
+      sectionRoutes[link.path.replace(/^\//, "").toUpperCase()] ?? null;
+    return route
+      ? {
+          href: `/properties/${routeKey}/finance/${route}`,
+          label: "Open in Finance",
+        }
+      : null;
+  }
+  if (typeof link.report === "string") {
+    return {
+      href: `/properties/${routeKey}/reports/${link.report}${search}`,
+      label: "Open report",
+    };
+  }
+  return null;
+}
+
 function isNumeric(value: unknown) {
   return (
     (typeof value === "number" && Number.isFinite(value)) ||
@@ -103,16 +210,50 @@ function isNumeric(value: unknown) {
   );
 }
 
-export function collectBlocks(data: ReportSectionData) {
+export type CollectedBlock = {
+  key: string;
+  block: ReportBlock;
+  rows?: unknown[];
+};
+
+export function collectBlocks(data: ReportSectionData): CollectedBlock[] {
   if (Array.isArray(data.sections)) {
     return data.sections.map((block, index) => ({
       key: block.key ?? String(index),
       block,
     }));
   }
+  const blocks: CollectedBlock[] = [];
+  for (const [key, value] of Object.entries(data)) {
+    if (sectionMetaKeys.has(key) || isNoteKey(key)) continue;
+    if (isObject(value)) {
+      blocks.push({
+        key,
+        block: {
+          ...value,
+          state: typeof value.state === "string" ? value.state : "VERIFIED",
+        } as ReportBlock,
+      });
+    } else if (Array.isArray(value)) {
+      blocks.push({ key, block: { state: "VERIFIED" }, rows: value });
+    } else if (typeof value === "number" || typeof value === "boolean") {
+      blocks.push({ key, block: { state: "VERIFIED", [key]: value } });
+    }
+  }
+  return blocks;
+}
+
+export function sectionNotes(data: ReportSectionData) {
+  if (Array.isArray(data.sections)) return [];
   return Object.entries(data)
-    .filter(([key, value]) => !sectionMetaKeys.has(key) && isBlock(value))
-    .map(([key, value]) => ({ key, block: value as ReportBlock }));
+    .filter(
+      ([key, value]) =>
+        !sectionMetaKeys.has(key) &&
+        isNoteKey(key) &&
+        typeof value === "string" &&
+        value.trim() !== "",
+    )
+    .map(([key, value]) => ({ key, text: value as string }));
 }
 
 function referenceOf(value: Record<string, unknown>) {
@@ -128,11 +269,21 @@ function cellValue(
   currency: string,
   definitions: Definitions,
 ) {
+  if (isMetric(value)) {
+    return value.available === false || value.value === null
+      ? "—"
+      : formatMetric(value.key, value.value, value.currency ?? currency, {
+          key: value.key,
+          unit: value.unit,
+        });
+  }
   if (isObject(value)) return referenceOf(value) ?? "—";
   if (Array.isArray(value))
     return value.filter(isScalar).map(String).join(", ") || "—";
   if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value))
     return formatDateKey(value);
+  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}T/.test(value))
+    return formatTimestamp(value);
   if (typeof value === "string" && !isNumeric(value)) {
     return /^[A-Z0-9_]+$/.test(value) ? humanize(value) : value;
   }
@@ -160,26 +311,46 @@ export function RowsTable({
   rows,
   currency,
   definitions,
+  query,
 }: {
   label: string;
   rows: Record<string, unknown>[];
   currency: string;
   definitions: Definitions;
+  query?: ReportPeriodQuery;
 }) {
+  const { routeKey } = useWorkspace();
   const keys: string[] = [];
   for (const row of rows.slice(0, 25)) {
     for (const [key, value] of Object.entries(row)) {
-      if (keys.includes(key) || key === "id") continue;
+      if (keys.includes(key) || hiddenColumns.has(key) || /Id$/.test(key))
+        continue;
       if (Array.isArray(value) && !value.every(isScalar)) continue;
       keys.push(key);
     }
   }
-  const columns = keys.slice(0, 9).map((key) => ({
+  const links = query
+    ? rows.map((row) => linkOf(row, routeKey, query))
+    : rows.map(() => null);
+  const columns: {
+    label: string;
+    strong: boolean;
+    cell: (item: { row: Record<string, unknown>; index: number }) => ReactNode;
+  }[] = keys.slice(0, 9).map((key) => ({
     label: definitions?.get(key)?.label ?? labelOf(key),
     strong: key === keys[0],
-    cell: (item: { row: Record<string, unknown> }) =>
-      cellValue(key, item.row[key], currency, definitions),
+    cell: (item) => cellValue(key, item.row[key], currency, definitions),
   }));
+  if (links.some(Boolean)) {
+    columns.push({
+      label: "Action",
+      strong: false,
+      cell: (item) => {
+        const link = links[item.index];
+        return link ? <TextLink href={link.href}>{link.label}</TextLink> : "";
+      },
+    });
+  }
   return (
     <ReportTable
       label={label}
@@ -197,6 +368,7 @@ function seriesOf(rows: Record<string, unknown>[]) {
   const numeric = Object.keys(rows[0]).filter(
     (key) =>
       key !== axis &&
+      key !== "index" &&
       rows.every((row) => row[key] === null || isNumeric(row[key])),
   );
   if (numeric.length === 0) return null;
@@ -254,22 +426,72 @@ function SeriesChart({
   );
 }
 
+function MetricValue({
+  metric,
+  currency,
+}: {
+  metric: ReportMetric;
+  currency: string;
+}) {
+  const reason =
+    metric.available === false || metric.value === null
+      ? metric.unavailableReason
+      : null;
+  return (
+    <span className="flex flex-col items-end text-right">
+      {cellValue(metric.key, metric, currency, undefined)}
+      {reason ? (
+        <span className="mt-0.5 max-w-[260px] text-xs font-normal text-ink-muted">
+          {reason}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 function BlockContent({
   value,
   currency,
   definitions,
   depth,
+  query,
 }: {
   value: Record<string, unknown>;
   currency: string;
   definitions: Definitions;
   depth: number;
+  query: ReportPeriodQuery;
 }) {
+  const { routeKey } = useWorkspace();
   const scalars: { label: ReactNode; value: ReactNode; key: string }[] = [];
   const nested: ReactNode[] = [];
 
   for (const [key, item] of Object.entries(value)) {
     if (metaKeys.has(key)) continue;
+    if (isNoteKey(key)) {
+      if (typeof item === "string" && item.trim() !== "") {
+        nested.push(
+          <p key={key} className="mt-3 text-xs text-ink-muted">
+            {item}
+          </p>,
+        );
+      }
+      continue;
+    }
+    if (isMetric(item)) {
+      const definition = definitions?.get(item.key);
+      scalars.push({
+        key,
+        label: (
+          <span className="inline-flex items-center gap-1">
+            {labelOf(key) === labelOf(item.key) ? item.label : labelOf(key)}
+            {definition ? <DefinitionPopover definition={definition} /> : null}
+          </span>
+        ),
+        value: <MetricValue metric={item} currency={currency} />,
+      });
+      continue;
+    }
     if (isScalar(item)) {
       scalars.push({
         key,
@@ -309,12 +531,15 @@ function BlockContent({
                 rows={rows}
                 currency={currency}
                 definitions={definitions}
+                query={query}
               />
             </>
           )}
         </div>,
       );
     } else if (isObject(item) && depth < 3) {
+      const link = linkOf(item, routeKey, query);
+      const note = isBlock(item) ? noteOf(item) : null;
       nested.push(
         <div key={key} className="mt-4">
           <div className="flex flex-wrap items-center gap-2">
@@ -323,19 +548,28 @@ function BlockContent({
             </h3>
             {isBlock(item) ? <StatePill state={item.state} /> : null}
           </div>
+          {typeof item.description === "string" ? (
+            <p className="mt-0.5 text-xs text-ink-muted">{item.description}</p>
+          ) : null}
           {isBlock(item) && item.state === "UNAVAILABLE" ? (
-            <Unavailable note={item.note} />
+            <Unavailable note={note} />
           ) : isBlock(item) && item.state === "NOT_PERMITTED" ? null : (
             <>
-              {isBlock(item) && item.note ? (
-                <p className="mt-1 text-xs text-ink-muted">{item.note}</p>
+              {note ? (
+                <p className="mt-1 text-xs text-ink-muted">{note}</p>
               ) : null}
               <BlockContent
                 value={item}
                 currency={currency}
                 definitions={definitions}
                 depth={depth + 1}
+                query={query}
               />
+              {link ? (
+                <TextLink href={link.href} className="mt-3">
+                  {link.label}
+                </TextLink>
+              ) : null}
             </>
           )}
         </div>,
@@ -396,6 +630,7 @@ function Unavailable({
 export function BlockPanel({
   name,
   block,
+  rows,
   currency,
   definitions,
   query,
@@ -404,6 +639,7 @@ export function BlockPanel({
 }: {
   name: string;
   block: ReportBlock;
+  rows?: unknown[];
   currency: string;
   definitions: Definitions;
   query: ReportPeriodQuery;
@@ -413,17 +649,9 @@ export function BlockPanel({
   const { routeKey } = useWorkspace();
   if (block.state === "NOT_PERMITTED") return null;
   const title = block.title ?? block.label ?? labelOf(name);
-  const records = block.records;
-  const recordsHref = records
-    ? `/properties/${routeKey}/reports/records/${records.subject}${periodSearch(
-        query,
-      )}${
-        records.filter
-          ? (periodSearch(query) ? "&" : "?") +
-            new URLSearchParams(records.filter).toString()
-          : ""
-      }`
-    : null;
+  const link = linkOf(block, routeKey, query);
+  const note = noteOf(block);
+  const missing = unavailableNotes(block);
 
   return (
     <Panel
@@ -434,32 +662,98 @@ export function BlockPanel({
       aside={<StatePill state={block.state} />}
     >
       {block.state === "UNAVAILABLE" ? (
-        <Unavailable note={block.note} onRetry={onRetry} retrying={retrying} />
+        <Unavailable note={note} onRetry={onRetry} retrying={retrying} />
       ) : (
         <>
-          {block.note ? (
+          {note ? (
             <Banner
               tone={block.state === "PARTIAL" ? "warning" : "info"}
               title={humanize(block.state)}
               className="mt-3"
             >
-              {block.note}
+              {note}
             </Banner>
           ) : null}
-          <BlockContent
-            value={block}
-            currency={currency}
-            definitions={definitions}
-            depth={0}
-          />
-          {recordsHref ? (
-            <TextLink href={recordsHref} className="mt-3">
-              View records
+          {missing.length > 0 ? (
+            <Banner tone="warning" title="Partial" className="mt-3">
+              {missing.join(" ")}
+            </Banner>
+          ) : null}
+          {rows ? (
+            <RowsContent
+              name={name}
+              rows={rows}
+              currency={currency}
+              definitions={definitions}
+              query={query}
+            />
+          ) : (
+            <BlockContent
+              value={block}
+              currency={currency}
+              definitions={definitions}
+              depth={0}
+              query={query}
+            />
+          )}
+          {link ? (
+            <TextLink href={link.href} className="mt-3">
+              {link.label}
             </TextLink>
           ) : null}
         </>
       )}
     </Panel>
+  );
+}
+
+function RowsContent({
+  name,
+  rows,
+  currency,
+  definitions,
+  query,
+}: {
+  name: string;
+  rows: unknown[];
+  currency: string;
+  definitions: Definitions;
+  query: ReportPeriodQuery;
+}) {
+  if (rows.length === 0) {
+    return <p className="mt-3 text-[13px] text-ink-muted">—</p>;
+  }
+  if (rows.every(isScalar)) {
+    return (
+      <ul className="mt-3 list-disc space-y-1 pl-5 text-[13px] text-ink">
+        {rows.map((row, index) => (
+          <li key={index}>{String(row ?? "—")}</li>
+        ))}
+      </ul>
+    );
+  }
+  const objects = rows.filter(isObject);
+  const series = seriesOf(objects);
+  return (
+    <>
+      {series ? (
+        <SeriesChart
+          label={labelOf(name)}
+          rows={objects}
+          axis={series.axis}
+          numeric={series.numeric}
+          currency={currency}
+          definitions={definitions}
+        />
+      ) : null}
+      <RowsTable
+        label={labelOf(name)}
+        rows={objects}
+        currency={currency}
+        definitions={definitions}
+        query={query}
+      />
+    </>
   );
 }
 

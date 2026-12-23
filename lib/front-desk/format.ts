@@ -125,8 +125,22 @@ export function stayTone(status: string | null | undefined): StayTone {
   }
 }
 
-export function stayStatusLabel(status: string | null | undefined) {
-  return humanize(status) || "—";
+export function stayStatusLabel(
+  status: string | null | undefined,
+  label?: string | null,
+) {
+  return label || humanize(status) || "—";
+}
+
+export function sourceLabel(
+  source: string | null | undefined,
+  label?: string | null,
+) {
+  return label || humanize(source) || "—";
+}
+
+export function rowStatusLabel(rows: DeskStayRow[], status: string) {
+  return rows.find((row) => row.status === status)?.statusLabel ?? undefined;
 }
 
 export function isUncertain(error: unknown) {
@@ -138,8 +152,61 @@ export type ReservationGroup = {
   reservationId: string;
   reference: string;
   guestName: string;
+  source: string | null;
+  sourceLabel: string | null;
+  currency: string;
+  balance: number | null;
+  balanceOutstanding: boolean;
+  expectedArrivalTime: string | null;
   rows: DeskStayRow[];
 };
+
+function balanceOf(row: DeskStayRow) {
+  if (row.balance === null || row.balance === undefined) return null;
+  const value = Number(row.balance);
+  return Number.isFinite(value) ? value : null;
+}
+
+export function hasBalances(rows: DeskStayRow[]) {
+  return rows.some((row) => balanceOf(row) !== null);
+}
+
+export function outstandingOf(groups: ReservationGroup[]) {
+  const owing = groups.filter((group) => group.balanceOutstanding);
+  const byCurrency = new Map<string, number>();
+  for (const group of owing) {
+    byCurrency.set(
+      group.currency,
+      (byCurrency.get(group.currency) ?? 0) + (group.balance ?? 0),
+    );
+  }
+  const total =
+    byCurrency.size === 0
+      ? money(0)
+      : [...byCurrency.entries()]
+          .map(([currency, value]) => money(value, currency))
+          .join(" · ");
+  return { total, owing: owing.length };
+}
+
+function minutesOf(time: string | null | undefined) {
+  if (!time) return null;
+  const [h, m] = time.split(":").map(Number);
+  return Number.isNaN(h) ? null : h * 60 + (m || 0);
+}
+
+export function arrivalMinutes(group: ReservationGroup) {
+  return minutesOf(group.expectedArrivalTime);
+}
+
+export function byArrivalTime(a: ReservationGroup, b: ReservationGroup) {
+  const x = arrivalMinutes(a);
+  const y = arrivalMinutes(b);
+  if (x === y) return 0;
+  if (x === null) return 1;
+  if (y === null) return -1;
+  return x - y;
+}
 
 export function groupByReservation(rows: DeskStayRow[]) {
   const groups = new Map<string, ReservationGroup>();
@@ -151,8 +218,23 @@ export function groupByReservation(rows: DeskStayRow[]) {
         reservationId: row.reservationId,
         reference: row.reservationReference,
         guestName: row.guestName,
+        source: row.source ?? null,
+        sourceLabel: row.sourceLabel ?? null,
+        currency: row.currency || "NGN",
+        balance: balanceOf(row),
+        balanceOutstanding: row.balanceOutstanding ?? (balanceOf(row) ?? 0) > 0,
+        expectedArrivalTime: row.expectedArrivalTime?.slice(0, 5) ?? null,
         rows: [row],
       });
+  }
+  for (const group of groups.values()) {
+    if (!group.expectedArrivalTime) {
+      const times = group.rows
+        .map((row) => row.expectedArrivalTime?.slice(0, 5))
+        .filter((value): value is string => Boolean(value))
+        .sort();
+      group.expectedArrivalTime = times[0] ?? null;
+    }
   }
   return [...groups.values()];
 }

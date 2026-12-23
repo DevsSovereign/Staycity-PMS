@@ -36,8 +36,17 @@ export type HmsNotification = {
 export type NotificationList = {
   items: HmsNotification[];
   pagination: Pagination & { limit?: number };
+  unread?: number;
   unreadCount?: number;
+  mandatoryCategories?: string[];
 };
+
+export function unreadOf(list: NotificationList | undefined) {
+  if (!list) return undefined;
+  if (typeof list.unread === "number") return list.unread;
+  if (typeof list.unreadCount === "number") return list.unreadCount;
+  return undefined;
+}
 
 export const notificationsApi = {
   list: (propertyId: string, query: NotificationQuery = {}) =>

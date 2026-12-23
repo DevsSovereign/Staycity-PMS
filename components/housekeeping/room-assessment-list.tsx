@@ -24,6 +24,7 @@ import {
 } from "@/lib/api/operations";
 import { cn } from "@/lib/utils/cn";
 import {
+  conditionLabel,
   conditionLabels,
   listPageSize,
   useRefreshHousekeeping,
@@ -316,7 +317,7 @@ export function RoomAssessmentList() {
                             conditionStyles[room.condition],
                           )}
                         >
-                          {conditionLabels[room.condition]}
+                          {conditionLabel(room)}
                         </span>
                       </td>
                       <td className="px-4 py-3">
@@ -457,7 +458,7 @@ export function RoomAssessmentList() {
                   conditionStyles[activeRoom.condition],
                 )}
               >
-                {conditionLabels[activeRoom.condition]}
+                {conditionLabel(activeRoom)}
               </span>
             </p>
             <form onSubmit={saveAssessment}>

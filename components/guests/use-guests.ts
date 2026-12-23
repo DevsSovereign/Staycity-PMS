@@ -26,13 +26,14 @@ export function useGuestDirectory(query: GuestQuery) {
   });
 }
 
-export function useGuestCount(query: GuestQuery) {
+export function useGuestCount(query: GuestQuery, enabled: boolean) {
   const { propertyId } = useWorkspace();
   const counted = { ...query, page: 1, pageSize: 1 };
   return useQuery({
     queryKey: guestKeys.list(propertyId, counted),
     queryFn: () => guestsApi.list(propertyId, counted),
     select: (data) => data.pagination.total,
+    enabled,
   });
 }
 

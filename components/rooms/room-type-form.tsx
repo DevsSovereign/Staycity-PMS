@@ -19,6 +19,7 @@ import {
 import { plural } from "@/lib/rooms/format";
 import { cn } from "@/lib/utils/cn";
 import { FormAlert } from "../ui/form-alert";
+import { OptionSelect } from "../ui/option-select";
 import { Menu, menuItemClasses } from "../ui/menu";
 import { Modal, ModalButton, ModalFooter } from "../ui/modal";
 import { focusRing } from "../maintenance/maintenance-parts";
@@ -337,7 +338,10 @@ export function ManagePhotosModal({
           </li>
         ))}
         <li>
-          <AddPhotoTile onAdd={(url) => onChange([...images, url])} />
+          <AddPhotoTile
+            count={images.length}
+            onAdd={(urls) => onChange([...images, ...urls])}
+          />
         </li>
       </ul>
       <ModalFooter>
@@ -532,15 +536,15 @@ export function RoomTypeFormFields({
                 <label htmlFor={`bed-type-${index}`} className={fieldLabel}>
                   Bed type
                 </label>
-                <input
+                <OptionSelect
+                  group="inventory.bedTypes"
                   id={`bed-type-${index}`}
                   value={bed.type}
                   aria-invalid={Boolean(
                     fieldError(error, `bedConfiguration.${index}.type`),
                   )}
-                  onChange={(event) =>
-                    setBed(index, { type: event.target.value })
-                  }
+                  onChange={(type) => setBed(index, { type })}
+                  placeholder="Select bed type"
                   className={fieldInput}
                 />
                 <FieldError
@@ -639,7 +643,8 @@ export function RoomTypeFormFields({
           ))}
           <li>
             <AddPhotoTile
-              onAdd={(url) => onChange({ images: [...images, url] })}
+              count={images.length}
+              onAdd={(urls) => onChange({ images: [...images, ...urls] })}
             />
           </li>
         </ul>

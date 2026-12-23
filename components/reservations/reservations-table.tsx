@@ -122,7 +122,7 @@ export function ReservationsTable({
                         : "—"}
                     </td>
                     <td className={mutedCell}>
-                      {sourceLabel(reservation.source)}
+                      {sourceLabel(reservation.source, reservation.sourceLabel)}
                     </td>
                     <td className={mutedCell}>
                       {reservation.paymentTerm
@@ -133,6 +133,9 @@ export function ReservationsTable({
                       <StatusBadge
                         status={
                           reservation.noShow ? "NO_SHOW" : reservation.status
+                        }
+                        label={
+                          reservation.noShow ? null : reservation.statusLabel
                         }
                       />
                     </td>

@@ -160,7 +160,7 @@ export function AssignModal({
             <p className="mt-1.5 text-xs text-ink-muted">
               The issue status will remain{" "}
               <span className="font-bold text-ink">
-                {statusLabels[detail.status]}
+                {detail.statusLabel || statusLabels[detail.status]}
               </span>
               .
             </p>

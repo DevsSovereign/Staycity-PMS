@@ -17,7 +17,13 @@ import {
 import { humanize } from "@/lib/api/labels";
 import { reservationsApi, type LedgerEntry } from "@/lib/api/reservations";
 import { useOperationReference } from "@/lib/api/use-operation";
-import { money, record, stampFull, text } from "@/lib/front-desk/format";
+import {
+  money,
+  record,
+  sourceLabel,
+  stampFull,
+  text,
+} from "@/lib/front-desk/format";
 import { useRefreshDesk } from "@/lib/front-desk/queries";
 import { cn } from "@/lib/utils/cn";
 import {
@@ -67,7 +73,7 @@ function useWord() {
 }
 
 export function stayLineOf(stay: StayDetails, Word: string) {
-  return `${stay.room ? `${Word} ${stay.room.identifier} · ` : ""}${stay.offer.name} · ${humanize(stay.reservation.source)}`;
+  return `${stay.room ? `${Word} ${stay.room.identifier} · ` : ""}${stay.offer.name} · ${sourceLabel(stay.reservation.source, stay.reservation.sourceLabel)}`;
 }
 
 export type RequestRow = {

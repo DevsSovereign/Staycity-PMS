@@ -13,7 +13,11 @@ import {
 import { Avatar } from "@/components/ui/avatar";
 import { Menu, menuItemClasses } from "@/components/ui/menu";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
-import { notificationKeys, notificationsApi } from "@/lib/api/notifications";
+import {
+  notificationKeys,
+  notificationsApi,
+  type NotificationList,
+} from "@/lib/api/notifications";
 import { describeRoles, propertyHref } from "@/lib/api/workspace";
 import { cn } from "@/lib/utils/cn";
 import { NotificationsPanel } from "./notifications-panel";
@@ -22,9 +26,8 @@ const UNREAD_POLL_MS = 60_000;
 
 export function Topbar({ onOpenNav }: { onOpenNav: () => void }) {
   const [notificationsOpen, setNotificationsOpen] = useState(false);
-  const { property, properties, propertyId, routeKey, actor, roles, email } =
+  const { property, properties, propertyId, routeKey, roles, displayName } =
     useWorkspace();
-  const displayName = actor.name ?? email;
 
   const unreadQuery = useQuery({
     queryKey: notificationKeys.unread(propertyId),
@@ -32,7 +35,13 @@ export function Topbar({ onOpenNav }: { onOpenNav: () => void }) {
       notificationsApi.list(propertyId, { unreadOnly: true, pageSize: 1 }),
     refetchInterval: UNREAD_POLL_MS,
   });
-  const unread = unreadQuery.data?.pagination.total ?? 0;
+  const unreadData = unreadQuery.data as
+    (NotificationList & { unread?: number }) | undefined;
+  const unread =
+    unreadData?.unread ??
+    unreadData?.unreadCount ??
+    unreadData?.pagination?.total ??
+    0;
   const published = property.publicationStatus === "PUBLISHED";
 
   return (

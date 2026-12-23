@@ -57,6 +57,12 @@ function optionLabel(option: Option) {
   return option.label === option.value ? humanize(option.value) : option.label;
 }
 
+function labelFor(options: Option[], value: string | null) {
+  if (!value) return "";
+  const match = options.find((option) => option.value === value);
+  return match ? optionLabel(match) : humanize(value);
+}
+
 function OptionList({ options }: { options: Option[] }) {
   return (
     <>
@@ -305,13 +311,16 @@ export function GuestRequestsOverview() {
                             {item.subject}
                           </p>
                           <p className="text-[12px] text-ink-muted">
-                            {[item.reference, item.team && humanize(item.team)]
+                            {[
+                              item.reference,
+                              labelFor(options.teams, item.team),
+                            ]
                               .filter(Boolean)
                               .join(" · ")}
                           </p>
                         </td>
                         <td className="px-4 py-3 text-ink">
-                          {humanize(item.category) || "—"}
+                          {labelFor(options.categories, item.category) || "—"}
                         </td>
                         <td className="px-4 py-3">
                           <Pill
@@ -414,6 +423,9 @@ function NewGuestRequestModal({
   const [guestName, setGuestName] = useState("");
   const [receivedAt, setReceivedAt] = useState("");
   const create = useCreateGuestRequest();
+  const categoryNote = options.categories.find(
+    (option) => option.value === category,
+  )?.note;
 
   const submit = () =>
     create.mutate(
@@ -459,6 +471,11 @@ function NewGuestRequestModal({
               <option value="">Select category</option>
               <OptionList options={options.categories} />
             </select>
+            {categoryNote ? (
+              <span className="mt-1.5 block text-[12px] text-ink-muted">
+                {categoryNote}
+              </span>
+            ) : null}
             <FieldError
               id="request-category-error"
               message={fieldError(create.error, "category")}
@@ -586,7 +603,7 @@ export function GuestRequestModal({
   const request = detail.data;
   const title = request?.subject || "Guest request";
   const description = request
-    ? [request.reference, humanize(request.category)]
+    ? [request.reference, labelFor(options.categories, request.category)]
         .filter(Boolean)
         .join(" · ")
     : undefined;
@@ -609,6 +626,11 @@ export function GuestRequestModal({
       return (
         <RouteForm
           requestId={requestId}
+          suggestedTeam={
+            options.categories.find(
+              (option) => option.value === request.category,
+            )?.suggestedTeam ?? ""
+          }
           title={title}
           description={description}
           options={options}
@@ -854,13 +876,14 @@ function UpdateForm({
 
 function RouteForm({
   requestId,
+  suggestedTeam,
   title,
   description,
   options,
   onClose,
   onDone,
-}: FormProps) {
-  const [team, setTeam] = useState("");
+}: FormProps & { suggestedTeam: string }) {
+  const [team, setTeam] = useState(suggestedTeam);
   const [note, setNote] = useState("");
   const route = useRouteGuestRequest(requestId);
 
@@ -937,8 +960,10 @@ function EscalateForm({
   onClose,
   onDone,
 }: FormProps) {
+  const { routeKey } = useWorkspace();
   const [reason, setReason] = useState("");
-  const [note, setNote] = useState("");
+  const [detail, setDetail] = useState("");
+  const [caseReference, setCaseReference] = useState("");
   const escalate = useEscalateGuestRequest(requestId);
 
   return (
@@ -953,40 +978,53 @@ function EscalateForm({
         <FormAlert error={escalate.error} />
         <label className="block">
           <span className={labelClasses}>Reason *</span>
-          {options.escalationReasons.length > 0 ? (
-            <select
-              value={reason}
-              onChange={(event) => setReason(event.target.value)}
-              required
-              className={cn(selectClasses, "w-full")}
-            >
-              <option value="">Select reason</option>
-              <OptionList options={options.escalationReasons} />
-            </select>
-          ) : (
-            <input
-              value={reason}
-              onChange={(event) => setReason(event.target.value)}
-              required
-              className={fieldClasses}
-            />
-          )}
+          <select
+            value={reason}
+            onChange={(event) => setReason(event.target.value)}
+            required
+            className={cn(selectClasses, "w-full")}
+          >
+            <option value="">Select reason</option>
+            <OptionList options={options.escalationReasons} />
+          </select>
           <FieldError
             id="escalate-reason-error"
             message={fieldError(escalate.error, "reason")}
           />
         </label>
         <label className="block">
-          <span className={labelClasses}>Note</span>
+          <span className={labelClasses}>Detail</span>
           <textarea
-            value={note}
-            onChange={(event) => setNote(event.target.value)}
+            value={detail}
+            onChange={(event) => setDetail(event.target.value)}
             rows={3}
             className={textareaClasses}
           />
           <FieldError
-            id="escalate-note-error"
-            message={fieldError(escalate.error, "note")}
+            id="escalate-detail-error"
+            message={fieldError(escalate.error, "detail")}
+          />
+        </label>
+        <label className="block">
+          <span className={labelClasses}>Support case reference</span>
+          <input
+            value={caseReference}
+            onChange={(event) => setCaseReference(event.target.value)}
+            className={fieldClasses}
+          />
+          <span className="mt-1.5 block text-[12px] text-ink-muted">
+            Escalating does not open a support case.{" "}
+            <Link
+              href={`/properties/${routeKey}/help/contact`}
+              className="font-semibold text-brand-600 hover:text-brand-700"
+            >
+              Create a support case
+            </Link>{" "}
+            and enter its reference here.
+          </span>
+          <FieldError
+            id="escalate-case-error"
+            message={fieldError(escalate.error, "supportCaseReference")}
           />
         </label>
         <div className="flex justify-end gap-2">
@@ -1000,12 +1038,16 @@ function EscalateForm({
           <ModalButton
             onClick={() =>
               escalate.mutate(
-                { reason: reason.trim(), note: note.trim() || undefined },
+                {
+                  reason,
+                  detail: detail.trim() || undefined,
+                  supportCaseReference: caseReference.trim() || undefined,
+                },
                 { onSuccess: onDone },
               )
             }
             pending={escalate.isPending}
-            disabled={!reason.trim()}
+            disabled={!reason}
           >
             Escalate
           </ModalButton>

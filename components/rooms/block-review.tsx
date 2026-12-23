@@ -1,5 +1,6 @@
 "use client";
 
+import { OptionLabel } from "@/components/ui/option-select";
 import { useState } from "react";
 import { CircleCheck, Info, LoaderCircle, TriangleAlert } from "lucide-react";
 import Link from "next/link";
@@ -14,7 +15,7 @@ import {
 import { useOperationReference } from "@/lib/api/use-operation";
 import { nightCount, stayRange } from "@/lib/rooms/format";
 import {
-  conditionLabel,
+  spaceConditionLabel,
   offerName,
   useInventoryRefresh,
   useOffer,
@@ -199,7 +200,11 @@ function Review({
           <p className="text-[13px] font-semibold text-brand-700">{scope}</p>
           <p className="mt-0.5 text-xs text-ink-muted">
             {stayRange(draft.startDate, draft.endDate)} · {nights}{" "}
-            {nights === 1 ? "night" : "nights"} · {draft.reason}
+            {nights === 1 ? "night" : "nights"} ·{" "}
+            <OptionLabel
+              group="maintenance.blockReasons"
+              value={draft.reason}
+            />
           </p>
         </div>
       </div>
@@ -242,7 +247,7 @@ function Review({
                       Room {room.identifier}
                     </td>
                     <td className="px-3 py-4 text-ink">
-                      {conditionLabel(room.condition)}
+                      {spaceConditionLabel(room)}
                     </td>
                     <td className="px-3 py-4 text-ink">
                       {humanize(room.occupancy)}

@@ -13,6 +13,7 @@ import {
   type SpaceRegistration,
 } from "@/lib/api/inventory";
 import { useOperationReference } from "@/lib/api/use-operation";
+import { useOptionValue } from "@/lib/api/use-options";
 import {
   formatRoomRanges,
   nextRoomNumber,
@@ -41,13 +42,19 @@ import {
 
 const rangeLimit = 1000;
 
-export function expandRange(first: string, last: string) {
+export function useBatchLimit() {
+  return (
+    useOptionValue("inventory.registrationLimits", "maxPerBatch") ?? rangeLimit
+  );
+}
+
+export function expandRange(first: string, last: string, limit = rangeLimit) {
   const from = first.trim();
   const to = last.trim();
   if (!/^\d+$/.test(from) || !/^\d+$/.test(to)) return [];
   const start = Number(from);
   const end = Number(to);
-  if (end < start || end - start >= rangeLimit) return [];
+  if (end < start || end - start >= limit) return [];
   const width = from.length === to.length ? from.length : 0;
   return Array.from({ length: end - start + 1 }, (_, index) =>
     String(start + index).padStart(width, "0"),
@@ -186,6 +193,7 @@ function RegisterRoomsForm({
   const [preview, setPreview] = useState<string[] | null>(null);
   const [skipped, setSkipped] = useState<string[]>([]);
   const [overLimit, setOverLimit] = useState(false);
+  const batchLimit = useBatchLimit();
 
   const candidates =
     mode === "one"
@@ -193,7 +201,7 @@ function RegisterRoomsForm({
         ? [single.trim()]
         : []
       : mode === "range"
-        ? expandRange(first, last)
+        ? expandRange(first, last, batchLimit)
         : parseRoomList(list);
 
   const details = (): Omit<SpaceRegistration, "identifiers" | "range"> =>
@@ -595,7 +603,11 @@ function RegisterRoomsForm({
                   <button
                     type="button"
                     onClick={buildPreview}
-                    disabled={!candidates.length || check.isPending}
+                    disabled={
+                      !candidates.length ||
+                      candidates.length > batchLimit ||
+                      check.isPending
+                    }
                     aria-busy={check.isPending || undefined}
                     className={cn(
                       primaryButton,

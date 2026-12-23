@@ -163,7 +163,7 @@ function AccountContent({ account }: { account: AccountSettings }) {
           pending={pending}
           disabled={!trimmed || trimmed === currentName}
         />
-      ) : (
+      ) : account.nameEditable ? (
         <div className="mt-8 flex justify-end">
           <button
             type="button"
@@ -176,7 +176,7 @@ function AccountContent({ account }: { account: AccountSettings }) {
             Edit profile
           </button>
         </div>
-      )}
+      ) : null}
     </SettingsPage>
   );
 }

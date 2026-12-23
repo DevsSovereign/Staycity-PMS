@@ -5,7 +5,9 @@ import { useMutation } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { fieldError } from "@/lib/api/errors";
+import type { OptionGroup } from "@/lib/api/options";
 import { ratesApi, type BookingRules } from "@/lib/api/rates";
+import { useOptionGroup } from "@/lib/api/use-options";
 import { toast } from "@/lib/toast/toast-store";
 import { Checkbox } from "../ui/checkbox";
 import { FormAlert } from "../ui/form-alert";
@@ -38,21 +40,81 @@ const cutOffs = Array.from(
 );
 const windows = [30, 60, 90, 180, 365];
 
-export function cutOffOptions(current: string, format = formatCutOff) {
-  const values = cutOffs.includes(current)
-    ? cutOffs
-    : [...cutOffs, current].sort();
-  return values.map((value) => ({ value, label: format(value) }));
+function useServedValues(group: OptionGroup) {
+  const { options, available } = useOptionGroup(group);
+  if (!available) return null;
+  return options
+    .filter((option) => option.selectable !== false)
+    .map((option) => option.value);
 }
 
-export function windowOptions(
+function withCurrent(values: string[], current: string) {
+  return !current || values.includes(current) ? values : [...values, current];
+}
+
+export function useCutOffOptions(current: string, format = formatCutOff) {
+  const served = useServedValues("bookingRules.sameDayCutOffTimes");
+  const values = withCurrent(served ?? cutOffs, current);
+  return [...values].sort().map((value) => ({ value, label: format(value) }));
+}
+
+export function useWindowOptions(
   current: number,
   format: (days: number) => string,
 ) {
-  const values = windows.includes(current)
-    ? windows
-    : [...windows, current].sort((a, b) => a - b);
-  return values.map((days) => ({ value: String(days), label: format(days) }));
+  const served = useServedValues("bookingRules.advanceWindowDays");
+  const values = withCurrent(
+    served ?? windows.map(String),
+    current ? String(current) : "",
+  );
+  return [...values]
+    .sort((a, b) => Number(a) - Number(b))
+    .map((value) => ({ value, label: format(Number(value)) }));
+}
+
+export function useMinimumStayOptions(current: number) {
+  const served = useServedValues("bookingRules.minimumStayNights");
+  if (!served) return null;
+  return withCurrent(served, current ? String(current) : "")
+    .sort((a, b) => Number(a) - Number(b))
+    .map((value) => ({ value, label: nightsWord(Number(value)) }));
+}
+
+export function MinimumStayField({
+  id,
+  value,
+  onChange,
+  className,
+  selectClassName,
+}: {
+  id: string;
+  value: number;
+  onChange: (nights: number) => void;
+  className: string;
+  selectClassName: string;
+}) {
+  const options = useMinimumStayOptions(value);
+  if (options)
+    return (
+      <SelectMenu
+        label="Minimum stay"
+        value={value ? String(value) : ""}
+        options={options}
+        onChange={(next) => onChange(Number(next))}
+        className={selectClassName}
+      />
+    );
+  return (
+    <input
+      id={id}
+      type="number"
+      min={1}
+      required
+      value={value || ""}
+      onChange={(event) => onChange(Number(event.target.value))}
+      className={className}
+    />
+  );
 }
 
 export function useSaveBookingRules(onSaved: (rules: BookingRules) => void) {
@@ -99,6 +161,14 @@ function BookingRulesForm({ initial }: { initial: BookingRules }) {
   const roomsHref = `/properties/${routeKey}/rooms`;
   const set = (patch: Partial<BookingRules>) =>
     setValues((current) => ({ ...current, ...patch }));
+  const cutOffChoices = useCutOffOptions(
+    values.sameDayCutOffTime,
+    (value) => `${formatCutOff(value).toLowerCase()} (property local)`,
+  );
+  const windowChoices = useWindowOptions(
+    values.advanceWindowDays,
+    (days) => `${days} days`,
+  );
 
   const save = useSaveBookingRules((saved) => {
     toast({
@@ -138,11 +208,7 @@ function BookingRulesForm({ initial }: { initial: BookingRules }) {
                 <SelectMenu
                   label="Same-day cut-off"
                   value={values.sameDayCutOffTime}
-                  options={cutOffOptions(
-                    values.sameDayCutOffTime,
-                    (value) =>
-                      `${formatCutOff(value).toLowerCase()} (property local)`,
-                  )}
+                  options={cutOffChoices}
                   onChange={(value) => set({ sameDayCutOffTime: value })}
                   className={selectClasses}
                 />
@@ -163,10 +229,7 @@ function BookingRulesForm({ initial }: { initial: BookingRules }) {
               <SelectMenu
                 label="Advance booking window"
                 value={String(values.advanceWindowDays)}
-                options={windowOptions(
-                  values.advanceWindowDays,
-                  (days) => `${days} days`,
-                )}
+                options={windowChoices}
                 onChange={(value) => set({ advanceWindowDays: Number(value) })}
                 className={selectClasses}
               />
@@ -178,16 +241,12 @@ function BookingRulesForm({ initial }: { initial: BookingRules }) {
               <label htmlFor="rules-min-stay" className={fieldLabel}>
                 Minimum stay (nights)
               </label>
-              <input
+              <MinimumStayField
                 id="rules-min-stay"
-                type="number"
-                min={1}
-                required
-                value={values.minimumStayNights || ""}
-                onChange={(event) =>
-                  set({ minimumStayNights: Number(event.target.value) })
-                }
+                value={values.minimumStayNights}
+                onChange={(nights) => set({ minimumStayNights: nights })}
                 className={fieldInput}
+                selectClassName={selectClasses}
               />
               <ErrorText
                 message={fieldError(save.error, "minimumStayNights")}

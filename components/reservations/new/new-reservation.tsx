@@ -21,6 +21,7 @@ import {
   type ReservationRecord,
 } from "@/lib/api/reservations";
 import { useOperationReference } from "@/lib/api/use-operation";
+import { useOptionGroup, useOptionRange } from "@/lib/api/use-options";
 import { useResetOnHide } from "@/lib/hooks/use-reset-on-hide";
 import {
   addDays,
@@ -29,11 +30,17 @@ import {
   formatDayDate,
   toDateKey,
 } from "@/lib/utils/dates";
-import { formatMoney, joinPhone, nightsBetween, plural } from "../format";
+import {
+  formatMoney,
+  formatTime,
+  joinPhone,
+  nightsBetween,
+  plural,
+} from "../format";
 import { useOffers } from "../use-offers";
+import { useStaffSourceOptions } from "../use-sources";
 import {
   BookingStep,
-  bookingSources,
   emptyBooking,
   isBookingReady,
   paymentModes,
@@ -95,6 +102,20 @@ function NewReservationForm() {
   );
 
   const offers = useOffers();
+  const bookingSources = useStaffSourceOptions();
+  const paymentMethods = useOptionGroup("reservation.paymentMethods").options;
+  const adultLimits = useOptionRange("reservation.guestLimits", "adults") ?? {
+    min: 1,
+    max: 20,
+  };
+  const childLimits = useOptionRange("reservation.guestLimits", "children") ?? {
+    min: 0,
+    max: 20,
+  };
+  const roomLimits = useOptionRange("reservation.guestLimits", "rooms") ?? {
+    min: 1,
+    max: 10,
+  };
   const hasDates = Boolean(checkIn && checkOut);
   const checkInKey = checkIn ? toDateKey(checkIn) : "";
   const checkOutKey = checkOut ? toDateKey(checkOut) : "";
@@ -192,6 +213,7 @@ function NewReservationForm() {
     leadGuestName: guest.name.trim(),
     leadGuestEmail: email || undefined,
     leadGuestPhone: phone || undefined,
+    expectedArrivalTime: booking.arrivalTime || null,
     paymentTerm: booking.paymentTerm,
     rooms: [
       {
@@ -331,6 +353,10 @@ function NewReservationForm() {
           label: "Entry method",
           value: humanize(entryMethodFor(booking.source)),
         },
+        {
+          label: "Expected arrival time",
+          value: booking.arrivalTime ? formatTime(booking.arrivalTime) : null,
+        },
         { label: "Special requests", value: booking.requests.trim() },
       ],
     },
@@ -342,7 +368,15 @@ function NewReservationForm() {
         { label: "Payment status", value: paymentMode?.label },
         ...(booking.paymentTerm === "PAY_ON_ARRIVAL"
           ? []
-          : [{ label: "Payment method", value: booking.method.trim() }]),
+          : [
+              {
+                label: "Payment method",
+                value:
+                  paymentMethods.find(
+                    (method) => method.value === booking.method,
+                  )?.label ?? booking.method.trim(),
+              },
+            ]),
         {
           label: "Amount received",
           value: formatMoney(amountReceived, currency),
@@ -461,22 +495,22 @@ function NewReservationForm() {
                     label="Adults"
                     value={adults}
                     onChange={setAdults}
-                    min={1}
-                    max={20}
+                    min={adultLimits.min}
+                    max={adultLimits.max}
                   />
                   <CounterField
                     label="Children"
                     value={children}
                     onChange={setChildren}
-                    min={0}
-                    max={20}
+                    min={childLimits.min}
+                    max={childLimits.max}
                   />
                   <CounterField
                     label="Rooms"
                     value={rooms}
                     onChange={setRooms}
-                    min={1}
-                    max={10}
+                    min={roomLimits.min}
+                    max={roomLimits.max}
                   />
                 </div>
               </div>

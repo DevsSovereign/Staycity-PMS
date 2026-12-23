@@ -27,7 +27,7 @@ export function StayDetails({
   const rows = [
     { label: "Stay", value: stayRange(stay) },
     { label: "Room type", value: roomType },
-    { label: "Source", value: sourceLabel(stay.source) },
+    { label: "Source", value: sourceLabel(stay.source, stay.sourceLabel) },
     { label: "Room", value: stay.room?.identifier ?? "Assigned at check-in" },
   ];
 

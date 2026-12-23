@@ -18,9 +18,15 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import Link from "next/link";
-import type { InventoryOverview, SellingState } from "@/lib/api/inventory";
-import { longStamp } from "@/lib/rooms/format";
-import { useInventoryOverview } from "@/lib/rooms/inventory";
+import type { InventoryOverview, Space } from "@/lib/api/inventory";
+import { formatDayKey } from "@/lib/rooms/format";
+import {
+  overviewCounts,
+  overviewOfferCounts,
+  overviewTotal,
+  useAllSpaces,
+  useInventoryOverview,
+} from "@/lib/rooms/inventory";
 import { cn } from "@/lib/utils/cn";
 import { LoadError } from "../ui/load-error";
 import { PageSpinner } from "../ui/page-spinner";
@@ -48,24 +54,6 @@ const dispositionColors: Record<Disposition, string> = {
   notReady: "#e8a317",
   blocked: "#d64545",
 };
-
-const dispositionStates: Record<Disposition, SellingState> = {
-  occupied: "OCCUPIED",
-  ready: "VACANT_READY",
-  notReady: "VACANT_NOT_READY",
-  blocked: "VACANT_BLOCKED",
-};
-
-export function dispositionCounts(
-  states: Partial<Record<SellingState, number>> | undefined,
-) {
-  return Object.fromEntries(
-    dispositionOrder.map((key) => [
-      key,
-      Number(states?.[dispositionStates[key]] ?? 0),
-    ]),
-  ) as Record<Disposition, number>;
-}
 
 const linkClasses = cn(
   "flex items-center gap-1.5 rounded text-[13px] font-semibold whitespace-nowrap text-brand-600 hover:text-brand-700",
@@ -248,35 +236,45 @@ type RoomsOperationsProps = {
 
 export function RoomsOperations({ propertyId }: RoomsOperationsProps) {
   const overview = useInventoryOverview();
-  if (overview.isPending) return <PageSpinner />;
-  if (overview.error)
+  const spaces = useAllSpaces();
+  const failed = overview.error ?? spaces.error;
+  if (failed)
     return (
       <LoadError
-        error={overview.error}
-        onRetry={() => overview.refetch()}
-        retrying={overview.isFetching}
+        error={failed}
+        onRetry={() => {
+          if (overview.error) overview.refetch();
+          if (spaces.error) spaces.refetch();
+        }}
+        retrying={overview.isFetching || spaces.isFetching}
       />
     );
-  return <OperationsView propertyId={propertyId} overview={overview.data} />;
+  if (!overview.data || !spaces.data) return <PageSpinner />;
+  return (
+    <OperationsView
+      propertyId={propertyId}
+      overview={overview.data}
+      spaces={spaces.data}
+    />
+  );
 }
 
 function OperationsView({
   propertyId,
   overview,
-}: RoomsOperationsProps & { overview: InventoryOverview }) {
+  spaces,
+}: RoomsOperationsProps & { overview: InventoryOverview; spaces: Space[] }) {
   const propertyHref = `/properties/${propertyId}`;
   const roomsHref = `${propertyHref}/rooms`;
-  const counts = dispositionCounts(overview.bySellingState);
-  const total =
-    overview.registered ??
-    dispositionOrder.reduce((sum, key) => sum + counts[key], 0);
+  const counts = overviewCounts(overview);
+  const total = overviewTotal(overview);
   const occupiedPercent = total
     ? Math.round((counts.occupied / total) * 100)
     : 0;
-  const dirty = Number(overview.byCondition?.DIRTY ?? 0);
-  const clean = Number(overview.byCondition?.CLEAN ?? 0);
-  const asOf = overview.asOf ? longStamp(overview.asOf) : null;
-  const typeRows = overview.byOffer ?? [];
+  const dirty = Number(overview.housekeeping?.dirty ?? 0);
+  const clean = Number(overview.housekeeping?.clean ?? 0);
+  const asOf = overview.date ? formatDayKey(overview.date) : null;
+  const typeRows = overview.offers ?? [];
 
   return (
     <div className="flex flex-1 flex-col px-4 pt-5 pb-10 sm:px-6">
@@ -405,7 +403,7 @@ function OperationsView({
                 </thead>
                 <tbody>
                   {typeRows.map((type) => {
-                    const typeCounts = dispositionCounts(type.bySellingState);
+                    const typeCounts = overviewOfferCounts(type, spaces);
                     return (
                       <tr
                         key={type.offerId}

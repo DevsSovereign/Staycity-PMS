@@ -22,6 +22,7 @@ import { FormAlert } from "@/components/ui/form-alert";
 import { LoadError } from "@/components/ui/load-error";
 import { Modal, ModalButton } from "@/components/ui/modal";
 import { PageSpinner } from "@/components/ui/page-spinner";
+import { PhoneNumberInput } from "@/components/settings/phone-number-input";
 import { fieldError } from "@/lib/api/errors";
 import type {
   GuestBooking,
@@ -396,12 +397,7 @@ export function EditContactModal({
         </label>
         <label className="block">
           <span className={labelClasses}>Phone number</span>
-          <input
-            type="number"
-            value={phone}
-            onChange={(event) => setPhone(event.target.value)}
-            className={fieldClasses}
-          />
+          <PhoneNumberInput value={phone} onChange={setPhone} />
           <FieldError
             id="guest-phone-error"
             message={fieldError(correct.error, "phone")}

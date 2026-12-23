@@ -18,11 +18,15 @@ import type {
   Space,
 } from "@/lib/api/inventory";
 import {
-  conditionLabel,
   offerName,
+  overviewCounts,
+  overviewOfferCounts,
+  overviewTotal,
+  spaceConditionLabel,
   useAllSpaces,
   useInventoryOverview,
   useOffers,
+  type DispositionCounts,
 } from "@/lib/rooms/inventory";
 import { compareRoomNames } from "@/lib/rooms/format";
 import { cn } from "@/lib/utils/cn";
@@ -75,12 +79,13 @@ export function dispositionOf(space: Pick<Space, "sellingState">) {
   );
 }
 
-function countsFrom(
-  states: Partial<Record<SellingState, number>> | undefined,
-): Record<UnitDisposition, number> {
-  return Object.fromEntries(
-    dispositionOrder.map((key) => [key, Number(states?.[stateOf[key]] ?? 0)]),
-  ) as Record<UnitDisposition, number>;
+function toUnitCounts(counts: DispositionCounts) {
+  return {
+    occupied: counts.occupied,
+    ready: counts.ready,
+    "not-ready": counts.notReady,
+    blocked: counts.blocked,
+  } satisfies Record<UnitDisposition, number>;
 }
 
 export function UnitStat({
@@ -251,7 +256,7 @@ function attentionItems(propertyId: string, spaces: Space[]): AttentionItem[] {
             label:
               space.condition === "CLEAN"
                 ? "Inspection"
-                : conditionLabel(space.condition),
+                : spaceConditionLabel(space),
             tone: conditionTones[space.condition] ?? "gray",
             href: hrefs.housekeeping,
             action: "View housekeeping",
@@ -304,14 +309,11 @@ function OverviewView({
   const hrefs = unitHrefs(propertyId);
   const words = wordsFor(offers);
   const pool = words.one === "Unit type";
-  const counts = countsFrom(overview.bySellingState);
-  const total = Number(
-    overview.registered ??
-      dispositionOrder.reduce((sum, key) => sum + counts[key], 0),
-  );
+  const counts = toUnitCounts(overviewCounts(overview));
+  const total = overviewTotal(overview);
   const percent = total ? Math.round((counts.occupied / total) * 100) : 0;
   const attention = attentionItems(propertyId, spaces);
-  const byOffer = overview.byOffer ?? [];
+  const byOffer = overview.offers ?? [];
   const nameOf = (offerId: string, fallback: string) => {
     const match = offers.find((offer) => offer.id === offerId);
     return match ? offerName(match) : fallback;
@@ -447,7 +449,9 @@ function OverviewView({
               </thead>
               <tbody>
                 {byOffer.map((row) => {
-                  const offerCounts = countsFrom(row.bySellingState);
+                  const offerCounts = toUnitCounts(
+                    overviewOfferCounts(row, spaces),
+                  );
                   return (
                     <tr
                       key={row.offerId}

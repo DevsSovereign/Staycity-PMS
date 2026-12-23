@@ -62,15 +62,6 @@ export function dateKeyRange(date: DateReported, today: Date) {
     : {};
 }
 
-export function inRange(stamp: string, date: DateReported, today: Date) {
-  const range = dateRange(date, today);
-  if (!range) return true;
-  const value = new Date(stamp);
-  if (Number.isNaN(value.getTime())) return false;
-  const day = new Date(value.getFullYear(), value.getMonth(), value.getDate());
-  return day >= range.start && day <= range.end;
-}
-
 const hourFormat = (date: Date) => {
   const hours = date.getHours();
   const period = hours < 12 ? "am" : "pm";
@@ -126,33 +117,24 @@ export function formatSize(bytes: number) {
   return `${Math.max(1, Math.round(bytes / 1000))} KB`;
 }
 
-export function readFileAsDataUrl(file: File) {
-  return new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
-}
-
 export type IssueFilters = {
   status: string;
   location: string;
   severity: string;
-  block: string;
   technician: string;
+  blockId: string;
 };
 
 export const emptyIssueFilters: IssueFilters = {
   status: "all",
   location: "all",
   severity: "all",
-  block: "all",
   technician: "all",
+  blockId: "all",
 };
 
 export type IssueFilterGroup = {
-  key: keyof IssueFilters;
+  key: Exclude<keyof IssueFilters, "blockId">;
   label: string;
   allLabel: string;
   options: { value: string; label: string }[];
@@ -167,7 +149,6 @@ export function issueFilterGroups(
       label: "Status",
       allLabel: "All statuses",
       options: [
-        { value: "open", label: "Open" },
         { value: "REPORTED", label: statusLabels.REPORTED },
         { value: "IN_PROGRESS", label: statusLabels.IN_PROGRESS },
         { value: "RESOLVED", label: statusLabels.RESOLVED },
@@ -189,21 +170,10 @@ export function issueFilterGroups(
       options: [...severityOptions].reverse(),
     },
     {
-      key: "block",
-      label: "Room block",
-      allLabel: "All blocks",
-      options: [
-        { value: "ACTIVE", label: "Active" },
-        { value: "SCHEDULED", label: "Scheduled" },
-        { value: "RELEASED", label: "Released" },
-        { value: "NONE", label: "None" },
-      ],
-    },
-    {
       key: "technician",
       label: "Technician",
       allLabel: "All technicians",
-      options: [{ value: "unassigned", label: "Unassigned" }, ...technicians],
+      options: technicians,
     },
   ];
 }
@@ -382,15 +352,9 @@ export function toHistoryEntry(event: MaintenanceEvent): HistoryEntry {
 }
 
 export type HistoryFilters = {
-  activity: string;
-  location: string;
   technician: string;
-  updatedBy: string;
 };
 
 export const emptyHistoryFilters: HistoryFilters = {
-  activity: "all",
-  location: "all",
   technician: "all",
-  updatedBy: "all",
 };

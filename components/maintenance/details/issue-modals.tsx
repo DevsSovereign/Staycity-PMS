@@ -17,6 +17,10 @@ import {
 import { DateField } from "@/components/reservations/new/date-field";
 import { FormAlert } from "@/components/ui/form-alert";
 import {
+  OptionSelect,
+  useOptionRequiresNote,
+} from "@/components/ui/option-select";
+import {
   Modal,
   ModalButton,
   ModalFooter,
@@ -225,7 +229,8 @@ export function ProgressNoteModal({
           icon={<Info className="size-4 text-brand-500" strokeWidth={1.75} />}
         >
           <span className="text-ink">
-            The issue will remain {statusLabels[detail.status]}.
+            The issue will remain{" "}
+            {detail.statusLabel || statusLabels[detail.status]}.
           </span>
         </InfoBox>
         <FormAlert error={action.error} />
@@ -387,7 +392,9 @@ export function ResolveModal({
         </p>
         <InfoBox tone="info" className="justify-center">
           <Transition
-            from={<StatusPill value={detail.status} />}
+            from={
+              <StatusPill value={detail.status} label={detail.statusLabel} />
+            }
             to={<StatusPill value="RESOLVED" />}
           />
         </InfoBox>
@@ -468,7 +475,8 @@ export function ReleaseBlockModal({
             }
           />
           <p className="mt-2">
-            The issue will remain {statusLabels[detail.status]}.
+            The issue will remain{" "}
+            {detail.statusLabel || statusLabels[detail.status]}.
           </p>
         </InfoBox>
         <NoteField
@@ -675,6 +683,7 @@ export type BlockDraft = {
   mode: "now" | "schedule";
   start: string;
   end: string;
+  reason: string;
   note: string;
 };
 
@@ -692,7 +701,9 @@ export function BlockRoomModal({
   const [nowEnd, setNowEnd] = useState(() => addDays(today, 2));
   const [scheduleStart, setScheduleStart] = useState(() => addDays(today, 2));
   const [scheduleEnd, setScheduleEnd] = useState(() => addDays(today, 4));
+  const [reason, setReason] = useState("");
   const [note, setNote] = useState("");
+  const needsNote = useOptionRequiresNote("maintenance.blockReasons", reason);
   const action = useAction(onConfirm);
   const pending = action.isPending;
   const conflict = conflictsOf(action.error);
@@ -806,13 +817,28 @@ export function BlockRoomModal({
                   : "The block will activate on its start date."}
               </p>
             </div>
-            <NoteField
-              label="Block reason"
-              required
-              value={note}
-              onChange={setNote}
-              placeholder="Add a reason for this block"
-            />
+            <div>
+              <label htmlFor={`${id}-reason`} className={modalLabelClasses}>
+                Block reason <Required />
+              </label>
+              <OptionSelect
+                group="maintenance.blockReasons"
+                id={`${id}-reason`}
+                value={reason}
+                onChange={setReason}
+                placeholder="Select a block reason"
+                className={modalFieldClasses}
+              />
+            </div>
+            {needsNote ? (
+              <NoteField
+                label="Block note"
+                required
+                value={note}
+                onChange={setNote}
+                placeholder="Add a note about this block"
+              />
+            ) : null}
             {now ? (
               <InfoBox
                 tone="warning"
@@ -851,14 +877,15 @@ export function BlockRoomModal({
             </ModalButton>
             <ModalButton
               pending={pending}
-              disabled={!note.trim()}
+              disabled={!reason.trim() || (needsNote && !note.trim())}
               className="sm:min-w-[128px]"
               onClick={() =>
                 action.mutate({
                   mode,
                   start: toDateKey(start),
                   end: toDateKey(end),
-                  note: note.trim(),
+                  reason: reason.trim(),
+                  note: needsNote ? note.trim() : "",
                 })
               }
             >

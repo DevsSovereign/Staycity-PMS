@@ -16,7 +16,7 @@ import { humanize } from "@/lib/api/labels";
 import { housekeepingApi } from "@/lib/api/operations";
 import { plural } from "@/lib/rooms/format";
 import {
-  conditionLabel,
+  spaceConditionLabel,
   offerName,
   useActivationChecklist,
   useInventoryRefresh,
@@ -96,7 +96,7 @@ export function AssessRoomsModal({
               />
               <span className="font-semibold">Room {room.identifier}</span>
               <span className="ml-auto text-xs text-ink-muted">
-                {conditionLabel(room.condition)}
+                {spaceConditionLabel(room)}
               </span>
             </label>
           </li>

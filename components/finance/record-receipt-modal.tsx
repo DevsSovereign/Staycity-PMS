@@ -9,9 +9,11 @@ import {
 import {
   FinanceAlert,
   FinanceDetailRow,
+  FinanceOptionSelect,
   FinancePill,
   financeFieldClasses,
   financeLabelClasses,
+  useMethodRequiresReference,
 } from "@/components/finance/finance-ui";
 import { FieldError } from "@/components/ui/field-error";
 import { FormAlert } from "@/components/ui/form-alert";
@@ -60,6 +62,7 @@ export function RecordReceiptModal({
   const [reference, setReference] = useState("");
   const [note, setNote] = useState("");
   const [confirmed, setConfirmed] = useState(false);
+  const requiresReference = useMethodRequiresReference(method);
   const [result, setResult] = useState<ReceiptResult | null>(null);
   const [status, setStatus] = useState<OperationStatus | null>(null);
 
@@ -93,8 +96,14 @@ export function RecordReceiptModal({
     record.error !== null &&
     (!isApiError(record.error) || record.error.status >= 500);
   const parsed = Number(amount);
+  const referenceRequired =
+    requiresReference ?? Boolean(method && method !== "CASH");
   const ready =
-    Number.isFinite(parsed) && parsed > 0 && Boolean(method) && confirmed;
+    Number.isFinite(parsed) &&
+    parsed > 0 &&
+    Boolean(method) &&
+    (!requiresReference || Boolean(reference.trim())) &&
+    confirmed;
   const description = [
     target.guestName,
     target.reservationReference,
@@ -203,21 +212,15 @@ export function RecordReceiptModal({
           </label>
           <label className="block">
             <span className={financeLabelClasses}>Payment method *</span>
-            <select
+            <FinanceOptionSelect
+              group="finance.receiptMethods"
+              fallback={receiptMethods}
               value={method}
               required
-              onChange={(event) =>
-                setMethod(event.target.value as ReceiptMethod | "")
-              }
+              onChange={(next) => setMethod(next as ReceiptMethod | "")}
+              placeholder="Select method"
               className={financeFieldClasses}
-            >
-              <option value="">Select method</option>
-              {receiptMethods.map((item) => (
-                <option key={item} value={item}>
-                  {humanize(item)}
-                </option>
-              ))}
-            </select>
+            />
             <FieldError
               id="receipt-method"
               message={fieldError(record.error, "method")}
@@ -227,7 +230,7 @@ export function RecordReceiptModal({
 
         <label className="block">
           <span className={financeLabelClasses}>
-            Transaction reference{method && method !== "CASH" ? " *" : ""}
+            Transaction reference{referenceRequired ? " *" : ""}
           </span>
           <input
             value={reference}

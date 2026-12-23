@@ -18,6 +18,7 @@ import { fieldError } from "@/lib/api/errors";
 import { useOperationReference } from "@/lib/api/use-operation";
 import {
   isOccupiedSpace,
+  spaceOccupancyLabel,
   isRetiredSpace,
   itemText,
   offerName,
@@ -32,6 +33,7 @@ import { compareRoomNames, dayLabel, nightSpan } from "@/lib/rooms/format";
 import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
 import { FormAlert } from "../ui/form-alert";
+import { OptionSelect } from "../ui/option-select";
 import { LoadError } from "../ui/load-error";
 import {
   Modal,
@@ -235,11 +237,14 @@ export function UnitsTable({
                 <td className="px-3 py-3 text-ink">{location(unit)}</td>
                 <td className="px-3 py-3">
                   <Pill tone={occupied ? "blue" : "gray"}>
-                    {occupied ? "Occupied" : "Vacant"}
+                    {spaceOccupancyLabel(unit)}
                   </Pill>
                 </td>
                 <td className="px-3 py-3">
-                  <ConditionPill state={unit.condition} />
+                  <ConditionPill
+                    state={unit.condition}
+                    label={unit.conditionLabel}
+                  />
                 </td>
                 <td className="px-3 py-3 text-ink">
                   {active ? <Pill tone="red">{active}</Pill> : "None"}
@@ -468,12 +473,14 @@ export function RetireUnitModal({
                 <label htmlFor={`${id}-reason`} className={modalLabelClasses}>
                   Reason <span className="text-danger">*</span>
                 </label>
-                <input
+                <OptionSelect
+                  group="inventory.spaceRetirementReasons"
                   id={`${id}-reason`}
                   value={reason}
                   required
                   aria-invalid={Boolean(fieldError(retire.error, "reason"))}
-                  onChange={(event) => setReason(event.target.value)}
+                  onChange={setReason}
+                  placeholder="Select a reason"
                   className={cn(
                     modalFieldClasses,
                     "aria-invalid:border-danger",
@@ -673,12 +680,15 @@ function RecordView({
         <div className="flex flex-wrap items-center gap-2">
           {retired ? <Pill tone="gray">Retired</Pill> : null}
           <Pill tone={occupied ? "blue" : "gray"}>
-            {occupied ? "Occupied" : "Vacant"}
+            {spaceOccupancyLabel(unit)}
           </Pill>
           {blocked ? (
             <Pill tone="red">{blocked}</Pill>
           ) : (
-            <ConditionPill state={unit.condition as SpaceCondition} />
+            <ConditionPill
+              state={unit.condition as SpaceCondition}
+              label={unit.conditionLabel}
+            />
           )}
         </div>
       </section>
@@ -707,7 +717,7 @@ function RecordView({
                 label: "Occupancy",
                 value: (
                   <Pill tone={occupied ? "blue" : "gray"}>
-                    {occupied ? "Occupied" : "Vacant"}
+                    {spaceOccupancyLabel(unit)}
                   </Pill>
                 ),
               },
@@ -728,7 +738,10 @@ function RecordView({
               {
                 label: "Last condition",
                 value: (
-                  <ConditionPill state={unit.condition as SpaceCondition} />
+                  <ConditionPill
+                    state={unit.condition as SpaceCondition}
+                    label={unit.conditionLabel}
+                  />
                 ),
               },
               {

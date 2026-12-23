@@ -27,6 +27,7 @@ import {
   TypePhoto,
   cardClasses,
   photoLabel,
+  usePhotoSlots,
 } from "./type-parts";
 
 type Props = {
@@ -53,6 +54,8 @@ export function EditRoomTypePhotos({ propertyId, offer }: Props) {
   const roomsHref = `/properties/${propertyId}/rooms`;
   const typeHref = `${roomsHref}/types/${offer.id}`;
 
+  const { limits } = usePhotoSlots(images.length);
+  const full = limits ? images.length >= limits.max : false;
   const removed = current.filter((url) => !images.includes(url));
   const changed = images.join("|") !== current.join("|");
 
@@ -98,7 +101,10 @@ export function EditRoomTypePhotos({ propertyId, offer }: Props) {
           <button
             type="button"
             disabled={
-              !changed || save.isPending || !workspace.can("inventory.write")
+              !changed ||
+              save.isPending ||
+              !workspace.can("inventory.write") ||
+              Boolean(limits && images.length > limits.max)
             }
             aria-busy={save.isPending || undefined}
             onClick={() => save.mutate()}
@@ -142,7 +148,10 @@ export function EditRoomTypePhotos({ propertyId, offer }: Props) {
               </li>
             ))}
             <li>
-              <AddPhotoTile onAdd={(url) => setImages([...images, url])} />
+              <AddPhotoTile
+                count={images.length}
+                onAdd={(urls) => setImages([...images, ...urls])}
+              />
             </li>
           </ul>
 
@@ -166,9 +175,10 @@ export function EditRoomTypePhotos({ propertyId, offer }: Props) {
                     </span>
                     <button
                       type="button"
+                      disabled={full}
                       onClick={() => setImages([...images, url])}
                       className={cn(
-                        "inline-flex items-center gap-1 rounded text-xs font-semibold text-brand-600 hover:text-brand-700",
+                        "inline-flex items-center gap-1 rounded text-xs font-semibold text-brand-600 hover:text-brand-700 disabled:pointer-events-none disabled:opacity-60",
                         focusRing,
                       )}
                     >
@@ -195,6 +205,14 @@ export function EditRoomTypePhotos({ propertyId, offer }: Props) {
                 label: "Proposed gallery",
                 value: plural(images.length, "photo"),
               },
+              ...(limits
+                ? [
+                    {
+                      label: "Photo limit",
+                      value: `${limits.min}–${limits.max} photos`,
+                    },
+                  ]
+                : []),
               {
                 label: "Public update",
                 value: (

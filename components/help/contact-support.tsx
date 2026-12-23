@@ -26,6 +26,7 @@ import {
   type SupportOptions,
 } from "@/lib/api/settings";
 import { setupApi } from "@/lib/api/setup";
+import type { UploadedFile } from "@/lib/api/upload";
 import { useOperationReference } from "@/lib/api/use-operation";
 import { describeRoles } from "@/lib/api/workspace";
 import { cn } from "@/lib/utils/cn";
@@ -41,7 +42,13 @@ import {
   fieldInput,
   fieldLabel,
 } from "../settings/settings-parts";
-import { CardHeader, HelpPage, LinkTile, useHelpBase } from "./help-parts";
+import {
+  CardHeader,
+  HelpPage,
+  LinkTile,
+  SupportAttachmentField,
+  useHelpBase,
+} from "./help-parts";
 
 type Scope = "property" | "personal";
 
@@ -58,7 +65,7 @@ type Draft = {
   subject: string;
   description: string;
   impact: string;
-  attachmentUrl: string;
+  attachment: UploadedFile | null;
 };
 
 const emptyDraft: Draft = {
@@ -69,7 +76,7 @@ const emptyDraft: Draft = {
   subject: "",
   description: "",
   impact: "",
-  attachmentUrl: "",
+  attachment: null,
 };
 
 type Result =
@@ -310,8 +317,12 @@ function ContactForm({ options }: { options: SupportOptions }) {
   const reason = category?.reasons.find((item) => item.key === draft.reason);
   const recordTypes = reason?.relatedRecordTypes.length
     ? reason.relatedRecordTypes
-    : options.relatedRecordTypes;
-  const requiresRecord = Boolean(reason?.requiresRelatedRecord);
+    : category?.requiresRecord
+      ? [category.requiresRecord]
+      : options.relatedRecordTypes;
+  const requiresRecord = Boolean(
+    reason?.requiresRelatedRecord || category?.requiresRecord,
+  );
   const name = actor.name ?? email;
 
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) =>
@@ -331,7 +342,7 @@ function ContactForm({ options }: { options: SupportOptions }) {
           ? draft.relatedRecordType.trim() || undefined
           : undefined,
         relatedRecordId: draft.relatedRecordId.trim() || undefined,
-        attachmentUrl: draft.attachmentUrl.trim() || undefined,
+        attachmentUrl: draft.attachment?.url,
         emergencyAcknowledged: acknowledged || undefined,
         operationReference,
       });
@@ -594,23 +605,16 @@ function ContactForm({ options }: { options: SupportOptions }) {
               />
               {fieldMessage("impact")}
             </label>
-            <label className="block">
-              <span className={fieldLabel}>
-                Supporting file link (optional)
-              </span>
-              <input
-                type="url"
-                value={draft.attachmentUrl}
-                placeholder="https://"
-                onChange={(event) => set("attachmentUrl", event.target.value)}
-                className={fieldInput}
-              />
-              {fieldMessage("attachmentUrl")}
-              <span className="mt-1.5 block text-xs text-ink-muted">
-                Do not upload passwords, OTPs, full card numbers or unnecessary
-                guest data.
-              </span>
-            </label>
+            <SupportAttachmentField
+              value={draft.attachment}
+              onChange={(file) => set("attachment", file)}
+              disabled={submit.isPending}
+              error={fieldError(submit.error, "attachmentUrl")}
+              note={
+                options.attachmentNote ??
+                "Do not upload passwords, OTPs, full card numbers or unnecessary guest data."
+              }
+            />
             {emergency ? (
               <label className="flex items-start gap-2.5 rounded-lg bg-[#fdf0e1] px-3 py-3 text-xs text-ink">
                 <Checkbox

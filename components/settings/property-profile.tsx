@@ -16,6 +16,7 @@ import {
 import { cn } from "@/lib/utils/cn";
 import { focusRing } from "../maintenance/maintenance-parts";
 import { primaryButton } from "../rooms/room-parts";
+import { PhoneNumberInput } from "./phone-number-input";
 import { SaveFlowModals, useSettingsSave } from "./save-flow";
 import {
   CardHeading,
@@ -58,7 +59,7 @@ const fields: {
     type: "textarea",
     wide: true,
   },
-  { key: "receptionPhone", label: "Reception phone", type: "number" },
+  { key: "receptionPhone", label: "Reception phone", type: "phone" },
   { key: "receptionEmail", label: "Reception email", type: "email" },
   {
     key: "operationalContactName",
@@ -254,7 +255,13 @@ function ProfileContent({ settings }: { settings: PropertySettings }) {
                   className={cn("block", field.wide && "sm:col-span-2")}
                 >
                   <span className={fieldLabel}>{field.label}</span>
-                  {field.type === "textarea" ? (
+                  {field.type === "phone" ? (
+                    <PhoneNumberInput
+                      value={values[field.key]}
+                      disabled={!editing || flow.mutation.isPending}
+                      onChange={(value) => update(field.key, value)}
+                    />
+                  ) : field.type === "textarea" ? (
                     <textarea
                       value={values[field.key]}
                       rows={3}

@@ -18,6 +18,11 @@ export type ReadinessCheck =
   | "LINEN_AND_AMENITIES"
   | "READY_FOR_ASSIGNMENT";
 
+export type ReadinessCheckOption = {
+  key: ReadinessCheck;
+  label: string | null;
+};
+
 export const contractReadinessChecks: ReadinessCheck[] = [
   "CLEANED",
   "BATHROOM_AND_SURFACES",
@@ -75,12 +80,21 @@ export type IssueUpdate = {
   evidence?: IssueEvidence;
 };
 
-export type IssueQuery = PageQuery & {
-  status?: IssueStatus;
-  severity?: IssueSeverity;
-  spaceId?: string;
-  locationType?: "SPACE" | "FACILITY";
+export type MaintenanceFilters = {
+  search?: string;
+  technicianId?: string;
+  blockId?: string;
 };
+
+export type IssueQuery = PageQuery &
+  MaintenanceFilters & {
+    status?: IssueStatus;
+    severity?: IssueSeverity;
+    spaceId?: string;
+    locationType?: "SPACE" | "FACILITY";
+  };
+
+export type MaintenanceHistoryQuery = DateRange & MaintenanceFilters;
 
 export type BlockInput = {
   spaceId: string;
@@ -168,6 +182,7 @@ export type HousekeepingTotals = {
 };
 
 export type HousekeepingOverview = {
+  date?: DateKey;
   totals: HousekeepingTotals;
   roomsNeedingAttention: Undocumented[];
   recentActivity: Undocumented[];
@@ -204,6 +219,7 @@ export type MaintenanceTotals = {
 };
 
 export type MaintenanceOverview = {
+  date?: DateKey;
   totals: MaintenanceTotals;
   roomsWithActiveBlockers: Undocumented[];
   issuesRequiringAttention: Undocumented[];
@@ -266,7 +282,9 @@ export type HkRoom = {
   roomType: string;
   floor: string | null;
   condition: SpaceCondition;
+  conditionLabel: string | null;
   occupancy: string | null;
+  occupancyLabel: string | null;
   blocked: boolean;
   blocker: string | null;
   assigneeId: string | null;
@@ -304,7 +322,9 @@ export function toHkRoom(value: unknown): HkRoom {
       ) ?? "",
     floor: text(raw, "floor", "space.floor"),
     condition: condition(text(raw, "condition", "space.condition")),
+    conditionLabel: text(raw, "conditionLabel", "space.conditionLabel"),
     occupancy: text(raw, "occupancy", "space.occupancy"),
+    occupancyLabel: text(raw, "occupancyLabel", "space.occupancyLabel"),
     blocked:
       pick(raw, "blocked", "isBlocked", "space.blocked") === true ||
       Boolean(asRecord(block)) ||
@@ -448,7 +468,9 @@ export type BlockRecord = {
   issueTitle: string | null;
   issueReference: string | null;
   severity: IssueSeverity | null;
+  severityLabel: string | null;
   issueStatus: IssueStatus | null;
+  issueStatusLabel: string | null;
   reason: string | null;
   startDate: DateKey | null;
   expectedEndDate: DateKey | null;
@@ -486,7 +508,9 @@ export function toBlock(value: unknown): BlockRecord {
     issueTitle: text(raw, "issueTitle", "issue.title", "title"),
     issueReference: text(raw, "issueReference", "issue.reference"),
     severity: oneOf(severities, text(raw, "severity", "issue.severity")),
+    severityLabel: text(raw, "severityLabel", "issue.severityLabel"),
     issueStatus: oneOf(statuses, text(raw, "issueStatus", "issue.status")),
+    issueStatusLabel: text(raw, "issueStatusLabel", "issue.statusLabel"),
     reason: text(raw, "reason"),
     startDate: text(raw, "startDate"),
     expectedEndDate: text(raw, "expectedEndDate", "endDate"),
@@ -515,7 +539,9 @@ export type IssueRecord = {
   roomType: string | null;
   floor: string | null;
   severity: IssueSeverity | null;
+  severityLabel: string | null;
   status: IssueStatus;
+  statusLabel: string | null;
   technicianId: string | null;
   technicianName: string | null;
   assignedAt: Timestamp | null;
@@ -537,6 +563,21 @@ const evidenceStages: NonNullable<EvidenceFile["stage"]>[] = [
   "PROGRESS",
   "RESOLUTION",
 ];
+
+export function toReadinessChecks(value: unknown): ReadinessCheckOption[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    const key = typeof item === "string" ? item : text(item, "key", "value");
+    return key
+      ? [
+          {
+            key: key as ReadinessCheck,
+            label: typeof item === "string" ? null : text(item, "label"),
+          },
+        ]
+      : [];
+  });
+}
 
 function toEvidence(value: unknown): EvidenceFile[] {
   const files = Array.isArray(value)
@@ -596,7 +637,9 @@ export function toIssue(value: unknown): IssueRecord {
     ),
     floor: text(raw, "floor", "space.floor"),
     severity: oneOf(severities, text(raw, "severity")),
+    severityLabel: text(raw, "severityLabel"),
     status: oneOf(statuses, text(raw, "status")) ?? "REPORTED",
+    statusLabel: text(raw, "statusLabel"),
     technicianId: text(
       raw,
       "technicianId",
@@ -751,7 +794,7 @@ export const housekeepingApi = {
     }),
 
   readinessChecks: (propertyId: string) =>
-    request<{ checks: ReadinessCheck[]; required: boolean }>(
+    request<{ checks: unknown[]; required: boolean }>(
       "hms/housekeeping/readiness-checks",
       { propertyId },
     ),
@@ -809,10 +852,13 @@ export const maintenanceApi = {
     request<MaintenanceOverview>("hms/maintenance/overview", { propertyId }),
 
   issues: (propertyId: string, query: IssueQuery = {}) =>
-    request<Paginated<Undocumented>>("hms/maintenance/issues", {
-      propertyId,
-      query,
-    }),
+    request<Paginated<Undocumented> & { date?: DateKey }>(
+      "hms/maintenance/issues",
+      {
+        propertyId,
+        query,
+      },
+    ),
 
   issue: (propertyId: string, issueId: string) =>
     request<Undocumented>(issue(issueId), { propertyId }),
@@ -906,13 +952,16 @@ export const maintenanceApi = {
       propertyId,
     }),
 
-  history: (propertyId: string, query: PageQuery & DateRange = {}) =>
+  history: (
+    propertyId: string,
+    query: PageQuery & MaintenanceHistoryQuery = {},
+  ) =>
     request<Paginated<Undocumented>>("hms/maintenance/history", {
       propertyId,
       query,
     }),
 
-  exportHistory: (propertyId: string, query: DateRange = {}) =>
+  exportHistory: (propertyId: string, query: MaintenanceHistoryQuery = {}) =>
     download("hms/maintenance/history/export", { propertyId, query }),
 };
 

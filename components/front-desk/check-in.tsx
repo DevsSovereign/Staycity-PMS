@@ -18,6 +18,7 @@ import {
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { Checkbox } from "@/components/ui/checkbox";
 import { FormAlert } from "@/components/ui/form-alert";
+import { OptionSelect } from "@/components/ui/option-select";
 import { PageSpinner } from "@/components/ui/page-spinner";
 import { fieldError, isApiError } from "@/lib/api/errors";
 import {
@@ -28,7 +29,6 @@ import {
   type DeskStayRow,
   type PaymentLine,
 } from "@/lib/api/front-desk";
-import { humanize } from "@/lib/api/labels";
 import { reservationsApi } from "@/lib/api/reservations";
 import type { OperationStatus } from "@/lib/api/types";
 import { useOperationReference } from "@/lib/api/use-operation";
@@ -41,7 +41,14 @@ import {
   nightsBetween,
   stampFull,
   stayRange,
+  sourceLabel,
 } from "@/lib/front-desk/format";
+import { useOptionLabel } from "@/lib/api/use-options";
+import { joinPhone, splitPhone } from "@/components/reservations/format";
+import {
+  PhoneField,
+  usePhoneCodes,
+} from "@/components/reservations/phone-field";
 import {
   useOperationCheck,
   useRefreshDesk,
@@ -197,9 +204,19 @@ export function CheckInFlow({
   const [assigned, setAssigned] = useState<Record<string, Picked>>({});
   const [search, setSearch] = useState("");
   const [editing, setEditing] = useState(false);
-  const [contact, setContact] = useState({ email: "", phone: "" });
+  const methodLabel = useOptionLabel("frontDesk.paymentMethods");
+  const phoneCodes = usePhoneCodes();
+  const [contact, setContact] = useState({
+    email: "",
+    countryCode: "",
+    phone: "",
+  });
   const [who, setWho] = useState<"contact" | "another">("contact");
-  const [occupant, setOccupant] = useState({ name: "", phone: "" });
+  const [occupant, setOccupant] = useState({
+    name: "",
+    countryCode: "",
+    phone: "",
+  });
   const [early, setEarly] = useState(false);
   const [payments, setPayments] = useState<PaymentLine[]>([]);
   const [payment, setPayment] = useState(emptyPayment);
@@ -234,7 +251,8 @@ export function CheckInFlow({
     mutationFn: () =>
       reservationsApi.updateContact(propertyId, lead.reservationId, {
         leadGuestEmail: contact.email.trim() || undefined,
-        leadGuestPhone: contact.phone.trim() || undefined,
+        leadGuestPhone:
+          joinPhone(contact.countryCode, contact.phone) || undefined,
       }),
     onSuccess: async () => {
       await details.refetch();
@@ -357,7 +375,9 @@ export function CheckInFlow({
             ? [
                 {
                   fullName: occupant.name.trim(),
-                  phone: occupant.phone.trim() || undefined,
+                  phone:
+                    joinPhone(occupant.countryCode, occupant.phone) ||
+                    undefined,
                 },
               ]
             : undefined,
@@ -531,14 +551,13 @@ export function CheckInFlow({
             />
           </FormRow>
           <FormRow label="Payment method" required htmlFor="pay-method">
-            <input
+            <OptionSelect
+              group="frontDesk.paymentMethods"
               id="pay-method"
               required
               value={payment.method}
-              onChange={(e) =>
-                setPayment({ ...payment, method: e.target.value })
-              }
-              placeholder="Enter payment method"
+              onChange={(method) => setPayment({ ...payment, method })}
+              placeholder="Select payment method"
               className={fieldClasses}
             />
           </FormRow>
@@ -794,15 +813,10 @@ export function CheckInFlow({
                   compact
                   error={fieldError(contactMutation.error, "leadGuestPhone")}
                 >
-                  <input
+                  <PhoneField
                     id="contact-phone"
-                    type="number"
-                    value={contact.phone}
-                    onChange={(e) =>
-                      setContact({ ...contact, phone: e.target.value })
-                    }
-                    placeholder="Enter phone number"
-                    className={fieldClasses}
+                    value={contact}
+                    onChange={(next) => setContact({ ...contact, ...next })}
                   />
                 </FormRow>
                 <div className="flex justify-end gap-2">
@@ -842,7 +856,10 @@ export function CheckInFlow({
                   />
                   <Row
                     label="Booking source"
-                    value={humanize(stay.reservation.source)}
+                    value={sourceLabel(
+                      stay.reservation.source,
+                      stay.reservation.sourceLabel,
+                    )}
                   />
                   {multi ? (
                     <>
@@ -864,7 +881,10 @@ export function CheckInFlow({
                     onClick={() => {
                       setContact({
                         email: stay.reservation.leadGuestEmail ?? "",
-                        phone: stay.reservation.leadGuestPhone ?? "",
+                        ...splitPhone(
+                          stay.reservation.leadGuestPhone,
+                          phoneCodes,
+                        ),
                       });
                       contactMutation.reset();
                       setEditing(true);
@@ -938,15 +958,12 @@ export function CheckInFlow({
                       htmlFor="lead-phone"
                       compact
                     >
-                      <input
+                      <PhoneField
                         id="lead-phone"
-                        type="number"
-                        value={occupant.phone}
-                        onChange={(e) =>
-                          setOccupant({ ...occupant, phone: e.target.value })
+                        value={occupant}
+                        onChange={(next) =>
+                          setOccupant({ ...occupant, ...next })
                         }
-                        placeholder="Enter phone number"
-                        className={fieldClasses}
                       />
                     </FormRow>
                     <p className="flex items-center gap-1.5 text-xs text-ink-muted">
@@ -969,7 +986,7 @@ export function CheckInFlow({
               {payments.map((line, index) => (
                 <MoneyRow
                   key={index}
-                  label={`Payment at check-in · ${line.method}`}
+                  label={`Payment at check-in · ${methodLabel(line.method)}`}
                   value={
                     <span className="flex items-center gap-1.5">
                       {money(line.amount, currency)}
@@ -1304,7 +1321,10 @@ export function CheckInFlow({
                   </span>
                   <span>{availability(room)}</span>
                   <span>
-                    <HousekeepingTag state={room.condition} />
+                    <HousekeepingTag
+                      state={room.condition}
+                      label={room.conditionLabel}
+                    />
                   </span>
                 </label>
               );

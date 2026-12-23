@@ -157,7 +157,7 @@ export type FinanceOverview = {
     publicationStatus: string;
     marketplaceActive: boolean;
   };
-  period: { from: DateKey; to: DateKey; days: number; label: string };
+  period: { from: Timestamp; to: Timestamp; days: number; label?: string };
   asOf: Timestamp;
   paymentsReceived: {
     scope: "PERIOD";
@@ -166,14 +166,26 @@ export type FinanceOverview = {
     marketplace: number;
     note?: string;
   };
-  refundsCompleted: { scope: "PERIOD"; total: number; count: number };
+  refundsCompleted: {
+    scope: "PERIOD";
+    total: number;
+    direct?: number;
+    marketplace?: number;
+    count: number;
+  };
   marketplacePayoutsPaid: {
     scope: "PERIOD";
     total: number;
     transfers: number;
     note?: string;
   };
-  commission: { scope: "PERIOD"; total: number; reversed: number };
+  commission: {
+    scope: "PERIOD";
+    applied: number;
+    reversed: number;
+    net: number;
+    reservations: number;
+  };
   outstandingBalances: {
     scope: "CURRENT";
     total: number;
@@ -189,11 +201,15 @@ export type FinanceOverview = {
     eligible: number;
     processing: number;
     held: number;
+    eligibleReservations?: number;
     note?: string;
   };
   refundsAwaitingCompletion: {
     scope: "CURRENT";
     total: number;
+    due?: number;
+    pendingApproval?: number;
+    processing?: number;
     count: number;
   };
   paymentsBySource: {
@@ -204,7 +220,7 @@ export type FinanceOverview = {
       source: FinanceSource;
       collector: string;
       amount: number;
-      percentage: number;
+      percentage: number | null;
     }[];
   };
   attempts: { scope: "PERIOD"; count: number; amount: number; note?: string };
@@ -218,6 +234,32 @@ export type FinanceOverview = {
 };
 
 type Loose = Record<string, unknown>;
+
+function readOverview(raw: unknown): FinanceOverview {
+  const data = (record(raw) ?? {}) as Loose & Partial<FinanceOverview>;
+  const commission = record(data.commission) ?? {};
+  const sections = list(data.manageFinance ?? data.sections).map((item) => ({
+    key: text(item.key) ?? "",
+    label: text(item.label, item.key) ?? "",
+    path: text(item.path) ?? "",
+  }));
+  return {
+    ...(data as FinanceOverview),
+    commission: {
+      scope: "PERIOD",
+      applied: amount(commission.applied, commission.total) ?? 0,
+      reversed: amount(commission.reversed) ?? 0,
+      net: amount(commission.net) ?? 0,
+      reservations: amount(commission.reservations) ?? 0,
+    },
+    sections,
+    permissions: Array.isArray(data.permissions)
+      ? data.permissions.filter(
+          (item): item is string => typeof item === "string",
+        )
+      : [],
+  };
+}
 
 function record(value: unknown): Loose | null {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -465,18 +507,44 @@ export function readPayment(raw: unknown): PaymentRecord {
   };
 }
 
-export type PaymentFilters = {
-  methods: string[];
-  statuses: string[];
-  sources: string[];
+export type FilterOption = {
+  value: string;
+  label: string | null;
+  appliesTo: string | null;
 };
+
+export type PaymentFilters = {
+  methods: FilterOption[];
+  statuses: FilterOption[];
+  sources: FilterOption[];
+  defaultPeriodDays: number | null;
+};
+
+function filterOptions(value: unknown): FilterOption[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((item): FilterOption | null => {
+      const entry = record(item);
+      const key = entry
+        ? text(entry.value, entry.key, entry.code)
+        : options([item])[0];
+      if (!key) return null;
+      return {
+        value: key,
+        label: entry ? text(entry.label) : null,
+        appliesTo: entry ? text(entry.appliesTo) : null,
+      };
+    })
+    .filter((item): item is FilterOption => item !== null);
+}
 
 function readPaymentFilters(raw: unknown): PaymentFilters {
   const data = record(raw) ?? {};
   return {
-    methods: options(data.methods ?? data.method),
-    statuses: options(data.statuses ?? data.status),
-    sources: options(data.sources ?? data.source),
+    methods: filterOptions(data.methods ?? data.method),
+    statuses: filterOptions(data.statuses ?? data.status),
+    sources: filterOptions(data.sources ?? data.source),
+    defaultPeriodDays: amount(data.defaultPeriodDays),
   };
 }
 
@@ -1026,6 +1094,12 @@ export type RefundReturnInput = {
   confirmedReturned: true;
 };
 
+export type DiscrepancyInput = {
+  reportedAmount: number;
+  note: string;
+  evidenceReference?: string;
+};
+
 export type IssueInput = {
   summary: string;
   detail: string;
@@ -1081,11 +1155,13 @@ export type IssueQuery = PageQuery & {
 };
 
 export const financeApi = {
-  overview: (propertyId: string, period: FinancePeriod = {}) =>
-    request<FinanceOverview>("finance/overview", {
-      propertyId,
-      query: period,
-    }),
+  overview: async (propertyId: string, period: FinancePeriod = {}) =>
+    readOverview(
+      await request<unknown>("finance/overview", {
+        propertyId,
+        query: period,
+      }),
+    ),
 
   operation: (propertyId: string, reference: string) =>
     request<OperationStatus>(
@@ -1158,7 +1234,7 @@ export const financeApi = {
   reportDiscrepancy: (
     propertyId: string,
     paymentId: string,
-    body: { discrepancy: string; supportingReference?: string },
+    body: DiscrepancyInput,
   ) =>
     request<Loose>(`${payment(paymentId)}/discrepancy-reports`, {
       method: "POST",

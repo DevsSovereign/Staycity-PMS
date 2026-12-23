@@ -22,8 +22,8 @@ import {
   shortStamp,
 } from "@/lib/rooms/format";
 import {
-  conditionLabel,
-  isOccupiedSpace,
+  spaceConditionLabel,
+  spaceOccupancyLabel,
   useAllRestrictions,
   useAllSpaces,
   useInventoryRefresh,
@@ -35,6 +35,7 @@ import { parseDateKey, toDateKey } from "@/lib/utils/dates";
 import { DateField } from "../reservations/new/date-field";
 import { Checkbox } from "../ui/checkbox";
 import { FormAlert } from "../ui/form-alert";
+import { OptionSelect } from "../ui/option-select";
 import { LoadError } from "../ui/load-error";
 import {
   Modal,
@@ -605,17 +606,11 @@ function BlockRestriction({
               rows={[
                 {
                   label: "Guest occupancy",
-                  value: single.space
-                    ? isOccupiedSpace(single.space)
-                      ? "Occupied"
-                      : "Vacant"
-                    : "—",
+                  value: single.space ? spaceOccupancyLabel(single.space) : "—",
                 },
                 {
                   label: "Housekeeping",
-                  value: single.space
-                    ? conditionLabel(single.space.condition)
-                    : "—",
+                  value: single.space ? spaceConditionLabel(single.space) : "—",
                 },
                 { label: "Physical restriction", value: physical },
               ]}
@@ -650,7 +645,7 @@ function BlockRestriction({
                     </label>
                     <span className="text-xs text-ink-muted">
                       {room.space
-                        ? `${isOccupiedSpace(room.space) ? "Occupied" : "Vacant"} · ${conditionLabel(room.space.condition)}`
+                        ? `${spaceOccupancyLabel(room.space)} · ${spaceConditionLabel(room.space)}`
                         : null}
                     </span>
                     <Pill tone={active ? "amber" : "gray"}>
@@ -802,12 +797,13 @@ function EditBlockModal({
           <label htmlFor="edit-block-reason" className={modalLabelClasses}>
             Reason <span className="text-danger">*</span>
           </label>
-          <input
+          <OptionSelect
+            group="maintenance.blockReasons"
             id="edit-block-reason"
-            type="text"
             required
             value={reason}
-            onChange={(event) => setReason(event.target.value)}
+            onChange={setReason}
+            placeholder="Select a reason"
             className={modalFieldClasses}
           />
         </div>

@@ -53,7 +53,7 @@ export function periodLabel(
         : `${formatDateKey(period.from)} – ${formatDateKey(period.to)}`;
     return period.key === "custom"
       ? range
-      : `${humanize(period.key)} · ${range}`;
+      : `${period.label ?? humanize(period.key)} · ${range}`;
   }
   if (query.period === "custom" && query.from && query.to) {
     return `${formatDateKey(query.from)} – ${formatDateKey(query.to)}`;
@@ -191,15 +191,22 @@ function listText(value: string[] | string | undefined) {
 function DefinitionBody({ definition }: { definition: MetricDefinition }) {
   const rows = [
     ["Unit", definition.unit ? humanize(definition.unit) : null],
-    ["Basis", definition.eventBasis ?? definition.basis ?? null],
-    ["Includes", listText(definition.inclusions)],
-    ["Excludes", listText(definition.exclusions)],
+    [
+      "Basis",
+      (definition.eventBasis ?? definition.basis)
+        ? humanize(definition.eventBasis ?? definition.basis)
+        : null,
+    ],
+    ["Includes", listText(definition.includes ?? definition.inclusions)],
+    ["Excludes", listText(definition.excludes ?? definition.exclusions)],
     ["Denominator", definition.denominator ?? null],
   ].filter((row): row is [string, string] => Boolean(row[1]));
   return (
     <>
-      {definition.description ? (
-        <p className="mt-1 text-xs text-ink-muted">{definition.description}</p>
+      {(definition.definition ?? definition.description) ? (
+        <p className="mt-1 text-xs text-ink-muted">
+          {definition.definition ?? definition.description}
+        </p>
       ) : null}
       {rows.length ? (
         <dl className="mt-2 space-y-1 text-xs">

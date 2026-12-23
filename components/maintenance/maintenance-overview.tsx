@@ -189,11 +189,17 @@ export function MaintenanceOverview() {
                     {block.issueTitle ?? block.reason ?? "—"}
                   </td>
                   <td className={cellClasses}>
-                    <SeverityPill value={block.severity} />
+                    <SeverityPill
+                      value={block.severity}
+                      label={block.severityLabel}
+                    />
                   </td>
                   <td className={cellClasses}>
                     {block.issueStatus ? (
-                      <StatusPill value={block.issueStatus} />
+                      <StatusPill
+                        value={block.issueStatus}
+                        label={block.issueStatusLabel}
+                      />
                     ) : (
                       "—"
                     )}
@@ -255,10 +261,13 @@ export function MaintenanceOverview() {
                     {item.location}
                   </td>
                   <td className={cellClasses}>
-                    <SeverityPill value={item.severity} />
+                    <SeverityPill
+                      value={item.severity}
+                      label={item.severityLabel}
+                    />
                   </td>
                   <td className={cellClasses}>
-                    <StatusPill value={item.status} />
+                    <StatusPill value={item.status} label={item.statusLabel} />
                   </td>
                   <td className={cn(cellClasses, "text-ink-muted")}>
                     {item.technicianName ?? "Unassigned"}

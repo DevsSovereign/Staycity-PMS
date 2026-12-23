@@ -24,6 +24,7 @@ import { LoadError } from "@/components/ui/load-error";
 import { PageSpinner } from "@/components/ui/page-spinner";
 import type { DeskActivity, DeskOverview } from "@/lib/api/front-desk";
 import {
+  byArrivalTime,
   clock,
   fullDay,
   groupByReservation,
@@ -329,6 +330,8 @@ function Alerts({ data }: { data: DeskOverview }) {
     );
   }
   const hrefFor = (type: string) => {
+    if (type === "OVERDUE_DEPARTURES")
+      return `${hrefs.departures}?review=overdue`;
     if (type.includes("DEPARTURE")) return hrefs.departures;
     if (type.includes("BALANCE")) return hrefs.outstanding;
     if (type.includes("ARRIVAL")) return hrefs.arrivals;
@@ -386,7 +389,7 @@ function Operating({
   const hrefs = deskHrefs(routeKey);
   const inHouse = useDayList("in-house", data.date);
   const shortlet = property.propertyKind === "SHORTLET";
-  const arrivals = groupByReservation(data.arrivals);
+  const arrivals = groupByReservation(data.arrivals).sort(byArrivalTime);
   const checkedIn = data.arrivals.filter(
     (row) => row.status === "CHECKED_IN",
   ).length;
@@ -453,11 +456,12 @@ function Operating({
           action={<ArrowLink href={hrefs.arrivals}>View all</ArrowLink>}
         >
           <DataTable
-            minWidth={560}
+            minWidth={640}
             head={[
               "Guest / ref",
               shortlet ? "Booked unit" : "Room type",
               "Stay",
+              "Expected arrival",
               "Status",
               "Action",
             ]}
@@ -475,12 +479,17 @@ function Operating({
                     group.rows[0].checkInDate,
                     group.rows[0].checkOutDate,
                   ),
+                  clock(group.expectedArrivalTime),
                   group.rows.length > 1 && done > 0 && !all ? (
                     <Pill key="s" tone="blue">
                       {done} of {group.rows.length} checked in
                     </Pill>
                   ) : (
-                    <StatusPill key="s" status={group.rows[0].status} />
+                    <StatusPill
+                      key="s"
+                      status={group.rows[0].status}
+                      label={group.rows[0].statusLabel ?? undefined}
+                    />
                   ),
                   all ? (
                     <ArrowLink key="a" href={hrefs.stay(group.rows[0].stayId)}>
@@ -530,7 +539,11 @@ function Operating({
                 row.guestName,
                 row.assignedRoom?.identifier ?? "—",
                 clock(row.expectedCheckOutTime ?? property.checkOutTime),
-                <StatusPill key="s" status={row.status} />,
+                <StatusPill
+                  key="s"
+                  status={row.status}
+                  label={row.statusLabel ?? undefined}
+                />,
               ],
             }))}
             empty={

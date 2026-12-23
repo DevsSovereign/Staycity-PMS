@@ -47,6 +47,7 @@ import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
 import { Checkbox } from "../ui/checkbox";
 import { FormAlert } from "../ui/form-alert";
+import { OptionSelect } from "../ui/option-select";
 import { LoadError } from "../ui/load-error";
 import { Menu, menuItemClasses } from "../ui/menu";
 import {
@@ -549,12 +550,14 @@ function ReasonModal({
           <label htmlFor={`${id}-reason`} className={modalLabelClasses}>
             Reason <span className="text-danger">*</span>
           </label>
-          <input
+          <OptionSelect
+            group="inventory.offerRetirementReasons"
             id={`${id}-reason`}
             value={reason}
             required
             aria-invalid={Boolean(message)}
-            onChange={(event) => setReason(event.target.value)}
+            onChange={setReason}
+            placeholder="Select a reason"
             className={cn(modalFieldClasses, "aria-invalid:border-danger")}
           />
           {message ? (

@@ -4,7 +4,6 @@ import type { ReactNode } from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
-import { dashboardApi, dashboardKeys } from "@/lib/api/dashboard";
 import { inventoryApi, inventoryKeys, type Offer } from "@/lib/api/inventory";
 import {
   ratesApi,
@@ -12,6 +11,7 @@ import {
   type Money,
   type RecordStatus,
 } from "@/lib/api/rates";
+import { useToday } from "@/lib/rooms/inventory";
 import { cn } from "@/lib/utils/cn";
 import { LoadError } from "../ui/load-error";
 import { PageSpinner } from "../ui/page-spinner";
@@ -236,21 +236,7 @@ export function offerName(
   return offer.displayName ?? offer.approvedName ?? offer.internalName ?? "";
 }
 
-function localToday() {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-}
-
-export function useToday() {
-  const { propertyId } = useWorkspace();
-  const dashboard = useQuery({
-    queryKey: dashboardKeys.get(propertyId),
-    queryFn: () => dashboardApi.get(propertyId),
-    staleTime: 5 * 60_000,
-  });
-  if (dashboard.isPending) return null;
-  return dashboard.data?.date ?? localToday();
-}
+export { useToday };
 
 export function useOffers() {
   const { propertyId } = useWorkspace();

@@ -89,7 +89,7 @@ export function CommissionView() {
             label="Commission applied"
             value={
               <FinanceMoney
-                amount={overview.data.commission.total}
+                amount={overview.data.commission.applied}
                 currency={currency}
               />
             }

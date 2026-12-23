@@ -3,11 +3,7 @@
 import { useId, useState } from "react";
 import { ChevronDown, ListFilter } from "lucide-react";
 import { Menu } from "@/components/ui/menu";
-import { humanize } from "@/lib/api/labels";
-import {
-  reservationSources,
-  type ReservationSource,
-} from "@/lib/api/reservations";
+import type { ReservationSource } from "@/lib/api/reservations";
 import { cn } from "@/lib/utils/cn";
 import {
   PanelFooter,
@@ -18,19 +14,20 @@ import {
   panelLabelClasses,
 } from "./panel";
 import { toolbarButtonClasses } from "./toolbar-button";
+import { useSourceOptions } from "./use-sources";
 
-export const filterGroups = [
-  {
-    key: "source",
-    label: "Booking source",
-    chipLabel: "Source",
-    allLabel: "All booking sources",
-    options: reservationSources.map((value) => ({
-      value,
-      label: humanize(value),
-    })),
-  },
-] as const;
+export function useFilterGroups() {
+  const sources = useSourceOptions();
+  return [
+    {
+      key: "source" as const,
+      label: "Booking source",
+      chipLabel: "Source",
+      allLabel: "All booking sources",
+      options: sources,
+    },
+  ];
+}
 
 export type FilterValues = { source: ReservationSource | null };
 
@@ -86,6 +83,7 @@ type FiltersPanelProps = {
 function FiltersPanel({ values, onApply, onClose }: FiltersPanelProps) {
   const [draft, setDraft] = useState(values);
   const id = useId();
+  const filterGroups = useFilterGroups();
 
   return (
     <>

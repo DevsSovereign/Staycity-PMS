@@ -16,11 +16,13 @@ import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { fieldError } from "@/lib/api/errors";
 import { reservationsApi, type ContactUpdate } from "@/lib/api/reservations";
 import { joinPhone, splitPhone } from "../format";
+import { PhoneField, usePhoneCodes } from "../phone-field";
 
 export type GuestInfo = {
   name: string;
   email: string;
   phone: string;
+  expectedArrivalTime: string;
 };
 
 type EditGuestModalProps = {
@@ -42,13 +44,13 @@ export function EditGuestModal({
 }: EditGuestModalProps) {
   const id = useId();
   const { propertyId } = useWorkspace();
-  const initialPhone = splitPhone(guest.phone);
+  const codes = usePhoneCodes();
   const [name, setName] = useState(guest.name);
   const [email, setEmail] = useState(guest.email);
-  const [countryCode, setCountryCode] = useState(initialPhone.countryCode);
-  const [phone, setPhone] = useState(initialPhone.phone);
+  const [phone, setPhone] = useState(() => splitPhone(guest.phone, codes));
+  const [arrivalTime, setArrivalTime] = useState(guest.expectedArrivalTime);
 
-  const nextPhone = joinPhone(countryCode, phone);
+  const nextPhone = joinPhone(phone.countryCode, phone.phone);
   const changes: ContactUpdate = {
     ...(name.trim() !== guest.name.trim()
       ? { leadGuestName: name.trim() }
@@ -57,6 +59,9 @@ export function EditGuestModal({
       ? { leadGuestEmail: email.trim() }
       : {}),
     ...(nextPhone !== guest.phone ? { leadGuestPhone: nextPhone } : {}),
+    ...(arrivalTime !== guest.expectedArrivalTime
+      ? { expectedArrivalTime: arrivalTime || null }
+      : {}),
   };
   const ready = Object.keys(changes).length > 0 && name.trim().length > 0;
 
@@ -64,7 +69,12 @@ export function EditGuestModal({
     mutationFn: () =>
       reservationsApi.updateContact(propertyId, reservationId, changes),
     onSuccess: () =>
-      onSaved({ name: name.trim(), email: email.trim(), phone: nextPhone }),
+      onSaved({
+        name: name.trim(),
+        email: email.trim(),
+        phone: nextPhone,
+        expectedArrivalTime: arrivalTime,
+      }),
   });
 
   return (
@@ -120,30 +130,26 @@ export function EditGuestModal({
           <label htmlFor={`${id}-phone`} className={modalLabelClasses}>
             Phone number
           </label>
-          <div className="flex h-10 overflow-hidden rounded-lg border border-line bg-surface transition-colors focus-within:border-brand-500 hover:border-line-strong">
-            <input
-              aria-label="Country code"
-              type="text"
-              autoComplete="tel-country-code"
-              value={countryCode}
-              onChange={(e) => setCountryCode(e.target.value)}
-              placeholder="+234"
-              className="w-16 shrink-0 border-r border-line bg-transparent px-3 text-[13px] font-semibold text-ink outline-none placeholder:text-ink-placeholder"
-            />
-            <input
-              id={`${id}-phone`}
-              type="number"
-              inputMode="tel"
-              autoComplete="tel-national"
-              value={phone}
-              onChange={(e) => setPhone(e.target.value)}
-              placeholder="Enter phone number"
-              className="w-full min-w-0 [appearance:textfield] bg-transparent px-3 text-[13px] text-ink outline-none placeholder:text-ink-placeholder [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-            />
-          </div>
+          <PhoneField id={`${id}-phone`} value={phone} onChange={setPhone} />
           <FieldError
             id={`${id}-phone-error`}
             message={fieldError(save.error, "leadGuestPhone")}
+          />
+        </div>
+        <div>
+          <label htmlFor={`${id}-arrival`} className={modalLabelClasses}>
+            Expected arrival time
+          </label>
+          <input
+            id={`${id}-arrival`}
+            type="time"
+            value={arrivalTime}
+            onChange={(e) => setArrivalTime(e.target.value)}
+            className={modalFieldClasses}
+          />
+          <FieldError
+            id={`${id}-arrival-error`}
+            message={fieldError(save.error, "expectedArrivalTime")}
           />
         </div>
       </div>

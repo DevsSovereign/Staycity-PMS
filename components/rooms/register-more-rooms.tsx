@@ -28,7 +28,7 @@ import { FormAlert } from "../ui/form-alert";
 import { LoadError } from "../ui/load-error";
 import { PageSpinner } from "../ui/page-spinner";
 import { SelectMenu } from "../ui/select-menu";
-import { expandRange, readPreview } from "./register-rooms";
+import { expandRange, readPreview, useBatchLimit } from "./register-rooms";
 import { outlineButton, primaryButton } from "./room-parts";
 import {
   Breadcrumb,
@@ -101,13 +101,14 @@ export function RegisterAdditionalRooms({
   );
   const selected = types.find((item) => item.id === typeId) ?? offer;
 
+  const batchLimit = useBatchLimit();
   const names =
     method === "single"
       ? single.trim()
         ? [single.trim()]
         : []
       : method === "range"
-        ? expandRange(first, last)
+        ? expandRange(first, last, batchLimit)
         : parseRoomList(list);
   const registeredNow = selected.registered;
   const details = {
@@ -372,6 +373,7 @@ export function RegisterAdditionalRooms({
               disabled={
                 pending ||
                 !names.length ||
+                names.length > batchLimit ||
                 blocked ||
                 (preview !== null && !count) ||
                 !workspace.can("inventory.write")

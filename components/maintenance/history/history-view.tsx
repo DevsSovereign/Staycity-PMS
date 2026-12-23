@@ -1,9 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Download, History, Search, X } from "lucide-react";
 import Link from "next/link";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { LoadError } from "@/components/ui/load-error";
 import { PageSpinner } from "@/components/ui/page-spinner";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
@@ -23,15 +23,16 @@ import {
   type HistoryFilters,
 } from "@/lib/maintenance/model";
 import { toast } from "@/lib/toast/toast-store";
+import { useToday } from "@/lib/hooks/use-today";
 import { cn } from "@/lib/utils/cn";
-import { startOfDay, toDateKey } from "@/lib/utils/dates";
+import { parseDateKey, startOfDay } from "@/lib/utils/dates";
 import { Pagination } from "../../reservations/pagination";
 import {
   DateReportedMenu,
   formatDateReported,
 } from "../issues/date-reported-menu";
 import { focusRing } from "../maintenance-parts";
-import { listPageSize } from "../use-maintenance";
+import { useTechnicians } from "../use-maintenance";
 import {
   HistoryFiltersMenu,
   historyIcons,
@@ -63,64 +64,42 @@ const outlineButton = cn(
   focusRing,
 );
 
-function unique(values: (string | null)[]) {
-  return [
-    ...new Set(values.filter((value): value is string => Boolean(value))),
-  ].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-}
-
-function filterGroups(entries: HistoryEntry[]): FilterGroup[] {
-  const options = (values: (string | null)[]) =>
-    unique(values).map((value) => ({ value, label: value }));
-  return [
-    {
-      key: "activity",
-      label: "Activity",
-      allLabel: "All activities",
-      options: options(entries.map((entry) => entry.label)),
-    },
-    {
-      key: "location",
-      label: "Location",
-      allLabel: "All locations",
-      options: options(entries.map((entry) => entry.location)),
-    },
-    {
-      key: "technician",
-      label: "Technician",
-      allLabel: "All technicians",
-      options: options(entries.map((entry) => entry.technician)),
-    },
-    {
-      key: "updatedBy",
-      label: "Updated by",
-      allLabel: "All users",
-      options: options(entries.map((entry) => entry.updatedBy)),
-    },
-  ];
-}
-
 export function HistoryView() {
   const { propertyId, routeKey } = useWorkspace();
+  const todayKey = useToday();
   const [search, setSearch] = useState("");
+  const [term, setTerm] = useState("");
   const [filters, setFilters] = useState<HistoryFilters>(emptyHistoryFilters);
   const [date, setDate] = useState<DateReported>({ preset: "all" });
   const [page, setPage] = useState(1);
-  const [today] = useState(() => startOfDay(new Date()));
   const [selected, setSelected] = useState<HistoryEntry | null>(null);
   const [exporting, setExporting] = useState(false);
-  const range = dateKeyRange(date, today);
-  const historyQuery = { page: 1, pageSize: listPageSize, ...range };
+  const roster = useTechnicians();
+  const [browserToday] = useState(() => startOfDay(new Date()));
+  const today = todayKey ? parseDateKey(todayKey) : browserToday;
+  const filterQuery = {
+    ...dateKeyRange(date, today),
+    search: term || undefined,
+    technicianId: filters.technician === "all" ? undefined : filters.technician,
+  };
+  const historyQuery = { ...filterQuery, page, pageSize };
   const history = useQuery({
     queryKey: maintenanceKeys.history(propertyId, historyQuery),
     queryFn: () => maintenanceApi.history(propertyId, historyQuery),
+    placeholderData: keepPreviousData,
     select: (data) => ({
       entries: (data.items ?? []).map((item, index) =>
         toHistoryEntry(toMaintenanceEvent(item, index)),
       ),
       total: Number(data.pagination?.total ?? 0),
+      totalPages: Math.max(1, Number(data.pagination?.totalPages ?? 1)),
     }),
   });
+
+  useEffect(() => {
+    const timer = setTimeout(() => setTerm(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
 
   const withFirstPage =
     <T,>(setter: (value: T) => void) =>
@@ -143,38 +122,30 @@ export function HistoryView() {
     );
   }
 
-  const entries = history.data.entries;
-  const groups = filterGroups(entries);
-  const term = search.trim().toLowerCase();
-  const results = entries.filter((entry) => {
-    if (
-      term &&
-      ![
-        entry.reference,
-        entry.issueTitle,
-        entry.location,
-        entry.label,
-        entry.technician,
-      ].some((value) => value?.toLowerCase().includes(term))
-    )
-      return false;
-    if (filters.activity !== "all" && entry.label !== filters.activity)
-      return false;
-    if (filters.location !== "all" && entry.location !== filters.location)
-      return false;
-    if (filters.technician !== "all" && entry.technician !== filters.technician)
-      return false;
-    if (filters.updatedBy !== "all" && entry.updatedBy !== filters.updatedBy)
-      return false;
-    return true;
-  });
-  const pageCount = Math.max(1, Math.ceil(results.length / pageSize));
+  const pageResults = history.data.entries;
+  const resultCount = history.data.total;
+  const pageCount = history.data.totalPages;
   const current = Math.min(page, pageCount);
   const firstIndex = (current - 1) * pageSize;
-  const pageResults = results.slice(firstIndex, firstIndex + pageSize);
+  const groups: FilterGroup[] = [
+    {
+      key: "technician",
+      label: "Technician",
+      allLabel: "All technicians",
+      options: (roster.data?.technicians ?? []).map((item) => ({
+        value: item.staffIdentityId,
+        label: item.fullName,
+      })),
+    },
+  ];
+  const filtered =
+    Boolean(term) ||
+    date.preset !== "all" ||
+    Object.values(filters).some((value) => value !== "all");
 
   const clearAll = () => {
     setSearch("");
+    setTerm("");
     setFilters(emptyHistoryFilters);
     setDate({ preset: "all" });
     setPage(1);
@@ -195,14 +166,26 @@ export function HistoryView() {
       : [];
   });
 
-  const scope: [string, string][] = [["Date range", formatDateReported(date)]];
+  const scope: [string, string][] = [
+    ["Date range", formatDateReported(date)],
+    ...groups.flatMap((group): [string, string][] => {
+      const option = group.options.find(
+        (item) => item.value === filters[group.key],
+      );
+      return option ? [[group.label, option.label]] : [];
+    }),
+    ...(term ? [["Search", term] as [string, string]] : []),
+  ];
 
   const exportHistory = async () => {
     const { blob, filename } = await maintenanceApi.exportHistory(
       propertyId,
-      range,
+      filterQuery,
     );
-    saveFile(blob, filename ?? `maintenance-history-${toDateKey(today)}.csv`);
+    saveFile(
+      blob,
+      filename ?? `maintenance-history-${todayKey ?? "export"}.csv`,
+    );
     setExporting(false);
     toast({
       title: "History exported",
@@ -210,7 +193,7 @@ export function HistoryView() {
     });
   };
 
-  const hasEntries = entries.length > 0 || date.preset !== "all";
+  const hasEntries = resultCount > 0 || filtered;
 
   return (
     <>
@@ -248,7 +231,7 @@ export function HistoryView() {
         </div>
         <button
           type="button"
-          disabled={!entries.length}
+          disabled={!resultCount}
           onClick={() => setExporting(true)}
           className={secondaryButton}
         >
@@ -402,13 +385,11 @@ export function HistoryView() {
               </tbody>
             </table>
 
-            {results.length ? (
+            {resultCount ? (
               <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
                 <p className="text-[13px] text-ink-muted">
-                  Showing {firstIndex + 1}–
-                  {Math.min(firstIndex + pageSize, results.length)} of{" "}
-                  {results.length}{" "}
-                  {results.length === 1 ? "activity" : "activities"}
+                  Showing {firstIndex + 1}–{firstIndex + pageResults.length} of{" "}
+                  {resultCount} {resultCount === 1 ? "activity" : "activities"}
                 </p>
                 {pageCount > 1 ? (
                   <Pagination

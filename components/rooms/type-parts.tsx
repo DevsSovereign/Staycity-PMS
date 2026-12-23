@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useState, type ReactNode } from "react";
+import { Fragment, useRef, useState, type ReactNode } from "react";
 import {
   Building2,
   Check,
@@ -10,6 +10,7 @@ import {
   Image as ImageIcon,
   FileText,
   Info,
+  LoaderCircle,
   Pencil,
   Plus,
   BedDouble,
@@ -18,11 +19,16 @@ import {
 } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
+import { useMutation } from "@tanstack/react-query";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
 import type { Activity } from "@/lib/api/inventory";
 import { humanize } from "@/lib/api/labels";
+import { UPLOAD_LIMITS, uploadPropertyAssets } from "@/lib/api/upload";
+import { useOptionRange } from "@/lib/api/use-options";
 import { stamp } from "@/lib/front-desk/format";
 import { longStamp } from "@/lib/rooms/format";
 import { cn } from "@/lib/utils/cn";
+import { FormAlert } from "../ui/form-alert";
 import { Modal, ModalButton, ModalFooter } from "../ui/modal";
 import { focusRing } from "../maintenance/maintenance-parts";
 
@@ -325,68 +331,63 @@ export function PhotoCard({
   );
 }
 
-export function AddPhotoTile({ onAdd }: { onAdd: (url: string) => void }) {
-  const [open, setOpen] = useState(false);
-  const [url, setUrl] = useState("");
-  const close = () => {
-    setOpen(false);
-    setUrl("");
-  };
+export function usePhotoSlots(count: number) {
+  const limits = useOptionRange("inventory.photoLimits");
+  const open = limits
+    ? Math.max(limits.max - count, 0)
+    : UPLOAD_LIMITS.maxFiles;
+  return { limits, open: Math.min(open, UPLOAD_LIMITS.maxFiles) };
+}
+
+export function AddPhotoTile({
+  count,
+  onAdd,
+}: {
+  count: number;
+  onAdd: (urls: string[]) => void;
+}) {
+  const { propertyId } = useWorkspace();
+  const input = useRef<HTMLInputElement>(null);
+  const { open } = usePhotoSlots(count);
+  const upload = useMutation({
+    mutationFn: (files: File[]) => uploadPropertyAssets(propertyId, files),
+    onSuccess: (files) => onAdd(files.map((file) => file.url)),
+  });
 
   return (
     <>
       <button
         type="button"
-        onClick={() => setOpen(true)}
+        disabled={open === 0 || upload.isPending}
+        aria-busy={upload.isPending || undefined}
+        onClick={() => input.current?.click()}
         className={cn(
-          "flex min-h-[132px] w-full flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-brand-500/40 bg-brand-50/40 text-[13px] font-semibold text-brand-600 transition-colors hover:bg-brand-50",
+          "flex min-h-[132px] w-full flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-brand-500/40 bg-brand-50/40 text-[13px] font-semibold text-brand-600 transition-colors hover:bg-brand-50 disabled:pointer-events-none disabled:opacity-60",
           focusRing,
         )}
       >
-        <Plus className="size-5" aria-hidden="true" />
-        Add photos
+        {upload.isPending ? (
+          <LoaderCircle className="size-5 animate-spin" aria-label="Loading" />
+        ) : (
+          <>
+            <Plus className="size-5" aria-hidden="true" />
+            Add photos
+          </>
+        )}
       </button>
-      {open ? (
-        <Modal
-          onClose={close}
-          title="Add photo"
-          description="Paste the address of a hosted image."
-        >
-          <label htmlFor="photo-url" className={fieldLabel}>
-            Image URL
-          </label>
-          <input
-            id="photo-url"
-            type="url"
-            required
-            value={url}
-            onChange={(event) => setUrl(event.target.value)}
-            className={fieldInput}
-          />
-          {url.trim() ? (
-            <TypePhoto
-              url={url.trim()}
-              alt="New photo"
-              sizes="420px"
-              className="mt-4 aspect-[16/10] w-full rounded-lg"
-            />
-          ) : null}
-          <ModalFooter>
-            <ModalButton tone="secondary" onClick={close}>
-              Cancel
-            </ModalButton>
-            <ModalButton
-              disabled={!url.trim()}
-              onClick={() => {
-                onAdd(url.trim());
-                close();
-              }}
-            >
-              Add photo
-            </ModalButton>
-          </ModalFooter>
-        </Modal>
-      ) : null}
+      <input
+        ref={input}
+        type="file"
+        accept="image/*"
+        multiple
+        hidden
+        onChange={(event) => {
+          const files = Array.from(event.target.files ?? []).slice(0, open);
+          event.target.value = "";
+          if (files.length) upload.mutate(files);
+        }}
+      />
+      <FormAlert error={upload.error} className="mt-2" />
     </>
   );
 }

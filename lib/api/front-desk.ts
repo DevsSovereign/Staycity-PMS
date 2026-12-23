@@ -24,7 +24,19 @@ export type DeskStayRow = {
   checkInDate: DateKey;
   checkOutDate: DateKey;
   status: string;
-  assignedRoom: { id: string; identifier: string } | null;
+  statusLabel?: string | null;
+  source?: string | null;
+  sourceLabel?: string | null;
+  currency?: string | null;
+  balance?: number | null;
+  balanceOutstanding?: boolean | null;
+  expectedArrivalTime?: string | null;
+  assignedRoom: {
+    id: string;
+    identifier: string;
+    condition?: string | null;
+    conditionLabel?: string | null;
+  } | null;
   expectedCheckOutTime: string | null;
   actualCheckInAt: Timestamp | null;
   actualCheckOutAt: Timestamp | null;
@@ -47,6 +59,7 @@ export type DeskActivity = {
 
 export type DeskOverview = {
   date: DateKey;
+  countedForUtcDate?: DateKey;
   totals: {
     expectedArrivals: number;
     expectedDepartures: number;
@@ -59,19 +72,25 @@ export type DeskOverview = {
   recentActivity: DeskActivity[];
 };
 
+export type DeskList = Paginated<DeskStayRow> & { date?: DateKey };
+
 export type StayDetails = {
   stayId: string;
   status: string;
+  statusLabel?: string | null;
   reservation: {
     id: string;
     reference: string;
     status: ReservationStatus;
+    statusLabel?: string | null;
     source: ReservationSource;
+    sourceLabel?: string | null;
     entryMethod: string;
     paymentTerm: string;
     leadGuestName: string;
     leadGuestEmail: string | null;
     leadGuestPhone: string | null;
+    expectedArrivalTime?: string | null;
     notes: string | null;
     contactEditable: boolean;
   };
@@ -81,7 +100,9 @@ export type StayDetails = {
     identifier: string;
     floor: string | null;
     condition: string;
+    conditionLabel?: string | null;
     occupancy: string;
+    occupancyLabel?: string | null;
   } | null;
   dates: {
     checkInDate: DateKey;
@@ -127,7 +148,9 @@ export type CandidateRoom = {
   identifier: string;
   floor: string | null;
   condition: string;
+  conditionLabel?: string | null;
   occupancy: string;
+  occupancyLabel?: string | null;
   eligible: boolean;
   reason: string | null;
 };
@@ -208,25 +231,25 @@ export const frontDeskApi = {
     request<DeskOverview>("hms/front-desk/overview", { propertyId }),
 
   arrivals: (propertyId: string, query: DayQuery = {}) =>
-    request<Paginated<DeskStayRow>>("hms/front-desk/arrivals", {
+    request<DeskList>("hms/front-desk/arrivals", {
       propertyId,
       query,
     }),
 
   departures: (propertyId: string, query: DayQuery = {}) =>
-    request<Paginated<DeskStayRow>>("hms/front-desk/departures", {
+    request<DeskList>("hms/front-desk/departures", {
       propertyId,
       query,
     }),
 
   inHouse: (propertyId: string, query: DayQuery = {}) =>
-    request<Paginated<DeskStayRow>>("hms/front-desk/in-house", {
+    request<DeskList>("hms/front-desk/in-house", {
       propertyId,
       query,
     }),
 
   awaitingAssignment: (propertyId: string, query: DayQuery = {}) =>
-    request<Paginated<DeskStayRow>>("hms/front-desk/awaiting-assignment", {
+    request<DeskList>("hms/front-desk/awaiting-assignment", {
       propertyId,
       query,
     }),
@@ -268,6 +291,7 @@ export const frontDeskApi = {
       stayId: string;
       newSpaceId: string;
       reason: string;
+      note?: string;
       confirmTransferred: true;
     } & Operation,
   ) =>
@@ -289,6 +313,8 @@ export const frontDeskApi = {
       stayId: string;
       expectedCheckOutTime: string;
       chargeAmount?: number;
+      reason?: string;
+      note?: string;
     } & Operation,
   ) =>
     request<Replayable<Undocumented>>("hms/front-desk/late-check-out", {
@@ -314,6 +340,7 @@ export const frontDeskApi = {
       stayId: string;
       newCheckOutDate: DateKey;
       reason?: string;
+      note?: string;
       payments?: PaymentLine[];
     } & Operation,
   ) =>

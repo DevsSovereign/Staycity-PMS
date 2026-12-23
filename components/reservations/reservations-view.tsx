@@ -26,7 +26,7 @@ import {
   FiltersMenu,
   countFilters,
   emptyFilters,
-  filterGroups,
+  useFilterGroups,
   type FilterValues,
 } from "./filters-menu";
 import { ReservationsEmpty } from "./reservations-empty";
@@ -58,6 +58,7 @@ export function ReservationsView() {
   const [page, setPage] = useState(1);
   const debouncedSearch = useDebouncedValue(search.trim(), 300);
   const offers = useOffers();
+  const filterGroups = useFilterGroups();
 
   const withFirstPage =
     <T,>(setter: (value: T) => void) =>

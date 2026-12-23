@@ -13,6 +13,7 @@ import { humanize } from "@/lib/api/labels";
 import {
   notificationKeys,
   notificationsApi,
+  unreadOf,
   type NotificationQuery,
 } from "@/lib/api/notifications";
 import { settingsApi, settingsKeys } from "@/lib/api/settings";
@@ -102,10 +103,12 @@ export function NotificationsPage() {
     queryFn: () => notificationsApi.list(propertyId, query),
     placeholderData: keepPreviousData,
   });
+  const listUnread = unreadOf(listQuery.data);
   const unreadQuery = useQuery({
     queryKey: notificationKeys.unread(propertyId),
     queryFn: () =>
       notificationsApi.list(propertyId, { unreadOnly: true, pageSize: 1 }),
+    enabled: listQuery.isSuccess && listUnread === undefined,
   });
   const preferencesQuery = useQuery({
     queryKey: settingsKeys.notifications(propertyId),
@@ -125,7 +128,10 @@ export function NotificationsPage() {
   ];
 
   const unread =
-    listQuery.data?.unreadCount ?? unreadQuery.data?.pagination.total ?? 0;
+    listUnread ??
+    unreadOf(unreadQuery.data) ??
+    unreadQuery.data?.pagination.total ??
+    0;
   const items = (listQuery.data?.items ?? []).map((item) =>
     toNotificationView(item, routeKey),
   );

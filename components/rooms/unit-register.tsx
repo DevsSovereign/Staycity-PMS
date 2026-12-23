@@ -27,6 +27,7 @@ import { FormAlert } from "../ui/form-alert";
 import { LoadError } from "../ui/load-error";
 import { PageSpinner } from "../ui/page-spinner";
 import { SelectMenu } from "../ui/select-menu";
+import { useBatchLimit } from "./register-rooms";
 import { outlineButton, primaryButton } from "./room-parts";
 import {
   Breadcrumb,
@@ -150,8 +151,10 @@ function RegisterView({
   const count = range
     ? Math.max(range.to - range.from + 1, 0)
     : (body.identifiers?.length ?? 0);
+  const batchLimit = useBatchLimit();
   const ready =
-    method === "range" ? Boolean(first.trim() && last.trim()) : count > 0;
+    (method === "range" ? Boolean(first.trim() && last.trim()) : count > 0) &&
+    count <= batchLimit;
 
   const preview = useMutation({
     mutationFn: () =>

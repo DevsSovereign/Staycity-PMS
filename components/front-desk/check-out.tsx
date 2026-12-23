@@ -14,6 +14,10 @@ import {
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { Checkbox } from "@/components/ui/checkbox";
 import { FormAlert } from "@/components/ui/form-alert";
+import {
+  OptionSelect,
+  useOptionRequiresNote,
+} from "@/components/ui/option-select";
 import { PageSpinner } from "@/components/ui/page-spinner";
 import { fieldError, isApiError } from "@/lib/api/errors";
 import {
@@ -33,7 +37,9 @@ import {
   money,
   stampFull,
   stayRange,
+  sourceLabel,
 } from "@/lib/front-desk/format";
+import { useOptionLabel } from "@/lib/api/use-options";
 import {
   useDeskOverview,
   useOperationCheck,
@@ -199,6 +205,21 @@ export function CheckOutFlow({
   );
   const [vacated, setVacated] = useState(false);
   const [departureNote, setDepartureNote] = useState("");
+  const [noteMethod, setNoteMethod] = useState("");
+  const [noteOutcome, setNoteOutcome] = useState("");
+  const methodLabel = useOptionLabel("frontDesk.departureNoteMethods");
+  const outcomeLabel = useOptionLabel("frontDesk.departureNoteOutcomes");
+  const outcomeNeedsNote = useOptionRequiresNote(
+    "frontDesk.departureNoteOutcomes",
+    noteOutcome,
+  );
+  const composedNote = [
+    noteMethod ? `Follow-up method: ${methodLabel(noteMethod)}` : "",
+    noteOutcome ? `Outcome: ${outcomeLabel(noteOutcome)}` : "",
+    departureNote.trim(),
+  ]
+    .filter(Boolean)
+    .join(" · ");
   const [unsettled, setUnsettled] = useState({
     reason: "",
     confirmed: false,
@@ -322,7 +343,7 @@ export function CheckOutFlow({
         outstandingBalanceReason: unsettled.applied
           ? unsettled.reason.trim()
           : undefined,
-        departureNote: departureNote.trim() || undefined,
+        departureNote: composedNote || undefined,
       },
       {
         onSuccess: async () => {
@@ -511,14 +532,13 @@ export function CheckOutFlow({
             htmlFor="co-method"
             error={fieldError(ledger.error, "method")}
           >
-            <input
+            <OptionSelect
+              group="frontDesk.paymentMethods"
               id="co-method"
               required
               value={payment.method}
-              onChange={(e) =>
-                setPayment({ ...payment, method: e.target.value })
-              }
-              placeholder="Enter payment method"
+              onChange={(method) => setPayment({ ...payment, method })}
+              placeholder="Select payment method"
               className={fieldClasses}
             />
           </FormRow>
@@ -799,7 +819,12 @@ export function CheckOutFlow({
             </button>
             <button
               type="button"
-              disabled={!vacated || busy || !can("frontdesk.write")}
+              disabled={
+                !vacated ||
+                (outcomeNeedsNote && departureNote.trim() === "") ||
+                busy ||
+                !can("frontdesk.write")
+              }
               aria-busy={checkOut.isPending || undefined}
               onClick={submit}
               className={cn(primaryAction, "min-w-[170px]")}
@@ -920,14 +945,49 @@ export function CheckOutFlow({
             </WarningText>
           </Callout>
         ) : null}
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          <div>
+            <label
+              htmlFor="co-note-method"
+              className="block text-xs font-semibold text-ink"
+            >
+              Follow-up method (optional)
+            </label>
+            <OptionSelect
+              group="frontDesk.departureNoteMethods"
+              id="co-note-method"
+              value={noteMethod}
+              onChange={setNoteMethod}
+              placeholder="Select method"
+              className={cn(fieldClasses, "mt-1.5")}
+            />
+          </div>
+          <div>
+            <label
+              htmlFor="co-note-outcome"
+              className="block text-xs font-semibold text-ink"
+            >
+              Outcome (optional)
+            </label>
+            <OptionSelect
+              group="frontDesk.departureNoteOutcomes"
+              id="co-note-outcome"
+              value={noteOutcome}
+              onChange={setNoteOutcome}
+              placeholder="Select outcome"
+              className={cn(fieldClasses, "mt-1.5")}
+            />
+          </div>
+        </div>
         <label
           htmlFor="co-departure-note"
-          className="mt-4 block text-xs font-semibold text-ink"
+          className="mt-3 block text-xs font-semibold text-ink"
         >
-          Departure note (optional)
+          {outcomeNeedsNote ? "Departure note *" : "Departure note (optional)"}
         </label>
         <textarea
           id="co-departure-note"
+          required={outcomeNeedsNote}
           rows={2}
           value={departureNote}
           onChange={(event) => setDepartureNote(event.target.value)}
@@ -1071,7 +1131,7 @@ export function CheckOutFlow({
         <div className="mt-3">
           <Facts
             rows={[
-              ["Stay status", humanize(stay.status)],
+              ["Stay status", stay.statusLabel || humanize(stay.status)],
               ["Actual check-out", stampFull(stay.dates.actualCheckOutAt)],
             ]}
           />
@@ -1211,7 +1271,7 @@ export function CheckOutFlow({
         <div>
           <dt className="text-xs text-ink-muted">Booking source</dt>
           <dd className="mt-0.5 text-[13px] font-semibold text-ink">
-            {humanize(stay.reservation.source)}
+            {sourceLabel(stay.reservation.source, stay.reservation.sourceLabel)}
           </dd>
         </div>
         <div>
@@ -1312,7 +1372,7 @@ export function CheckOutFlow({
                           tone={live ? "green" : "gray"}
                           className="h-5 px-2 text-[11px]"
                         >
-                          {humanize(row.status)}
+                          {row.statusLabel || humanize(row.status)}
                         </Pill>
                       </td>
                     </tr>

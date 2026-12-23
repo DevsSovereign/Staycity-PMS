@@ -15,6 +15,7 @@ import { PageSpinner } from "@/components/ui/page-spinner";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { availabilityApi, availabilityKeys } from "@/lib/api/rates";
 import { reservationKeys, reservationsApi } from "@/lib/api/reservations";
+import { useToday } from "@/lib/hooks/use-today";
 import { cn } from "@/lib/utils/cn";
 import {
   addDays,
@@ -49,9 +50,12 @@ const plural = (count: number, one: string, many: string) =>
 
 export function CalendarView() {
   const { propertyId } = useWorkspace();
-  const [today] = useState(() => startOfDay(new Date()));
+  const propertyToday = useToday();
+  const [browserToday] = useState(() => startOfDay(new Date()));
+  const today = propertyToday ? parseDateKey(propertyToday) : browserToday;
   const [mode, setMode] = useState<CalendarMode>("week");
-  const [anchor, setAnchor] = useState(today);
+  const [picked, setAnchor] = useState<Date | null>(null);
+  const anchor = picked ?? today;
   const [roomTypeId, setRoomTypeId] = useState("all");
   const offers = useOffers();
   const roomTypes = offers.data ?? [];

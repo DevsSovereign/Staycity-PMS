@@ -8,7 +8,7 @@ import { useMe, useSignOut } from "@/lib/api/use-session";
 export function WorkspaceHeader() {
   const me = useMe();
   const signOut = useSignOut();
-  const email = me.data?.email;
+  const name = me.data?.fullName ?? me.data?.email;
 
   return (
     <header className="sticky top-0 z-10 border-b border-line bg-surface">
@@ -23,11 +23,11 @@ export function WorkspaceHeader() {
         </Link>
 
         <div className="flex items-center gap-6 sm:gap-8">
-          {email ? (
+          {name ? (
             <div className="flex items-center gap-2.5">
-              <Avatar name={email} className="size-9 text-[13px]" />
+              <Avatar name={name} className="size-9 text-[13px]" />
               <span className="hidden text-body font-medium text-ink sm:inline">
-                {email}
+                {name}
               </span>
             </div>
           ) : null}

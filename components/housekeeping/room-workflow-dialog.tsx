@@ -7,7 +7,6 @@ import { useMutation } from "@tanstack/react-query";
 import { FormAlert } from "@/components/ui/form-alert";
 import { LoadError } from "@/components/ui/load-error";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
-import { humanize } from "@/lib/api/labels";
 import type { SpaceCondition } from "@/lib/api/inventory";
 import {
   housekeepingApi,
@@ -17,6 +16,7 @@ import {
 import { cn } from "@/lib/utils/cn";
 import {
   conditionLabels,
+  occupancyLabel,
   useCleaners,
   useRefreshHousekeeping,
   useWorkload,
@@ -281,7 +281,7 @@ export function RoomWorkflowDialog({ action, room, checks, onClose }: Props) {
                   </span>
                 </div>
                 <p className="mt-2 text-[11px] text-ink-muted">
-                  {room.occupancy ? humanize(room.occupancy) : "—"}
+                  {occupancyLabel(room)}
                   {room.blocked
                     ? ` · ${room.blocker ?? "Maintenance block"}`
                     : " · No active blockers"}

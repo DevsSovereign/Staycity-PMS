@@ -20,6 +20,7 @@ import {
   FinanceDrawer,
   FinanceListEmpty,
   FinanceMoney,
+  FinanceOptionSelect,
   FinancePeriodPicker,
   FinancePill,
   FinanceQueryState,
@@ -728,21 +729,15 @@ function RecordRefundModal({
             </label>
             <label className="block">
               <span className={financeLabelClasses}>Refund method *</span>
-              <select
+              <FinanceOptionSelect
+                group="finance.receiptMethods"
+                fallback={receiptMethods}
                 value={method}
                 required
-                onChange={(event) =>
-                  setMethod(event.target.value as ReceiptMethod | "")
-                }
+                onChange={(next) => setMethod(next as ReceiptMethod | "")}
+                placeholder="Select method"
                 className={financeFieldClasses}
-              >
-                <option value="">Select method</option>
-                {receiptMethods.map((item) => (
-                  <option key={item} value={item}>
-                    {humanize(item)}
-                  </option>
-                ))}
-              </select>
+              />
             </label>
           </div>
 
@@ -1115,21 +1110,15 @@ function RecordEntitlementModal({
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="block">
                 <span className={financeLabelClasses}>Basis *</span>
-                <select
+                <FinanceOptionSelect
+                  group="finance.refundBases"
+                  fallback={bases}
                   value={basis}
                   required
-                  onChange={(event) =>
-                    setBasis(event.target.value as RefundBasis | "")
-                  }
+                  onChange={(next) => setBasis(next as RefundBasis | "")}
+                  placeholder="Select basis"
                   className={financeFieldClasses}
-                >
-                  <option value="">Select basis</option>
-                  {bases.map((item) => (
-                    <option key={item} value={item}>
-                      {humanize(item)}
-                    </option>
-                  ))}
-                </select>
+                />
                 <FieldError
                   id="entitlement-basis"
                   message={fieldError(record.error, "basis")}

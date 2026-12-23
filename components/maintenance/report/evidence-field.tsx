@@ -2,7 +2,8 @@
 
 import { useId, useRef, useState } from "react";
 import { Image as ImageIcon, Paperclip, Upload, X } from "lucide-react";
-import { formatSize, readFileAsDataUrl } from "@/lib/maintenance/model";
+import { UPLOAD_LIMITS, uploadPropertyAssets } from "@/lib/api/upload";
+import { formatSize } from "@/lib/maintenance/model";
 import { cn } from "@/lib/utils/cn";
 import { focusRing } from "../maintenance-parts";
 
@@ -11,18 +12,21 @@ export type EvidenceFile = {
   name: string;
   size: number;
   type: string;
-  url?: string;
+  file: File;
 };
 
-export function toEvidencePayload(
-  files: EvidenceFile[],
+export async function uploadEvidence(
+  propertyId: string,
+  files: File[],
   stage: "REPORT" | "PROGRESS" | "RESOLUTION",
 ) {
-  return files.map(({ name, size, type, url }) => ({
-    name,
-    size,
-    type,
-    url,
+  if (!files.length) return [];
+  const uploaded = await uploadPropertyAssets(propertyId, files);
+  return uploaded.map((file) => ({
+    name: file.originalName || file.filename,
+    size: file.sizeBytes,
+    type: file.mimeType,
+    url: file.url,
     stage,
   }));
 }
@@ -42,17 +46,19 @@ export function EvidenceField({
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
 
-  const addFiles = async (list: FileList | null) => {
+  const addFiles = (list: FileList | null) => {
     if (!list?.length) return;
-    const added = await Promise.all(
-      Array.from(list).map(async (file) => ({
+    const room = UPLOAD_LIMITS.maxFiles - files.length;
+    if (room <= 0) return;
+    const added = Array.from(list)
+      .slice(0, room)
+      .map((file) => ({
         id: `${file.name}-${file.size}-${file.lastModified}-${Math.random()}`,
         name: file.name,
         size: file.size,
         type: file.type,
-        url: await readFileAsDataUrl(file),
-      })),
-    );
+        file,
+      }));
     onChange([...files, ...added]);
   };
 
@@ -126,7 +132,7 @@ export function EvidenceField({
           id={id}
           type="file"
           multiple
-          accept="image/*,video/*,.pdf"
+          accept={UPLOAD_LIMITS.accept}
           aria-label="Upload photos or files"
           className="sr-only"
           tabIndex={-1}

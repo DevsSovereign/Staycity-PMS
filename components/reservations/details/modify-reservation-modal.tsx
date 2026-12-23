@@ -29,6 +29,7 @@ import {
   type ReservationStay,
 } from "@/lib/api/reservations";
 import { useOperationReference } from "@/lib/api/use-operation";
+import { useOptionRange } from "@/lib/api/use-options";
 import { cn } from "@/lib/utils/cn";
 import {
   addDays,
@@ -281,7 +282,22 @@ function EditStep({
   const id = useId();
   const checkInLocked = stay.status === "CHECKED_IN";
   const offer = offers.find((item) => item.id === draft.offerId);
-  const maxGuests = offer?.maxGuests ?? 10;
+  const adultLimits = useOptionRange("reservation.guestLimits", "adults") ?? {
+    min: 1,
+    max: 20,
+  };
+  const childLimits = useOptionRange("reservation.guestLimits", "children") ?? {
+    min: 0,
+    max: 20,
+  };
+  const maxAdults = Math.min(
+    offer?.maxGuests ?? adultLimits.max,
+    adultLimits.max,
+  );
+  const maxChildren = Math.min(
+    offer?.maxGuests ?? childLimits.max,
+    childLimits.max,
+  );
   const checkIn = draft.checkInDate ? parseDateKey(draft.checkInDate) : null;
   const checkOut = draft.checkOutDate ? parseDateKey(draft.checkOutDate) : null;
 
@@ -395,14 +411,17 @@ function EditStep({
           label="Adults"
           value={String(draft.adults)}
           onChange={(value) => update({ adults: Number(value) })}
-          options={range(1, Math.max(maxGuests, draft.adults))}
+          options={range(adultLimits.min, Math.max(maxAdults, draft.adults))}
         />
         <SelectField
           id={`${id}-children`}
           label="Children"
           value={String(draft.children)}
           onChange={(value) => update({ children: Number(value) })}
-          options={range(0, Math.max(maxGuests, draft.children))}
+          options={range(
+            childLimits.min,
+            Math.max(maxChildren, draft.children),
+          )}
         />
       </div>
 

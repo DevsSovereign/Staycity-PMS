@@ -5,6 +5,10 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { CircleCheck, Lock } from "lucide-react";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { FormAlert } from "@/components/ui/form-alert";
+import {
+  OptionSelect,
+  useOptionRequiresNote,
+} from "@/components/ui/option-select";
 import { PageSpinner } from "@/components/ui/page-spinner";
 import { fieldError, isApiError } from "@/lib/api/errors";
 import {
@@ -31,6 +35,7 @@ import {
   shiftKey,
   stampFull,
   text,
+  sourceLabel,
 } from "@/lib/front-desk/format";
 import {
   useOperationCheck,
@@ -158,7 +163,7 @@ function useWord() {
 }
 
 function stayLine(stay: StayDetails, Word: string) {
-  return `${stay.room ? `${Word} ${stay.room.identifier} · ` : ""}${stay.offer.name} · ${humanize(stay.reservation.source)}`;
+  return `${stay.room ? `${Word} ${stay.room.identifier} · ` : ""}${stay.offer.name} · ${sourceLabel(stay.reservation.source, stay.reservation.sourceLabel)}`;
 }
 
 function Loading({
@@ -199,6 +204,12 @@ export function LateCheckOutFlow({
   });
   const [time, setTime] = useState("");
   const [charge, setCharge] = useState("");
+  const [reason, setReason] = useState("");
+  const [note, setNote] = useState("");
+  const noteRequired = useOptionRequiresNote(
+    "frontDesk.lateCheckOutReasons",
+    reason,
+  );
   const [done, setDone] = useState<{ time: string; from: string } | null>(null);
   const confirm = useMutation({
     mutationFn: () =>
@@ -206,6 +217,8 @@ export function LateCheckOutFlow({
         stayId,
         expectedCheckOutTime: time,
         chargeAmount: Number(charge) > 0 ? Number(charge) : undefined,
+        reason: reason || undefined,
+        note: noteRequired ? note.trim() : undefined,
         operationReference: op.current(),
       }),
     onSuccess: async () => {
@@ -371,6 +384,7 @@ export function LateCheckOutFlow({
             type="button"
             disabled={
               time === "" ||
+              (noteRequired && note.trim() === "") ||
               busy ||
               !can("frontdesk.write") ||
               !stay.can.lateCheckOut
@@ -462,6 +476,42 @@ export function LateCheckOutFlow({
               value={money(balance + (Number(charge) || 0), currency)}
             />
           </Facts>
+          <div className="mt-3">
+            <Field
+              label="Reason"
+              htmlFor="late-reason"
+              error={fieldError(confirm.error, "reason")}
+            >
+              <OptionSelect
+                group="frontDesk.lateCheckOutReasons"
+                id="late-reason"
+                value={reason}
+                onChange={setReason}
+                placeholder="Select reason"
+                className={fieldClasses}
+              />
+            </Field>
+          </div>
+          {noteRequired ? (
+            <div className="mt-3">
+              <Field
+                label="Note"
+                htmlFor="late-note"
+                required
+                error={fieldError(confirm.error, "note")}
+              >
+                <textarea
+                  id="late-note"
+                  rows={2}
+                  required
+                  value={note}
+                  onChange={(event) => setNote(event.target.value)}
+                  placeholder="Add details"
+                  className={cn(fieldClasses, "h-auto py-2")}
+                />
+              </Field>
+            </div>
+          ) : null}
           <Note tone="info" className="mt-3">
             {Number(charge) > 0
               ? "The charge is added once to the reservation; it is not a payment. The room remains occupied and no automatic check-out occurs."
@@ -522,7 +572,12 @@ export function ExtendStayFlow({
   const [step, setStep] = useState<Step>({ kind: "form" });
   const [checkOut, setCheckOut] = useState("");
   const [reason, setReason] = useState("");
+  const [reasonNote, setReasonNote] = useState("");
   const [option, setOption] = useState("");
+  const noteRequired = useOptionRequiresNote(
+    "frontDesk.extensionReasons",
+    reason,
+  );
 
   const check = useMutation({
     mutationFn: () =>
@@ -545,6 +600,7 @@ export function ExtendStayFlow({
         stayId,
         newCheckOutDate: checkOut,
         reason: reason.trim() || undefined,
+        note: noteRequired ? reasonNote.trim() : undefined,
         operationReference: op.current(),
       }),
     onSuccess: async (result: ExtensionResult) => {
@@ -1135,7 +1191,11 @@ export function ExtendStayFlow({
     );
   }
 
-  const valid = nights > 0 && can("frontdesk.write") && stay.can.extend;
+  const valid =
+    nights > 0 &&
+    (!noteRequired || reasonNote.trim() !== "") &&
+    can("frontdesk.write") &&
+    stay.can.extend;
   return (
     <DeskDialog
       title="Extend stay"
@@ -1204,21 +1264,48 @@ export function ExtendStayFlow({
         rows={[
           ["Additional nights", nights > 0 ? nightsText(nights) : "—"],
           ["Current room", `${roomLabel} · ${stay.offer.name}`],
-          ["Booking source", humanize(stay.reservation.source)],
+          [
+            "Booking source",
+            sourceLabel(stay.reservation.source, stay.reservation.sourceLabel),
+          ],
         ]}
       />
       <div className="mt-3">
-        <Field label="Reason (optional)" htmlFor="extend-reason">
-          <textarea
+        <Field
+          label="Reason (optional)"
+          htmlFor="extend-reason"
+          error={fieldError(extend.error, "reason")}
+        >
+          <OptionSelect
+            group="frontDesk.extensionReasons"
             id="extend-reason"
-            rows={2}
             value={reason}
-            onChange={(event) => setReason(event.target.value)}
-            placeholder="Add a reason"
-            className={cn(fieldClasses, "h-auto py-2")}
+            onChange={setReason}
+            placeholder="Select a reason"
+            className={fieldClasses}
           />
         </Field>
       </div>
+      {noteRequired ? (
+        <div className="mt-3">
+          <Field
+            label="Note"
+            htmlFor="extend-note"
+            required
+            error={fieldError(extend.error, "note")}
+          >
+            <textarea
+              id="extend-note"
+              rows={2}
+              required
+              value={reasonNote}
+              onChange={(event) => setReasonNote(event.target.value)}
+              placeholder="Add details"
+              className={cn(fieldClasses, "h-auto py-2")}
+            />
+          </Field>
+        </div>
+      ) : null}
       <Note tone="info" title="Check the current room" className="mt-3">
         StayCity checks the physical room and booking capacity for the
         additional night. The actual check-in and room assignment remain

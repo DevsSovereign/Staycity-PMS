@@ -56,20 +56,32 @@ export function activityIcon(type: string): {
 const pillClasses =
   "inline-flex h-6 items-center rounded-full px-2.5 text-[11px] font-semibold whitespace-nowrap";
 
-export function SeverityPill({ value }: { value: IssueSeverity | null }) {
+export function SeverityPill({
+  value,
+  label,
+}: {
+  value: IssueSeverity | null;
+  label?: string | null;
+}) {
   if (!value)
     return <span className={cn(pillClasses, "text-ink-muted")}>—</span>;
   return (
     <span className={cn(pillClasses, severityTones[value])}>
-      {severityLabels[value]}
+      {label || severityLabels[value]}
     </span>
   );
 }
 
-export function StatusPill({ value }: { value: IssueStatus }) {
+export function StatusPill({
+  value,
+  label,
+}: {
+  value: IssueStatus;
+  label?: string | null;
+}) {
   return (
     <span className={cn(pillClasses, statusTones[value])}>
-      {statusLabels[value]}
+      {label || statusLabels[value]}
     </span>
   );
 }

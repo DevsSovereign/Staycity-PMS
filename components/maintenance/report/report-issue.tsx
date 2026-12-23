@@ -12,6 +12,7 @@ import {
   modalFieldClasses,
   modalLabelClasses,
 } from "@/components/ui/modal";
+import { OptionSelect } from "@/components/ui/option-select";
 import { SelectMenu } from "@/components/ui/select-menu";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { fieldError } from "@/lib/api/errors";
@@ -31,7 +32,7 @@ import { ChoiceCard } from "../choice-card";
 import { useRefreshMaintenance } from "../use-maintenance";
 import {
   EvidenceField,
-  toEvidencePayload,
+  uploadEvidence,
   type EvidenceFile,
 } from "./evidence-field";
 
@@ -117,7 +118,12 @@ function ReportIssueForm({ onDone }: { onDone: () => void }) {
   );
 
   const report = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
+      const evidence = await uploadEvidence(
+        propertyId,
+        files.map((item) => item.file),
+        "REPORT",
+      );
       const body: IssueInput = {
         title: title.trim(),
         description: description.trim(),
@@ -130,9 +136,7 @@ function ReportIssueForm({ onDone }: { onDone: () => void }) {
             }
           : { facilityLocation: facility.trim() }),
         severity: severity as IssueSeverity,
-        ...(files.length
-          ? { evidence: { files: toEvidencePayload(files, "REPORT") } }
-          : {}),
+        ...(evidence.length ? { evidence: { files: evidence } } : {}),
       };
       return maintenanceApi.report(propertyId, {
         ...body,
@@ -396,12 +400,12 @@ function ReportIssueForm({ onDone }: { onDone: () => void }) {
                   >
                     Block reason <span className="text-danger">*</span>
                   </label>
-                  <input
+                  <OptionSelect
+                    group="maintenance.blockReasons"
                     id={`${id}-block-reason`}
-                    type="text"
                     value={blockReason}
-                    onChange={(e) => setBlockReason(e.target.value)}
-                    placeholder="e.g. AC under repair"
+                    onChange={setBlockReason}
+                    placeholder="Select a block reason"
                     className={modalFieldClasses}
                   />
                   <FieldError

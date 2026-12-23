@@ -37,6 +37,7 @@ import {
   stayStatusLabel,
   stayTone,
   text,
+  sourceLabel,
 } from "@/lib/front-desk/format";
 import { useDeskOverview, useStay } from "@/lib/front-desk/queries";
 import { cn } from "@/lib/utils/cn";
@@ -379,7 +380,7 @@ function StayView({ stay, breadcrumb }: { stay: Stay; breadcrumb: ReactNode }) {
                 {guest}
               </p>
               <TinyPill tone={stayTone(stay.status)}>
-                {stayStatusLabel(stay.status)}
+                {stayStatusLabel(stay.status, stay.statusLabel)}
               </TinyPill>
             </div>
             <p className="mt-0.5 text-xs text-ink-muted">{subtitle}</p>
@@ -498,7 +499,10 @@ function StayView({ stay, breadcrumb }: { stay: Stay; breadcrumb: ReactNode }) {
             />
             <Row
               label="Booking source"
-              value={humanize(stay.reservation.source)}
+              value={sourceLabel(
+                stay.reservation.source,
+                stay.reservation.sourceLabel,
+              )}
             />
             <Row label="Length of stay" value={nightsText(stay.dates.nights)} />
             <Row
@@ -550,7 +554,8 @@ function StayView({ stay, breadcrumb }: { stay: Stay; breadcrumb: ReactNode }) {
                           stay.room.occupancy === "OCCUPIED" ? "blue" : "gray"
                         }
                       >
-                        {humanize(stay.room.occupancy)}
+                        {stay.room.occupancyLabel ||
+                          humanize(stay.room.occupancy)}
                       </TinyPill>
                     ) : (
                       "—"
@@ -566,7 +571,8 @@ function StayView({ stay, breadcrumb }: { stay: Stay; breadcrumb: ReactNode }) {
                           stay.room.condition === "READY" ? "green" : "amber"
                         }
                       >
-                        {humanize(stay.room.condition)}
+                        {stay.room.conditionLabel ||
+                          humanize(stay.room.condition)}
                       </TinyPill>
                     ) : (
                       "—"

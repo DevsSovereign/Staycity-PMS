@@ -1,27 +1,37 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useMutation } from "@tanstack/react-query";
 import {
   BedDouble,
   ChartLine,
   ChevronRight,
   CircleAlert,
   CircleCheck,
+  FileText,
+  LoaderCircle,
   LockKeyholeOpen,
   ReceiptText,
   Search,
   UserRound,
   Wallet,
+  X,
   type LucideIcon,
 } from "lucide-react";
+import { FormAlert } from "@/components/ui/form-alert";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { humanize } from "@/lib/api/labels";
 import type { SupportCase } from "@/lib/api/settings";
+import {
+  UPLOAD_LIMITS,
+  uploadPropertyAssets,
+  type UploadedFile,
+} from "@/lib/api/upload";
 import { cn } from "@/lib/utils/cn";
 import { focusRing } from "../maintenance/maintenance-parts";
-import { Pill } from "../settings/settings-parts";
+import { Pill, fieldLabel } from "../settings/settings-parts";
 
 const topicIcons: [RegExp, LucideIcon][] = [
   [/front|desk|arriv|depart/, UserRound],
@@ -400,6 +410,104 @@ export function StillNeedHelp() {
       >
         Contact Support
       </Link>
+    </div>
+  );
+}
+
+export function SupportAttachmentField({
+  value,
+  onChange,
+  disabled,
+  error,
+  note,
+  className,
+}: {
+  value: UploadedFile | null;
+  onChange: (file: UploadedFile | null) => void;
+  disabled?: boolean;
+  error?: string | null;
+  note?: string | null;
+  className?: string;
+}) {
+  const { propertyId } = useWorkspace();
+  const inputId = useId();
+  const upload = useMutation({
+    mutationFn: (file: File) => uploadPropertyAssets(propertyId, [file]),
+    onSuccess: (files) => onChange(files[0] ?? null),
+  });
+  const busy = disabled || upload.isPending;
+
+  return (
+    <div className={cn("block", className)}>
+      <span className={fieldLabel}>Supporting file (optional)</span>
+      {value ? (
+        <div className="flex h-10 items-center gap-2 rounded-lg border border-line bg-surface px-3 text-[13px] text-ink">
+          <FileText className="size-4 shrink-0 text-ink-muted" aria-hidden />
+          <a
+            href={value.url}
+            target="_blank"
+            rel="noreferrer"
+            className="min-w-0 flex-1 truncate font-semibold text-brand-600 hover:text-brand-700"
+          >
+            {value.originalName || value.filename}
+          </a>
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => onChange(null)}
+            aria-label="Remove file"
+            className={cn(
+              "flex size-7 shrink-0 items-center justify-center rounded-md text-ink-muted hover:bg-canvas",
+              focusRing,
+            )}
+          >
+            <X className="size-4" aria-hidden="true" />
+          </button>
+        </div>
+      ) : (
+        <label
+          htmlFor={inputId}
+          aria-disabled={busy || undefined}
+          className={cn(
+            "flex h-10 cursor-pointer items-center gap-2 rounded-lg border border-dashed border-line bg-surface px-3 text-[13px] font-semibold text-brand-600 hover:border-line-strong",
+            busy && "pointer-events-none opacity-70",
+          )}
+        >
+          {upload.isPending ? (
+            <LoaderCircle
+              className="size-4 animate-spin text-brand-500"
+              aria-label="Loading"
+            />
+          ) : (
+            <FileText className="size-4" aria-hidden="true" />
+          )}
+          {upload.isPending ? null : "Choose a file"}
+          <input
+            id={inputId}
+            type="file"
+            accept={UPLOAD_LIMITS.accept}
+            disabled={busy}
+            className="sr-only"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (file) upload.mutate(file);
+            }}
+          />
+        </label>
+      )}
+      {error ? (
+        <span
+          role="alert"
+          className="mt-1.5 block text-xs font-medium text-danger"
+        >
+          {error}
+        </span>
+      ) : null}
+      <FormAlert error={upload.error} className="mt-2" />
+      {note ? (
+        <span className="mt-1.5 block text-xs text-ink-muted">{note}</span>
+      ) : null}
     </div>
   );
 }

@@ -12,6 +12,7 @@ import { useWorkspace } from "@/components/workspace/workspace-provider";
 import {
   notificationKeys,
   notificationsApi,
+  unreadOf,
   type NotificationQuery,
 } from "@/lib/api/notifications";
 import { cn } from "@/lib/utils/cn";
@@ -99,14 +100,19 @@ export function NotificationsPanel({ onClose }: NotificationsPanelProps) {
     queryKey: notificationKeys.list(propertyId, query),
     queryFn: () => notificationsApi.list(propertyId, query),
   });
+  const listUnread = unreadOf(listQuery.data);
   const unreadQuery = useQuery({
     queryKey: notificationKeys.unread(propertyId),
     queryFn: () =>
       notificationsApi.list(propertyId, { unreadOnly: true, pageSize: 1 }),
+    enabled: listQuery.isSuccess && listUnread === undefined,
   });
   const markRead = useMarkNotificationsRead();
   const unread =
-    listQuery.data?.unreadCount ?? unreadQuery.data?.pagination.total ?? 0;
+    listUnread ??
+    unreadOf(unreadQuery.data) ??
+    unreadQuery.data?.pagination.total ??
+    0;
   const items = (listQuery.data?.items ?? []).map((item) =>
     toNotificationView(item, routeKey),
   );

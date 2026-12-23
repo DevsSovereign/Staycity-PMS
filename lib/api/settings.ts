@@ -107,6 +107,7 @@ export type HistoryRow = {
 export type AccountSettings = {
   fullName: string | null;
   email: string | null;
+  nameEditable: boolean;
   notes: { label: string; value: string }[];
 };
 
@@ -193,11 +194,11 @@ export function displayValue(value: unknown): string {
 }
 
 const slugMatchers: [RegExp, SettingsSlug][] = [
+  [/SECURITY|PASSWORD|SESSION/, "security"],
   [/HISTORY/, "history"],
   [/COMMERCIAL/, "commercial-policies"],
   [/STAY|POLIC|HOUSE/, "stay-policies"],
   [/PROFILE|PROPERTY/, "profile"],
-  [/SECURITY|PASSWORD|SESSION/, "security"],
   [/NOTIFICATION/, "notifications"],
   [/ACCOUNT/, "account"],
 ];
@@ -234,45 +235,112 @@ export function toLandingAreas(raw: unknown): SettingsLandingArea[] {
 
 export function toPropertySettings(raw: unknown): PropertySettings {
   return {
-    displayDescription: text(raw, "displayDescription") ?? "",
-    receptionPhone: text(raw, "receptionPhone") ?? "",
-    receptionEmail: text(raw, "receptionEmail") ?? "",
-    operationalContactName: text(raw, "operationalContactName") ?? "",
-    operationalContactRole: text(raw, "operationalContactRole") ?? "",
-    houseRules: strings(pick(raw, "houseRules")),
-    allowedActivities: strings(pick(raw, "allowedActivities")),
-    quietHoursFrom: text(raw, "quietHoursFrom") ?? "",
-    quietHoursTo: text(raw, "quietHoursTo") ?? "",
-    address: text(raw, "address", "verified.address", "identity.address"),
+    displayDescription:
+      text(raw, "content.displayDescription", "displayDescription") ?? "",
+    receptionPhone:
+      text(raw, "contacts.receptionPhone", "receptionPhone") ?? "",
+    receptionEmail:
+      text(raw, "contacts.receptionEmail", "receptionEmail") ?? "",
+    operationalContactName:
+      text(raw, "contacts.operationalContactName", "operationalContactName") ??
+      "",
+    operationalContactRole:
+      text(raw, "contacts.operationalContactRole", "operationalContactRole") ??
+      "",
+    houseRules: strings(pick(raw, "content.houseRules", "houseRules")),
+    allowedActivities: strings(
+      pick(raw, "content.allowedActivities", "allowedActivities"),
+    ),
+    quietHoursFrom:
+      text(
+        raw,
+        "content.quietHours.from",
+        "content.quietHours.start",
+        "content.quietHoursFrom",
+        "quietHoursFrom",
+      ) ?? "",
+    quietHoursTo:
+      text(
+        raw,
+        "content.quietHours.to",
+        "content.quietHours.end",
+        "content.quietHoursTo",
+        "quietHoursTo",
+      ) ?? "",
+    address: text(
+      raw,
+      "address",
+      "verified.address",
+      "identity.address",
+      "identity.location",
+    ),
     legalIdentity: text(
       raw,
       "legalIdentity",
       "verified.legalIdentity",
       "identity.legalName",
     ),
-    timezone: text(raw, "timezone", "property.timezone"),
-    currency: text(raw, "currency", "property.currency"),
-    verificationStatus: text(
+    timezone: text(
       raw,
-      "verificationStatus",
-      "verified.status",
-      "identity.verificationStatus",
+      "operational.timezone",
+      "timezone",
+      "property.timezone",
     ),
+    currency: text(
+      raw,
+      "operational.currency",
+      "currency",
+      "property.currency",
+    ),
+    verificationStatus:
+      text(
+        raw,
+        "verificationStatus",
+        "verified.status",
+        "identity.verificationStatus",
+      ) ?? (pick(raw, "identity.verified") === true ? "VERIFIED" : null),
     commercial: pick(raw, "commercial"),
   };
 }
 
 export function toStayPolicy(raw: unknown): StayPolicy {
   return {
-    checkInWindowOpens: text(raw, "checkInWindowOpens") ?? "",
-    checkInCutOffTime: text(raw, "checkInCutOffTime") ?? "",
-    preparationMinutes: count(raw, "preparationMinutes"),
-    earlyArrivalAllowed: flag(raw, "earlyArrivalAllowed"),
-    lateArrivalAllowed: flag(raw, "lateArrivalAllowed"),
-    lateCheckOutAllowed: flag(raw, "lateCheckOutAllowed"),
-    lateCheckOutUntil: text(raw, "lateCheckOutUntil"),
-    noShowGraceMinutes: count(raw, "noShowGraceMinutes"),
-    timezone: text(raw, "timezone"),
+    checkInWindowOpens:
+      text(raw, "arrivals.checkInWindowOpens", "checkInWindowOpens") ?? "",
+    checkInCutOffTime:
+      text(
+        raw,
+        "arrivals.checkInCutOffTime",
+        "checkInCutOffTime",
+        "noShow.checkInCutOffTime",
+      ) ?? "",
+    preparationMinutes: count(
+      raw,
+      "preparation.preparationMinutes",
+      "preparationMinutes",
+    ),
+    earlyArrivalAllowed: flag(
+      raw,
+      "arrivals.earlyArrivalAllowed",
+      "earlyArrivalAllowed",
+    ),
+    lateArrivalAllowed: flag(
+      raw,
+      "arrivals.lateArrivalAllowed",
+      "lateArrivalAllowed",
+    ),
+    lateCheckOutAllowed: flag(
+      raw,
+      "departures.lateCheckOutAllowed",
+      "lateCheckOutAllowed",
+    ),
+    lateCheckOutUntil: text(
+      raw,
+      "departures.lateCheckOutUntil",
+      "lateCheckOutUntil",
+    ),
+    noShowGraceMinutes: count(raw, "noShow.graceMinutes", "noShowGraceMinutes"),
+    timezone: text(raw, "approved.timezone", "timezone"),
   };
 }
 
@@ -340,8 +408,28 @@ export function toAccountSettings(raw: unknown): AccountSettings {
     }))
     .filter((item) => item.label && item.value);
   return {
-    fullName: text(raw, "fullName", "name", "account.fullName"),
-    email: text(raw, "email", "signInEmail", "account.email"),
+    fullName: text(
+      raw,
+      "account.profile.fullName",
+      "account.actorName",
+      "actorName",
+      "fullName",
+      "name",
+      "account.fullName",
+    ),
+    email: text(
+      raw,
+      "account.profile.email",
+      "email",
+      "signInEmail",
+      "account.email",
+    ),
+    nameEditable:
+      pick(raw, "account.profile.editableFields") === null
+        ? true
+        : strings(pick(raw, "account.profile.editableFields")).includes(
+            "fullName",
+          ),
     notes,
   };
 }
@@ -350,9 +438,26 @@ export function preferenceRows(raw: unknown): NotificationPreferenceRow[] {
   return listOf(raw, "preferences", "items", "categories").flatMap((item) => {
     const category = text(item, "category", "key", "id") ?? "";
     const label = text(item, "label", "title", "name");
-    const description = text(item, "description");
-    const mandatory = flag(item, "mandatory", "required");
+    const description = text(item, "description", "note");
+    const mandatory =
+      flag(item, "mandatory", "required") || pick(item, "optional") === false;
     const channels = pick(item, "channels");
+    if (Array.isArray(channels)) {
+      return records(channels).flatMap((entry) => {
+        const channel = text(entry, "channel");
+        if (channel !== "IN_APP" && channel !== "EMAIL") return [];
+        return [
+          {
+            category,
+            label,
+            description,
+            mandatory: mandatory || pick(entry, "changeable") === false,
+            channel,
+            enabled: flag(entry, "enabled"),
+          },
+        ];
+      });
+    }
     if (asRecord(channels)) {
       return Object.entries(channels as Raw)
         .filter(([channel]) => channel === "IN_APP" || channel === "EMAIL")
@@ -444,6 +549,7 @@ export type SupportCategory = {
   label: string;
   description: string | null;
   personal: boolean;
+  requiresRecord: string | null;
   reasons: SupportReason[];
 };
 
@@ -451,6 +557,7 @@ export type SupportOptions = {
   categories: SupportCategory[];
   relatedRecordTypes: string[];
   guidance: string | null;
+  attachmentNote: string | null;
 };
 
 export type SupportReply = {
@@ -482,7 +589,7 @@ export type SupportCase = {
   activity: { id: string; title: string; at: string | null }[];
 };
 
-export type SupportCaseList = {
+export type SupportCaseList = Availability & {
   items: SupportCase[];
   pagination: Pagination;
 };
@@ -528,11 +635,12 @@ export function toHelpCategories(raw: unknown) {
 
 function toPagination(raw: unknown, fallbackSize: number, count: number) {
   const size = Number(
-    pick(raw, "pagination.pageSize", "pagination.limit") ?? fallbackSize,
+    pick(raw, "pagination.pageSize", "pageSize", "pagination.limit") ??
+      fallbackSize,
   );
-  const total = Number(pick(raw, "pagination.total") ?? count);
+  const total = Number(pick(raw, "pagination.total", "total") ?? count);
   return {
-    page: Number(pick(raw, "pagination.page") ?? 1),
+    page: Number(pick(raw, "pagination.page", "page") ?? 1),
     pageSize: size,
     total,
     totalPages: Number(
@@ -543,11 +651,24 @@ function toPagination(raw: unknown, fallbackSize: number, count: number) {
 }
 
 export function toHelpArticles(raw: unknown, pageSize = 20) {
-  const items = listOf(raw, "items", "articles").map(toArticleSummary);
+  const legacy = pick(raw, "articles");
+  const source = Array.isArray(asRecord(raw)?.items)
+    ? raw
+    : asRecord(legacy) && !Array.isArray(legacy)
+      ? legacy
+      : raw;
+  const items = listOf(source, "items", "records", "articles").map(
+    toArticleSummary,
+  );
+  const pagination = toPagination(source, pageSize, items.length);
   return {
     ...availability(raw),
+    noResults: pick(raw, "noResults") === true,
     items,
-    pagination: toPagination(raw, pageSize, items.length),
+    pagination: {
+      ...pagination,
+      totalPages: Math.max(1, pagination.totalPages),
+    },
   };
 }
 
@@ -580,6 +701,7 @@ export function toSupportOptions(raw: unknown): SupportOptions {
             scope.includes("PERSONAL") ||
             scope.includes("ACCOUNT") ||
             flag(category, "personal"),
+          requiresRecord: text(category, "requiresRecord"),
           reasons: listOf(pick(category, "reasons")).map((reason) => ({
             key: text(reason, "key", "reason", "value", "id") ?? "",
             label: text(reason, "label", "title", "name") ?? "",
@@ -606,7 +728,13 @@ export function toSupportOptions(raw: unknown): SupportOptions {
       },
     ),
     relatedRecordTypes: strings(pick(raw, "relatedRecordTypes")),
-    guidance: text(raw, "emergencyGuidance", "guidance"),
+    guidance: text(raw, "emergencyGuidance", "guidance", "safety.notice"),
+    attachmentNote: text(
+      raw,
+      "attachments.note",
+      "attachments.warning",
+      "attachmentWarning",
+    ),
   };
 }
 
@@ -771,6 +899,7 @@ export const supportApi = {
       (raw): SupportCaseList => {
         const items = listOf(raw, "items", "cases").map(toSupportCase);
         return {
+          ...availability(raw),
           items,
           pagination: toPagination(raw, query.pageSize ?? 20, items.length),
         };

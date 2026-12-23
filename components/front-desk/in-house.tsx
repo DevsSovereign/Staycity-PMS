@@ -21,8 +21,12 @@ import {
   clock,
   dayMonth,
   groupByReservation,
+  hasBalances,
+  money,
   offerLabel,
+  outstandingOf,
   roomsOf,
+  sourceLabel,
   type ReservationGroup,
 } from "@/lib/front-desk/format";
 import { useDayList, useDeskOverview } from "@/lib/front-desk/queries";
@@ -45,9 +49,24 @@ import {
 } from "./front-desk-parts";
 import { TinyPill } from "./stay-parts";
 
-type Filters = { status: string; offer: string };
+type Filters = {
+  status: string;
+  payment: string;
+  offer: string;
+  source: string;
+};
 
-const emptyFilters: Filters = { status: "", offer: "" };
+const emptyFilters: Filters = {
+  status: "",
+  payment: "",
+  offer: "",
+  source: "",
+};
+
+const paymentOptions = [
+  { value: "due", label: "Balance due" },
+  { value: "paid", label: "Settled" },
+];
 
 const pageSize = 6;
 
@@ -123,6 +142,20 @@ function InHouseView({ today, guests }: { today: string; guests: number }) {
   const offers = [
     ...new Set((list.data ?? []).map((row) => row.offerName)),
   ].sort();
+  const withBalances = hasBalances(list.data ?? []);
+  const outstanding = outstandingOf(all);
+  const sources = [
+    ...new Map(
+      all
+        .filter((group) => group.source)
+        .map((group) => [
+          group.source as string,
+          sourceLabel(group.source, group.sourceLabel),
+        ]),
+    ),
+  ]
+    .map(([value, label]) => ({ value, label }))
+    .sort((a, b) => a.label.localeCompare(b.label));
   const query = search.trim().toLowerCase();
   const rows = all.filter((group) => {
     if (
@@ -139,6 +172,9 @@ function InHouseView({ today, guests }: { today: string; guests: number }) {
       !group.rows.some((row) => row.offerName === filters.offer)
     )
       return false;
+    if (filters.payment === "due" && !group.balanceOutstanding) return false;
+    if (filters.payment === "paid" && group.balanceOutstanding) return false;
+    if (filters.source && group.source !== filters.source) return false;
     return true;
   });
   const activeCount = Object.values(filters).filter(Boolean).length;
@@ -172,7 +208,7 @@ function InHouseView({ today, guests }: { today: string; guests: number }) {
         Manage guests currently staying at your property.
       </p>
 
-      <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+      <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Kpi
           icon={UserRound}
           tone="blue"
@@ -198,6 +234,17 @@ function InHouseView({ today, guests }: { today: string; guests: number }) {
           value={list.data ? String(departing) : "—"}
           caption={list.data ? "Reservations still in-house" : undefined}
         />
+        <Kpi
+          icon={Wallet}
+          tone="amber"
+          label="Outstanding balances"
+          value={list.data && withBalances ? outstanding.total : "—"}
+          caption={
+            list.data && withBalances
+              ? `Across ${outstanding.owing} active reservation${outstanding.owing === 1 ? "" : "s"}`
+              : undefined
+          }
+        />
       </div>
 
       <section className="mt-4 flex min-w-0 flex-col rounded-xl border border-line bg-surface px-4 py-4 sm:px-5">
@@ -215,6 +262,7 @@ function InHouseView({ today, guests }: { today: string; guests: number }) {
             filters={filters}
             count={activeCount}
             offers={offers}
+            sources={sources}
             onApply={(next) => {
               setFilters(next);
               setPage(1);
@@ -264,7 +312,7 @@ function InHouseView({ today, guests }: { today: string; guests: number }) {
             />
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[820px] border-collapse text-left text-[13px]">
+              <table className="w-full min-w-[920px] border-collapse text-left text-[13px]">
                 <thead>
                   <tr className="bg-[#eef1f5] text-xs text-ink-muted">
                     {[
@@ -272,6 +320,7 @@ function InHouseView({ today, guests }: { today: string; guests: number }) {
                       `${Word}(s)`,
                       `Booked ${Word.toLowerCase()} type`,
                       "Expected check-out",
+                      "Balance due",
                       "Stay status",
                       "Action",
                     ].map((label, index) => (
@@ -439,6 +488,16 @@ function StayRow({
         {dayMonth(lead.checkOutDate)} ·{" "}
         {clock(lead.expectedCheckOutTime ?? checkOutTime)}
       </td>
+      <td
+        className={cn(
+          "px-3 py-2.5 whitespace-nowrap",
+          group.balanceOutstanding
+            ? "font-semibold text-[#b25e09]"
+            : "text-ink",
+        )}
+      >
+        {group.balance === null ? "—" : money(group.balance, group.currency)}
+      </td>
       <td className="px-3 py-2.5">
         <TinyPill tone={statusTone[status]}>
           {statusOptions.find((option) => option.value === status)?.label}
@@ -505,12 +564,14 @@ function FilterMenu({
   filters,
   count,
   offers,
+  sources,
   onApply,
   onReset,
 }: {
   filters: Filters;
   count: number;
   offers: string[];
+  sources: { value: string; label: string }[];
   onApply: (filters: Filters) => void;
   onReset: () => void;
 }) {
@@ -570,11 +631,18 @@ function FilterMenu({
           <div className="mt-3 flex flex-col gap-3">
             {select("status", "Stay status", "All statuses", statusOptions)}
             {select(
+              "payment",
+              "Payment status",
+              "All payment statuses",
+              paymentOptions,
+            )}
+            {select(
               "offer",
               "Room type",
               "All room types",
               offers.map((offer) => ({ value: offer, label: offer })),
             )}
+            {select("source", "Booking source", "All booking sources", sources)}
           </div>
           <div className="mt-5 flex items-center justify-between gap-2">
             <button

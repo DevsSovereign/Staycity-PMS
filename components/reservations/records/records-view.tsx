@@ -247,9 +247,9 @@ function RecordRow({
   const event = formatStamp(record.occurredAt);
   const actorName =
     record.actorName ?? (record.actorType ? humanize(record.actorType) : "—");
-  const status = record.reservationStatus
-    ? humanize(record.reservationStatus)
-    : "—";
+  const status =
+    record.reservationStatusLabel ||
+    (record.reservationStatus ? humanize(record.reservationStatus) : "—");
 
   const actor: ReactNode = cancellation ? (
     <span className="font-semibold text-ink">{actorName}</span>
@@ -268,7 +268,10 @@ function RecordRow({
       label: cancellation ? "Requested by" : "Current status",
       value: cancellation ? actorName : status,
     },
-    { label: "Booking source", value: sourceLabel(record.source) },
+    {
+      label: "Booking source",
+      value: sourceLabel(record.source, record.sourceLabel),
+    },
   ];
 
   const reference = record.reference ?? record.title ?? "—";
@@ -302,7 +305,7 @@ function RecordRow({
       </td>
       <td className={cell}>{actor}</td>
       <td className={cn(cell, "text-ink-muted")}>
-        {sourceLabel(record.source)}
+        {sourceLabel(record.source, record.sourceLabel)}
       </td>
       <td className="pr-4 text-right">
         <Menu

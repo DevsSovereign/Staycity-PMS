@@ -18,6 +18,7 @@ export type Workspace = HmsContext & {
   propertyId: string;
   routeKey: string;
   email: string;
+  displayName: string;
   properties: StaffProperty[];
   can: (permission: string) => boolean;
 };
@@ -51,6 +52,7 @@ export function WorkspaceProvider({
       propertyId,
       routeKey,
       email: me.data.email,
+      displayName: context.data.actor.name ?? me.data.fullName ?? me.data.email,
       properties: me.data.properties,
       can: (permission) => permissions.has(permission),
     };

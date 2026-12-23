@@ -45,14 +45,15 @@ import {
   formatLongStamp,
   formatStamp,
   issueEvents,
-  readFileAsDataUrl,
   severityOptions,
 } from "@/lib/maintenance/model";
 import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
-import { startOfDay } from "@/lib/utils/dates";
+import { useToday } from "@/lib/hooks/use-today";
+import { UPLOAD_LIMITS } from "@/lib/api/upload";
+import { parseDateKey, startOfDay } from "@/lib/utils/dates";
 import { SeverityPill, StatusPill, focusRing } from "../maintenance-parts";
-import { toEvidencePayload, type EvidenceFile } from "../report/evidence-field";
+import { uploadEvidence, type EvidenceFile } from "../report/evidence-field";
 import { TechnicianAvatar } from "../team/team-parts";
 import {
   useIssueList,
@@ -113,7 +114,9 @@ export function IssueDetailsView({ issueId }: { issueId: string }) {
   const statusOp = useOperationReference("OP-ISSUE-STATUS");
   const blockOp = useOperationReference("OP-BLOCK");
   const [modal, setModal] = useState<ModalKind | null>(null);
-  const [today] = useState(() => startOfDay(new Date()));
+  const todayKey = useToday();
+  const [browserToday] = useState(() => startOfDay(new Date()));
+  const today = todayKey ? parseDateKey(todayKey) : browserToday;
   const fileRef = useRef<HTMLInputElement>(null);
 
   const query = useQuery({
@@ -137,14 +140,10 @@ export function IssueDetailsView({ issueId }: { issueId: string }) {
 
   const evidenceUpload = useMutation({
     mutationFn: async (list: File[]) => {
-      const added = await Promise.all(
-        list.map(async (file) => ({
-          name: file.name,
-          size: file.size,
-          type: file.type,
-          url: await readFileAsDataUrl(file),
-          stage: "PROGRESS" as const,
-        })),
+      const added = await uploadEvidence(
+        propertyId,
+        list.slice(0, UPLOAD_LIMITS.maxFiles),
+        "PROGRESS",
       );
       await update({
         evidence: {
@@ -262,13 +261,13 @@ export function IssueDetailsView({ issueId }: { issueId: string }) {
     evidence: EvidenceFile[];
   }) => {
     if (evidence.length) {
+      const uploaded = await uploadEvidence(
+        propertyId,
+        evidence.map((item) => item.file),
+        "RESOLUTION",
+      );
       await update({
-        evidence: {
-          files: [
-            ...detail.evidence,
-            ...toEvidencePayload(evidence, "RESOLUTION"),
-          ],
-        },
+        evidence: { files: [...detail.evidence, ...uploaded] },
       });
     }
     try {
@@ -319,13 +318,13 @@ export function IssueDetailsView({ issueId }: { issueId: string }) {
     );
   };
 
-  const blockRoom = async ({ mode, start, end, note }: BlockDraft) => {
+  const blockRoom = async ({ mode, start, end, reason, note }: BlockDraft) => {
     const now = mode === "now";
     try {
       await maintenanceApi.createBlock(propertyId, {
         spaceId: detail.spaceId ?? "",
         issueId: detail.id,
-        reason: note,
+        reason,
         startDate: start,
         expectedEndDate: end,
         operationReference: blockOp.current(),
@@ -335,6 +334,7 @@ export function IssueDetailsView({ issueId }: { issueId: string }) {
       blockOp.settle(error);
       throw error;
     }
+    if (note) await update({ note });
     await finish(
       now ? "Room blocked" : "Maintenance block scheduled",
       now
@@ -404,7 +404,10 @@ export function IssueDetailsView({ issueId }: { issueId: string }) {
         )}
         trigger={
           <>
-            <SeverityPill value={detail.severity} />
+            <SeverityPill
+              value={detail.severity}
+              label={detail.severityLabel}
+            />
             <ChevronDown className="size-3.5 text-ink-muted" />
           </>
         }
@@ -430,7 +433,7 @@ export function IssueDetailsView({ issueId }: { issueId: string }) {
         )}
       </Menu>
     ) : (
-      <SeverityPill value={detail.severity} />
+      <SeverityPill value={detail.severity} label={detail.severityLabel} />
     );
 
   return (
@@ -483,7 +486,7 @@ export function IssueDetailsView({ issueId }: { issueId: string }) {
                   Resolved
                 </span>
               ) : (
-                <StatusPill value={detail.status} />
+                <StatusPill value={detail.status} label={detail.statusLabel} />
               )}
               {severityControl}
             </span>
@@ -525,7 +528,7 @@ export function IssueDetailsView({ issueId }: { issueId: string }) {
         ref={fileRef}
         type="file"
         multiple
-        accept="image/*,video/*,.pdf"
+        accept={UPLOAD_LIMITS.accept}
         aria-label="Add evidence"
         className="sr-only"
         tabIndex={-1}

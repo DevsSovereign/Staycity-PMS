@@ -29,7 +29,7 @@ import {
   type HkRoom,
 } from "@/lib/api/operations";
 import { cn } from "@/lib/utils/cn";
-import { conditionLabels, formatActivityDate } from "./hk-shared";
+import { conditionLabel, formatActivityDate } from "./hk-shared";
 
 const conditionStyles: Record<SpaceCondition, string> = {
   NOT_ASSESSED: "bg-canvas text-ink-muted",
@@ -413,7 +413,7 @@ export function HousekeepingOverview() {
                           conditionStyles[room.condition],
                         )}
                       >
-                        {conditionLabels[room.condition]}
+                        {conditionLabel(room)}
                       </span>
                     </td>
                   </tr>
@@ -565,7 +565,7 @@ export function HousekeepingOverview() {
                             conditionStyles[room.condition],
                           )}
                         >
-                          {conditionLabels[room.condition]}
+                          {conditionLabel(room)}
                         </span>
                       </td>
                       <td className="px-3 py-2">

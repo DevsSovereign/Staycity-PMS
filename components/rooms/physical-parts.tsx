@@ -1,5 +1,6 @@
 "use client";
 
+import { OptionLabel } from "@/components/ui/option-select";
 import { useState } from "react";
 import {
   Archive,
@@ -21,7 +22,8 @@ import {
 } from "@/lib/api/inventory";
 import { fieldError } from "@/lib/api/errors";
 import {
-  conditionLabel,
+  spaceConditionLabel,
+  spaceOccupancyLabel,
   isOccupiedSpace,
   isRetiredSpace,
   useInventoryRefresh,
@@ -84,16 +86,14 @@ export function CountCard({
 export function OccupancyPill({ space }: { space: Space }) {
   const occupied = isOccupiedSpace(space);
   return (
-    <Pill tone={occupied ? "blue" : "gray"}>
-      {occupied ? "Occupied" : "Vacant"}
-    </Pill>
+    <Pill tone={occupied ? "blue" : "gray"}>{spaceOccupancyLabel(space)}</Pill>
   );
 }
 
 export function ConditionPill({ space }: { space: Space }) {
   return (
     <Pill tone={conditionTones[space.condition] ?? "gray"}>
-      {conditionLabel(space.condition)}
+      {spaceConditionLabel(space)}
     </Pill>
   );
 }
@@ -124,7 +124,14 @@ export function BlockValue({
     );
   return (
     <Pill tone={current.state === "active" ? "red" : "amber"}>
-      {current.state === "active" ? current.block.reason : "Scheduled"}
+      {current.state === "active" ? (
+        <OptionLabel
+          group="maintenance.blockReasons"
+          value={current.block.reason}
+        />
+      ) : (
+        "Scheduled"
+      )}
     </Pill>
   );
 }

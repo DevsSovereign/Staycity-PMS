@@ -77,7 +77,7 @@ export const navSections: NavSection[] = [
     title: "Guests & Revenue",
     items: [
       {
-        label: "Guest Services",
+        label: "Guests",
         slug: "guest-services",
         icon: User,
         permission: "guestservice.read",

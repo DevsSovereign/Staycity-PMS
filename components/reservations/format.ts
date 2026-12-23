@@ -60,13 +60,20 @@ export function offerSummary(stays: ReservationStay[], offers: OfferOption[]) {
   return names.join(", ");
 }
 
-export function sourceLabel(source: string | null) {
-  return source ? humanize(source) : "—";
+export function sourceLabel(
+  source: string | null | undefined,
+  label?: string | null,
+) {
+  return label || (source ? humanize(source) : "—");
 }
 
-export function splitPhone(phone: string | null) {
+export function splitPhone(phone: string | null, codes: string[] = []) {
   if (!phone) return { countryCode: "", phone: "" };
   const trimmed = phone.replace(/[\s()-]/g, "");
+  const code = codes
+    .filter((value) => value && trimmed.startsWith(value))
+    .sort((x, y) => y.length - x.length)[0];
+  if (code) return { countryCode: code, phone: trimmed.slice(code.length) };
   return trimmed.startsWith("+")
     ? { countryCode: "+", phone: trimmed.slice(1) }
     : { countryCode: "", phone: trimmed };
@@ -75,4 +82,11 @@ export function splitPhone(phone: string | null) {
 export function joinPhone(countryCode: string, phone: string) {
   const number = phone.trim();
   return number ? `${countryCode.trim()}${number}` : "";
+}
+
+export function formatTime(value: string | null | undefined) {
+  if (!value) return "—";
+  const [hours, minutes] = value.split(":").map(Number);
+  if (Number.isNaN(hours)) return value;
+  return timeFormat.format(new Date(2000, 0, 1, hours, minutes || 0));
 }

@@ -4,7 +4,17 @@ import type { ReactNode } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
-import { ChartLine, FileText, Lock } from "lucide-react";
+import {
+  BedDouble,
+  CalendarDays,
+  ChartLine,
+  Clock,
+  FileText,
+  Lock,
+  Percent,
+  Wallet,
+  type LucideIcon,
+} from "lucide-react";
 import { LoadError } from "@/components/ui/load-error";
 import { PageSpinner } from "@/components/ui/page-spinner";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
@@ -15,14 +25,26 @@ import {
   type ExportReport,
   type RecordSubject,
   type ReportCatalogue,
+  type ReportMetric,
   type ReportPeriodQuery,
   type ReportSection,
   type ReportSectionData,
 } from "@/lib/api/reports";
-import { formatDateKey, formatTimestamp } from "@/lib/reports/format";
+import {
+  formatCount,
+  formatDateKey,
+  formatMetric,
+  formatPercent,
+  formatTimestamp,
+} from "@/lib/reports/format";
 import { useReportPeriod } from "@/lib/reports/use-report-period";
 import { cn } from "@/lib/utils/cn";
-import { BlockGrid, BlockPanel, collectBlocks } from "./report-blocks";
+import {
+  BlockGrid,
+  BlockPanel,
+  collectBlocks,
+  sectionNotes,
+} from "./report-blocks";
 import { DefinitionsLink, ExportButton, PeriodPicker } from "./report-modals";
 import {
   Banner,
@@ -32,7 +54,10 @@ import {
   ReportLinkTile,
   ReportPage,
   ReportTabs,
+  StatCard,
+  StatGrid,
   emptyAction,
+  kpiTones,
 } from "./report-parts";
 import { useCatalogue, useDefinitions } from "./report-queries";
 
@@ -100,11 +125,14 @@ export function HistoryNotice({
     (value): value is string => Boolean(value),
   );
   const earliest = starts.sort()[0];
-  const before = earliest && data.period.from < earliest;
-  if (data.period.complete && !before) return null;
+  const before = Boolean(
+    data.period && earliest && data.period.from < earliest.slice(0, 10),
+  );
+  const incomplete = data.period ? !data.period.complete : false;
+  if (!incomplete && !before) return null;
   return (
     <div className="mt-3 flex flex-col gap-2">
-      {!data.period.complete ? (
+      {incomplete ? (
         <Banner title="Period in progress">
           This period has not finished. Figures run to{" "}
           {formatTimestamp(data.dataThrough)}.
@@ -112,7 +140,8 @@ export function HistoryNotice({
       ) : null}
       {before ? (
         <Banner title="History begins later">
-          Records for this property start on {formatDateKey(earliest)}.
+          {data.historyNote ??
+            `Records for this property start on ${formatDateKey(earliest)}.`}
         </Banner>
       ) : null}
     </div>
@@ -136,7 +165,9 @@ export function SectionBlocks({
   const blocks = collectBlocks(data).filter(
     (item) => item.block.state !== "NOT_PERMITTED",
   );
-  if (blocks.length === 0) {
+  const notes = sectionNotes(data);
+  const currency = data.currency ?? catalogue.property.currency;
+  if (blocks.length === 0 && data.headlines.length === 0) {
     return (
       <EmptyCard
         icon={ChartLine}
@@ -146,20 +177,119 @@ export function SectionBlocks({
     );
   }
   return (
-    <BlockGrid>
-      {blocks.map((item) => (
-        <BlockPanel
-          key={item.key}
-          name={item.key}
-          block={item.block}
-          currency={catalogue.property.currency}
-          definitions={definitions.data}
-          query={query}
-          onRetry={onRetry}
-          retrying={retrying}
-        />
+    <>
+      {data.headlines.length > 0 ? (
+        <StatGrid>
+          {data.headlines.map((metric) => (
+            <Headline
+              key={metric.key}
+              metric={metric}
+              currency={currency}
+              comparisonLabel={data.comparison?.label ?? null}
+            />
+          ))}
+        </StatGrid>
+      ) : null}
+      {notes.map((note) => (
+        <Banner key={note.key} title={labelOfNote(note.key)} className="mt-3">
+          {note.text}
+        </Banner>
       ))}
-    </BlockGrid>
+      {blocks.length > 0 ? (
+        <BlockGrid>
+          {blocks.map((item) => (
+            <BlockPanel
+              key={item.key}
+              name={item.key}
+              block={item.block}
+              rows={item.rows}
+              currency={currency}
+              definitions={definitions.data}
+              query={query}
+              onRetry={onRetry}
+              retrying={retrying}
+            />
+          ))}
+        </BlockGrid>
+      ) : null}
+    </>
+  );
+}
+
+function labelOfNote(key: string) {
+  return humanize(key.replace(/([a-z0-9])([A-Z])/g, "$1_$2"));
+}
+
+const unitIcons: Record<string, { icon: LucideIcon; tone: string }> = {
+  PERCENT: { icon: Percent, tone: kpiTones.blue },
+  MONEY: { icon: Wallet, tone: kpiTones.green },
+  HOURS: { icon: Clock, tone: kpiTones.amber },
+  NIGHTS: { icon: BedDouble, tone: kpiTones.purple },
+  DAYS: { icon: CalendarDays, tone: kpiTones.purple },
+};
+
+function comparisonCaption(
+  metric: ReportMetric,
+  comparisonLabel: string | null,
+) {
+  const comparison = metric.comparison;
+  if (!comparison) return metric.denominatorLabel ?? "";
+  const against = comparisonLabel ? ` vs ${comparisonLabel.toLowerCase()}` : "";
+  if (
+    comparison.changePoints !== null &&
+    comparison.changePoints !== undefined
+  ) {
+    const sign = comparison.changePoints > 0 ? "+" : "";
+    return `${sign}${formatCount(comparison.changePoints)} pts${against}`;
+  }
+  if (
+    comparison.changePercent !== null &&
+    comparison.changePercent !== undefined
+  ) {
+    const sign = comparison.changePercent > 0 ? "+" : "";
+    return `${sign}${formatPercent(comparison.changePercent)}${against}`;
+  }
+  return comparison.unavailableReason ?? metric.denominatorLabel ?? "";
+}
+
+function Headline({
+  metric,
+  currency,
+  comparisonLabel,
+}: {
+  metric: ReportMetric;
+  currency: string;
+  comparisonLabel: string | null;
+}) {
+  const style = unitIcons[metric.unit] ?? {
+    icon: ChartLine,
+    tone: kpiTones.blue,
+  };
+  const available = metric.available !== false && metric.value !== null;
+  return (
+    <StatCard
+      icon={style.icon}
+      tone={style.tone}
+      label={metric.label}
+      value={
+        available
+          ? formatMetric(
+              metric.key,
+              metric.value,
+              metric.currency ?? currency,
+              {
+                key: metric.key,
+                unit: metric.unit,
+              },
+            )
+          : "—"
+      }
+      caption={
+        available
+          ? comparisonCaption(metric, comparisonLabel)
+          : (metric.unavailableReason ?? "")
+      }
+    />
   );
 }
 

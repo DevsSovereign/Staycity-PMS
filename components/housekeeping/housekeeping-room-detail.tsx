@@ -19,7 +19,6 @@ import { LoadError } from "@/components/ui/load-error";
 import { PageSpinner } from "@/components/ui/page-spinner";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { inventoryApi, inventoryKeys } from "@/lib/api/inventory";
-import { humanize } from "@/lib/api/labels";
 import type { SpaceCondition } from "@/lib/api/inventory";
 import {
   activitiesApi,
@@ -39,7 +38,8 @@ import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
 import {
   checkLabel,
-  conditionLabels,
+  occupancyLabel,
+  conditionLabel,
   listPageSize,
   useReadinessChecks,
   useWorkload,
@@ -137,7 +137,9 @@ export function HousekeepingRoomDetail({ roomId }: { roomId: string }) {
     assigneeName: task?.assigneeName ?? space.data.assigneeName,
     reason: task?.reason ?? space.data.reason,
   };
-  const checks = readiness.checks.filter((check) => !unchecked.includes(check));
+  const checks = readiness.checks
+    .map((check) => check.key)
+    .filter((check) => !unchecked.includes(check));
   const allChecksPassed =
     !readiness.required || checks.length === readiness.checks.length;
   const assignedDirtyCount = room.assigneeId
@@ -244,14 +246,14 @@ export function HousekeepingRoomDetail({ roomId }: { roomId: string }) {
               conditionStyles[room.condition],
             )}
           >
-            {conditionLabels[room.condition]}
+            {conditionLabel(room)}
           </span>
           <p className="mt-2 text-sm text-ink-muted">{statusDescription}</p>
           <div className="mt-4 grid grid-cols-2 border-t border-line pt-3">
             <div>
               <p className="text-xs text-ink-muted">Occupancy</p>
               <p className="mt-1 text-sm font-semibold text-ink">
-                {room.occupancy ? humanize(room.occupancy) : "—"}
+                {occupancyLabel(room)}
               </p>
             </div>
             <div className="border-l border-line pl-4">
@@ -306,7 +308,7 @@ export function HousekeepingRoomDetail({ roomId }: { roomId: string }) {
             </h2>
             <div className="mt-2 flex flex-wrap items-center gap-3 text-xs">
               <span className="rounded-full bg-amber-50 px-2.5 py-1 font-semibold text-amber-800">
-                {statusLabels[latestIssue.status]}
+                {latestIssue.statusLabel || statusLabels[latestIssue.status]}
               </span>
               <span className="font-semibold text-ink">
                 {latestIssue.title}
@@ -384,14 +386,14 @@ export function HousekeepingRoomDetail({ roomId }: { roomId: string }) {
               <div className="mt-2 space-y-2">
                 {readiness.checks.map((check) => (
                   <label
-                    key={check}
+                    key={check.key}
                     className="flex items-center gap-2 text-xs text-ink"
                   >
                     <input
                       type="checkbox"
-                      checked={!unchecked.includes(check)}
+                      checked={!unchecked.includes(check.key)}
                       onChange={(event) =>
-                        toggleCheck(check, event.target.checked)
+                        toggleCheck(check.key, event.target.checked)
                       }
                       className="size-4 accent-[var(--color-brand-500)]"
                     />

@@ -25,9 +25,56 @@ export type ReportPeriodQuery = {
 
 export type ReportPeriod = {
   key: ReportPeriodKey;
+  label?: string;
   from: DateKey;
   to: DateKey;
+  days?: number;
   complete: boolean;
+  timezone?: string;
+};
+
+export type MetricComparison = {
+  current: number | null;
+  previous: number | null;
+  change: number | null;
+  changePercent: number | null;
+  changePoints: number | null;
+  direction: "UP" | "DOWN" | "FLAT" | "UNKNOWN" | string;
+  unavailableReason: string | null;
+};
+
+export type ReportMetric = {
+  key: string;
+  label: string;
+  unit: string;
+  basis?: string;
+  value: number | null;
+  currency: string | null;
+  denominator: number | string | null;
+  denominatorLabel: string | null;
+  comparison: MetricComparison | null;
+  available: boolean;
+  unavailableReason: string | null;
+};
+
+export type ReportComparison = {
+  comparable: boolean;
+  label: string | null;
+  from: DateKey | null;
+  to: DateKey | null;
+  reason: string | null;
+};
+
+export type ReportMeta = {
+  report: string;
+  title: string;
+  period: ReportPeriod;
+  comparison: ReportComparison | null;
+  currency: string;
+  generatedAt: Timestamp;
+  dataThrough: Timestamp;
+  historyNote: string | null;
+  permissions: string[];
 };
 
 export type ReportSection =
@@ -104,12 +151,80 @@ export type ReportBlock = {
 } & Record<string, unknown>;
 
 export type ReportSectionData = {
+  meta?: ReportMeta;
   period: ReportPeriod;
   generatedAt: Timestamp;
   dataThrough: Timestamp;
+  historyNote: string | null;
+  comparison: ReportComparison | null;
+  currency: string | null;
+  headlines: ReportMetric[];
   sections?: ReportBlock[];
   exploreReports?: CatalogueReport[];
 } & Record<string, unknown>;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readSection(raw: unknown): ReportSectionData {
+  const data = isRecord(raw) ? raw : {};
+  const meta = isRecord(data.meta) ? data.meta : {};
+  const pick = (key: string) => meta[key] ?? data[key] ?? null;
+  return {
+    ...data,
+    period: pick("period") as ReportPeriod,
+    generatedAt: pick("generatedAt") as Timestamp,
+    dataThrough: pick("dataThrough") as Timestamp,
+    historyNote:
+      typeof pick("historyNote") === "string"
+        ? (pick("historyNote") as string)
+        : null,
+    comparison: isRecord(pick("comparison"))
+      ? (pick("comparison") as ReportComparison)
+      : null,
+    currency:
+      typeof pick("currency") === "string"
+        ? (pick("currency") as string)
+        : null,
+    headlines: Array.isArray(data.headlines)
+      ? (data.headlines.filter(isRecord) as ReportMetric[])
+      : [],
+  };
+}
+
+function readRecords(raw: unknown): RecordsPage {
+  const data = isRecord(raw) ? raw : {};
+  const meta = isRecord(data.meta) ? data.meta : {};
+  const page = readExports(data);
+  return {
+    ...(data as RecordsPage),
+    period: (meta.period ?? data.period) as ReportPeriod,
+    generatedAt: (meta.generatedAt ?? data.generatedAt) as Timestamp,
+    dataThrough: (meta.dataThrough ?? data.dataThrough) as Timestamp,
+    items: page.items as Undocumented[],
+    pagination: page.pagination,
+  };
+}
+
+function readExports(raw: unknown): Paginated<ReportExport> {
+  const data = isRecord(raw) ? raw : {};
+  const items = (Array.isArray(data.items) ? data.items : []).filter(
+    isRecord,
+  ) as ReportExport[];
+  const pagination = isRecord(data.pagination) ? data.pagination : {};
+  const count = (value: unknown, fallback: number) =>
+    typeof value === "number" && Number.isFinite(value) ? value : fallback;
+  return {
+    items,
+    pagination: {
+      page: count(pagination.page, 1),
+      pageSize: count(pagination.pageSize, items.length),
+      total: count(pagination.total, items.length),
+      totalPages: count(pagination.totalPages, 1),
+    },
+  };
+}
 
 export type MetricDefinition = {
   key: string;
@@ -117,9 +232,12 @@ export type MetricDefinition = {
   name?: string;
   title?: string;
   description?: string;
+  definition?: string;
   unit?: string;
   basis?: string;
   eventBasis?: string;
+  includes?: string[] | string;
+  excludes?: string[] | string;
   inclusions?: string[] | string;
   exclusions?: string[] | string;
   denominator?: string | null;
@@ -225,25 +343,34 @@ export const reportsApi = {
   definitions: (propertyId: string) =>
     request<ReportDefinitions>("reports/definitions", { propertyId }),
 
-  section: (
+  section: async (
     propertyId: string,
     section: ReportSection,
     period: ReportPeriodQuery = {},
   ) =>
-    request<ReportSectionData>(`reports/${section}`, {
-      propertyId,
-      query: period,
-    }),
+    readSection(
+      await request<unknown>(`reports/${section}`, {
+        propertyId,
+        query: period,
+      }),
+    ),
 
-  records: (
+  records: async (
     propertyId: string,
     subject: RecordSubject,
     query: ReportPeriodQuery & PageQuery & RecordFilters = {},
   ) =>
-    request<RecordsPage>(`reports/records/${subject}`, { propertyId, query }),
+    readRecords(
+      await request<unknown>(`reports/records/${subject}`, {
+        propertyId,
+        query,
+      }),
+    ),
 
-  exports: (propertyId: string, query: PageQuery = {}) =>
-    request<Paginated<ReportExport>>("reports/exports", { propertyId, query }),
+  exports: async (propertyId: string, query: PageQuery = {}) =>
+    readExports(
+      await request<unknown>("reports/exports", { propertyId, query }),
+    ),
 
   createExport: (propertyId: string, body: ExportInput) =>
     request<ReportExport>("reports/exports", {

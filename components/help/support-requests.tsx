@@ -8,7 +8,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { LoaderCircle, ReceiptText, Search } from "lucide-react";
+import { CircleAlert, LoaderCircle, ReceiptText, Search } from "lucide-react";
 import { FormAlert } from "@/components/ui/form-alert";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { fieldError } from "@/lib/api/errors";
@@ -20,6 +20,7 @@ import {
   type SupportReply,
   type SupportStatus,
 } from "@/lib/api/settings";
+import type { UploadedFile } from "@/lib/api/upload";
 import { useOperationReference } from "@/lib/api/use-operation";
 import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
 import { toast } from "@/lib/toast/toast-store";
@@ -43,6 +44,7 @@ import {
   HelpPage,
   RequestsTable,
   StatusPill,
+  SupportAttachmentField,
   activityTimeLabel,
   keyLabel,
   requestTimeLabel,
@@ -137,6 +139,23 @@ export function SupportRequests() {
     return (
       <HelpPage {...header}>
         <QueryState query={casesQuery} />
+      </HelpPage>
+    );
+  }
+
+  if (!data.available) {
+    return (
+      <HelpPage {...header}>
+        <StateCard
+          icon={CircleAlert}
+          title="Support requests unavailable"
+          text={data.message ?? ""}
+          action={
+            <Link href={`${base}/contact`} className={stateAction}>
+              Create request
+            </Link>
+          }
+        />
       </HelpPage>
     );
   }
@@ -288,19 +307,23 @@ function ReplyForm({ caseId }: { caseId: string }) {
   const op = useOperationReference("OP-REPLY");
   const invalidate = useInvalidateCase(caseId);
   const [body, setBody] = useState("");
-  const [attachmentUrl, setAttachmentUrl] = useState("");
+  const [attachment, setAttachment] = useState<UploadedFile | null>(null);
+  const optionsQuery = useQuery({
+    queryKey: supportKeys.options(propertyId),
+    queryFn: () => supportApi.options(propertyId),
+  });
 
   const send = useMutation({
     mutationFn: () =>
       supportApi.reply(propertyId, caseId, {
         body: body.trim(),
-        attachmentUrl: attachmentUrl.trim() || undefined,
+        attachmentUrl: attachment?.url,
         operationReference: op.current(),
       }),
     onSuccess: () => {
       op.settle();
       setBody("");
-      setAttachmentUrl("");
+      setAttachment(null);
       void invalidate();
       toast({
         title: "Reply sent",
@@ -332,25 +355,14 @@ function ReplyForm({ caseId }: { caseId: string }) {
           </span>
         ) : null}
       </label>
-      <label className="mt-3 block">
-        <span className={fieldLabel}>Supporting file link (optional)</span>
-        <input
-          type="url"
-          value={attachmentUrl}
-          disabled={pending}
-          placeholder="https://"
-          onChange={(event) => setAttachmentUrl(event.target.value)}
-          className={fieldInput}
-        />
-        {fieldError(send.error, "attachmentUrl") ? (
-          <span
-            role="alert"
-            className="mt-1.5 block text-xs font-medium text-danger"
-          >
-            {fieldError(send.error, "attachmentUrl")}
-          </span>
-        ) : null}
-      </label>
+      <SupportAttachmentField
+        className="mt-3"
+        value={attachment}
+        onChange={setAttachment}
+        disabled={pending}
+        error={fieldError(send.error, "attachmentUrl")}
+        note={optionsQuery.data?.attachmentNote}
+      />
       <FormAlert error={send.error} className="mt-3" />
       <div className="mt-3 flex justify-end">
         <button

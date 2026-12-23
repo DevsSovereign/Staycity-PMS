@@ -15,6 +15,7 @@ import { humanize } from "@/lib/api/labels";
 import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
 import { cn } from "@/lib/utils/cn";
 import { splitPhone } from "../format";
+import { PhoneField, usePhoneCodes } from "../phone-field";
 
 export type LeadGuest = {
   name: string;
@@ -55,6 +56,7 @@ type GuestStepProps = {
 export function GuestStep({ guest, onChange }: GuestStepProps) {
   const id = useId();
   const { propertyId, property } = useWorkspace();
+  const codes = usePhoneCodes();
   const [query, setQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const term = useDebouncedValue(query.trim(), 300);
@@ -76,7 +78,7 @@ export function GuestStep({ guest, onChange }: GuestStepProps) {
     update({
       name: item.fullName,
       email: item.email ?? "",
-      ...splitPhone(item.phone),
+      ...splitPhone(item.phone, codes),
       guestId: item.id,
       guestReference: item.reference,
       relationshipLabel: item.relationship ? humanize(item.relationship) : null,
@@ -242,27 +244,11 @@ export function GuestStep({ guest, onChange }: GuestStepProps) {
             <label htmlFor={`${id}-phone`} className={labelClasses}>
               Phone number
             </label>
-            <div className="flex h-10 overflow-hidden rounded-lg border border-line bg-surface transition-colors focus-within:border-brand-500 hover:border-line-strong">
-              <input
-                aria-label="Country code"
-                type="text"
-                autoComplete="tel-country-code"
-                value={guest.countryCode}
-                onChange={(e) => update({ countryCode: e.target.value })}
-                placeholder="+234"
-                className="w-16 shrink-0 border-r border-line bg-transparent px-3 text-[13px] font-semibold text-ink outline-none placeholder:text-ink-placeholder"
-              />
-              <input
-                id={`${id}-phone`}
-                type="number"
-                inputMode="tel"
-                autoComplete="tel-national"
-                value={guest.phone}
-                onChange={(e) => update({ phone: e.target.value })}
-                placeholder="Enter phone number"
-                className="w-full min-w-0 [appearance:textfield] bg-transparent px-3 text-[13px] text-ink outline-none placeholder:text-ink-placeholder [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-              />
-            </div>
+            <PhoneField
+              id={`${id}-phone`}
+              value={{ countryCode: guest.countryCode, phone: guest.phone }}
+              onChange={update}
+            />
           </div>
         </div>
       </div>

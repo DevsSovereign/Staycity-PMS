@@ -1,6 +1,10 @@
 "use client";
 
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import {
   housekeepingKeys,
@@ -26,9 +30,12 @@ export function useIssueList(query: IssueQuery = {}) {
   return useQuery({
     queryKey: maintenanceKeys.issues(propertyId, fullQuery),
     queryFn: () => maintenanceApi.issues(propertyId, fullQuery),
+    placeholderData: keepPreviousData,
     select: (data) => ({
       items: (data.items ?? []).map(toIssue),
       total: Number(data.pagination?.total ?? 0),
+      totalPages: Math.max(1, Number(data.pagination?.totalPages ?? 1)),
+      date: data.date ?? null,
     }),
   });
 }

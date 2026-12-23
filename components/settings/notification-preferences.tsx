@@ -7,6 +7,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { FormAlert } from "@/components/ui/form-alert";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { humanize } from "@/lib/api/labels";
+import { notificationKeys, notificationsApi } from "@/lib/api/notifications";
 import {
   settingsApi,
   settingsKeys,
@@ -40,19 +41,33 @@ type Category = {
 
 const cellKey = (category: string, channel: string) => `${category}|${channel}`;
 
-function categoriesOf(rows: NotificationPreferenceRow[]) {
+function categoriesOf(
+  rows: NotificationPreferenceRow[],
+  mandatoryCategories: string[],
+) {
   const categories: Category[] = [];
   for (const row of rows) {
+    const mandatory =
+      row.mandatory || mandatoryCategories.includes(row.category);
     const existing = categories.find((item) => item.key === row.category);
     if (existing) {
-      existing.mandatory ||= row.mandatory;
+      existing.mandatory ||= mandatory;
       continue;
     }
     categories.push({
       key: row.category,
       title: row.label ?? humanize(row.category),
       description: row.description,
-      mandatory: row.mandatory,
+      mandatory,
+    });
+  }
+  for (const key of mandatoryCategories) {
+    if (categories.some((item) => item.key === key)) continue;
+    categories.push({
+      key,
+      title: humanize(key),
+      description: null,
+      mandatory: true,
     });
   }
   return categories;
@@ -63,6 +78,11 @@ export function NotificationPreferences() {
   const preferencesQuery = useQuery({
     queryKey: settingsKeys.notifications(propertyId),
     queryFn: () => settingsApi.notificationPreferences(propertyId),
+  });
+  const inboxQuery = useQuery({
+    queryKey: notificationKeys.unread(propertyId),
+    queryFn: () =>
+      notificationsApi.list(propertyId, { unreadOnly: true, pageSize: 1 }),
   });
 
   if (!preferencesQuery.data) {
@@ -76,10 +96,21 @@ export function NotificationPreferences() {
       </SettingsPage>
     );
   }
-  return <PreferencesForm rows={preferencesQuery.data} />;
+  return (
+    <PreferencesForm
+      rows={preferencesQuery.data}
+      mandatoryCategories={inboxQuery.data?.mandatoryCategories ?? []}
+    />
+  );
 }
 
-function PreferencesForm({ rows }: { rows: NotificationPreferenceRow[] }) {
+function PreferencesForm({
+  rows,
+  mandatoryCategories,
+}: {
+  rows: NotificationPreferenceRow[];
+  mandatoryCategories: string[];
+}) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const { propertyId } = useWorkspace();
@@ -93,12 +124,19 @@ function PreferencesForm({ rows }: { rows: NotificationPreferenceRow[] }) {
         rows.map((row) => [cellKey(row.category, row.channel), row.enabled]),
       ),
   );
-  const categories = categoriesOf(rows);
+  const categories = categoriesOf(rows, mandatoryCategories);
+  const mandatoryKeys = new Set(
+    categories.filter((category) => category.mandatory).map((c) => c.key),
+  );
   const required = categories.filter((category) => category.mandatory);
   const optional = categories.filter((category) => !category.mandatory);
 
   const changed: NotificationPreference[] = [...draft.entries()]
-    .filter(([key, enabled]) => saved.get(key)?.enabled !== enabled)
+    .filter(
+      ([key, enabled]) =>
+        saved.get(key)?.enabled !== enabled &&
+        !mandatoryKeys.has(saved.get(key)?.category ?? ""),
+    )
     .map(([key, enabled]) => {
       const row = saved.get(key)!;
       return { category: row.category, channel: row.channel, enabled };

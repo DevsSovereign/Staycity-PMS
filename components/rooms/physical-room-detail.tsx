@@ -1,5 +1,7 @@
 "use client";
 
+import { useOptionLabel } from "@/lib/api/use-options";
+import { OptionLabel } from "@/components/ui/option-select";
 import { useState, type ReactNode } from "react";
 import {
   ArrowRight,
@@ -114,7 +116,14 @@ function RoomBanner({ propertyId, room }: { propertyId: string; room: Space }) {
   if (block?.state === "active")
     return (
       <Note tone="danger" title="Not eligible for guest check-in">
-        <p>An active block prevents use of this room: {block.block.reason}.</p>
+        <p>
+          An active block prevents use of this room:{" "}
+          <OptionLabel
+            group="maintenance.blockReasons"
+            value={block.block.reason}
+          />
+          .
+        </p>
         <BannerLink href={`${propertyHref}/maintenance`}>
           View maintenance
         </BannerLink>
@@ -168,6 +177,7 @@ export function PhysicalRoomDetail({
   typeName,
 }: PhysicalRoomProps) {
   const { can } = useWorkspace();
+  const retirementLabel = useOptionLabel("inventory.spaceRetirementReasons");
   const [editing, setEditing] = useState(false);
   const activity = useActivities({
     relatedRecordType: "SPACE",
@@ -255,7 +265,12 @@ export function PhysicalRoomDetail({
               { label: "Location", value: location || "—" },
               { label: "Internal note", value: room.internalNotes || "—" },
               ...(retired && room.retirementReason
-                ? [{ label: "Retirement reason", value: room.retirementReason }]
+                ? [
+                    {
+                      label: "Retirement reason",
+                      value: retirementLabel(room.retirementReason),
+                    },
+                  ]
                 : []),
             ]}
           />
@@ -266,7 +281,10 @@ export function PhysicalRoomDetail({
             <CardTitle title="Current block" />
             <div className="mt-4 flex items-center justify-between gap-3">
               <p className="text-[15px] font-bold text-ink">
-                {block.block.reason}
+                <OptionLabel
+                  group="maintenance.blockReasons"
+                  value={block.block.reason}
+                />
               </p>
               <Pill tone={block.state === "active" ? "red" : "amber"}>
                 {humanize(block.block.status)}

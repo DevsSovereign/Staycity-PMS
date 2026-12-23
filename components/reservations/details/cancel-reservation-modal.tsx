@@ -6,6 +6,10 @@ import { TriangleAlert } from "lucide-react";
 import { FieldError } from "@/components/ui/field-error";
 import { FormAlert } from "@/components/ui/form-alert";
 import {
+  OptionSelect,
+  useOptionRequiresNote,
+} from "@/components/ui/option-select";
+import {
   Modal,
   ModalButton,
   ModalFooter,
@@ -44,6 +48,10 @@ export function CancelReservationModal({
   const { propertyId } = useWorkspace();
   const [reason, setReason] = useState("");
   const [note, setNote] = useState("");
+  const noteRequired = useOptionRequiresNote(
+    "reservation.cancellationReasons",
+    reason,
+  );
 
   const cancel = useMutation({
     mutationFn: () =>
@@ -70,13 +78,13 @@ export function CancelReservationModal({
         <label htmlFor={`${id}-reason`} className={modalLabelClasses}>
           Cancellation reason
         </label>
-        <input
+        <OptionSelect
+          group="reservation.cancellationReasons"
           id={`${id}-reason`}
-          type="text"
           required
           value={reason}
-          onChange={(e) => setReason(e.target.value)}
-          placeholder="e.g. Guest requested cancellation"
+          onChange={setReason}
+          placeholder="Select a reason"
           className={modalFieldClasses}
         />
         <FieldError
@@ -87,15 +95,20 @@ export function CancelReservationModal({
 
       <div className="mt-4">
         <label htmlFor={`${id}-note`} className={modalLabelClasses}>
-          Internal note (optional)
+          {noteRequired ? "Internal note" : "Internal note (optional)"}
         </label>
         <textarea
           id={`${id}-note`}
           rows={3}
+          required={noteRequired}
           value={note}
           onChange={(e) => setNote(e.target.value)}
           placeholder="Add context for your team"
           className={cn(modalFieldClasses, "h-auto resize-none py-2.5")}
+        />
+        <FieldError
+          id={`${id}-note-error`}
+          message={fieldError(cancel.error, "note")}
         />
       </div>
 
@@ -131,7 +144,7 @@ export function CancelReservationModal({
         <ModalButton
           tone="danger"
           pending={cancel.isPending}
-          disabled={!reason.trim()}
+          disabled={!reason.trim() || (noteRequired && !note.trim())}
           className="sm:min-w-[156px]"
           onClick={() => cancel.mutate()}
         >

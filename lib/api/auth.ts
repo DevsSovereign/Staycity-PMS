@@ -21,6 +21,7 @@ export type StaffProperty = {
 export type SignedInAccount = {
   id: string;
   email: string;
+  fullName?: string | null;
   identityType: "STAFF_ACCOUNT" | "HOST_ACCOUNT";
   properties: StaffProperty[];
 };

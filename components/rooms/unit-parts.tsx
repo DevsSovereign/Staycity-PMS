@@ -70,9 +70,17 @@ const conditionTones: Record<SpaceCondition, PillTone> = {
   NOT_ASSESSED: "gray",
 };
 
-export function ConditionPill({ state }: { state: SpaceCondition }) {
+export function ConditionPill({
+  state,
+  label,
+}: {
+  state: SpaceCondition;
+  label?: string | null;
+}) {
   return (
-    <Pill tone={conditionTones[state] ?? "gray"}>{conditionLabel(state)}</Pill>
+    <Pill tone={conditionTones[state] ?? "gray"}>
+      {conditionLabel(state, label)}
+    </Pill>
   );
 }
 

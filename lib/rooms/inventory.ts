@@ -7,9 +7,12 @@ import {
   inventoryApi,
   inventoryKeys,
   type ActivityQuery,
+  type InventoryOverview,
+  type InventoryOverviewOffer,
   type Offer,
   type OfferKind,
   type RestrictionQuery,
+  type SellingState,
   type Space,
   type SpaceCondition,
   type SpaceQuery,
@@ -20,6 +23,7 @@ import { availabilityKeys } from "@/lib/api/rates";
 import { setupApi, setupKeys } from "@/lib/api/setup";
 import type { Block } from "@/lib/api/inventory";
 import type { Paginated } from "@/lib/api/types";
+import { usePropertyToday } from "@/lib/api/use-options";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 
 export function useOffers(includeRetired = false) {
@@ -265,9 +269,71 @@ export const conditionLabels: Record<SpaceCondition, string> = {
   READY: "Ready",
 };
 
-export function conditionLabel(condition: string | null | undefined) {
+export function conditionLabel(
+  condition: string | null | undefined,
+  label?: string | null,
+) {
+  if (label) return label;
   if (!condition) return "";
   return conditionLabels[condition as SpaceCondition] ?? condition;
+}
+
+export function spaceConditionLabel(space: {
+  condition: string | null | undefined;
+  conditionLabel?: string | null;
+}) {
+  return conditionLabel(space.condition, space.conditionLabel);
+}
+
+export function spaceOccupancyLabel(
+  space: Pick<Space, "sellingState" | "occupancy"> & {
+    occupancyLabel?: string | null;
+  },
+) {
+  if (space.occupancyLabel) return space.occupancyLabel;
+  return isOccupiedSpace(space) ? "Occupied" : "Vacant";
+}
+
+export type DispositionCounts = {
+  occupied: number;
+  ready: number;
+  notReady: number;
+  blocked: number;
+};
+
+export function overviewCounts(overview: InventoryOverview) {
+  const counts = overview.counts;
+  return {
+    occupied: Number(counts?.occupied ?? 0),
+    ready: Number(counts?.vacantReady ?? 0),
+    notReady: Number(counts?.vacantNotReady ?? 0),
+    blocked: Number(counts?.vacantBlocked ?? 0),
+  } satisfies DispositionCounts;
+}
+
+export function overviewTotal(overview: InventoryOverview) {
+  const counts = overviewCounts(overview);
+  return Number(
+    overview.counts?.registered ??
+      counts.occupied + counts.ready + counts.notReady + counts.blocked,
+  );
+}
+
+export function overviewOfferCounts(
+  row: InventoryOverviewOffer,
+  spaces: Space[],
+) {
+  const own = spaces.filter(
+    (space) => space.offerId === row.offerId && !isRetiredSpace(space),
+  );
+  const count = (state: SellingState) =>
+    own.filter((space) => space.sellingState === state).length;
+  return {
+    occupied: Number(row.occupied ?? count("OCCUPIED")),
+    ready: Number(row.ready ?? count("VACANT_READY")),
+    notReady: count("VACANT_NOT_READY"),
+    blocked: count("VACANT_BLOCKED"),
+  } satisfies DispositionCounts;
 }
 
 export function itemText(item: unknown): string {
@@ -282,4 +348,8 @@ export function itemText(item: unknown): string {
   return "";
 }
 
-export { useToday } from "@/lib/hooks/use-today";
+export function useToday() {
+  const overview = useInventoryOverview();
+  const propertyToday = usePropertyToday();
+  return overview.data?.date ?? propertyToday;
+}

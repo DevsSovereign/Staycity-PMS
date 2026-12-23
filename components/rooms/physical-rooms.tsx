@@ -1,5 +1,6 @@
 "use client";
 
+import { useOptionLabel } from "@/lib/api/use-options";
 import { useState } from "react";
 import {
   ArrowRight,
@@ -20,7 +21,7 @@ import type { Space } from "@/lib/api/inventory";
 import { maintenanceApi } from "@/lib/api/operations";
 import type { SetupProgress } from "@/lib/api/setup";
 import {
-  conditionLabel,
+  spaceConditionLabel,
   useInventoryRefresh,
   useSpace,
   useSpaces,
@@ -51,11 +52,11 @@ function BlockStatePill({ state }: { state: "scheduled" | "active" }) {
   );
 }
 
-function blockSpan(space: Space) {
+function blockSpan(space: Space, reasonLabel: (value: string) => string) {
   const current = spaceBlock(space);
   if (!current) return null;
   const { startDate, expectedEndDate } = current.block;
-  return `${current.block.reason} · ${
+  return `${reasonLabel(current.block.reason)} · ${
     expectedEndDate ? nightSpan(startDate, expectedEndDate) : "Until released"
   }`;
 }
@@ -73,6 +74,7 @@ type PhysicalRoomsProps = {
 };
 
 export function PhysicalRooms({ propertyId, progress }: PhysicalRoomsProps) {
+  const blockReason = useOptionLabel("maintenance.blockReasons");
   const { propertyId: apiPropertyId, can } = useWorkspace();
   const refresh = useInventoryRefresh();
   const searchParams = useSearchParams();
@@ -355,14 +357,17 @@ export function PhysicalRooms({ propertyId, progress }: PhysicalRoomsProps) {
                       {room.offer?.name ?? typeNames.get(room.offerId)}
                     </td>
                     <td className="px-4">
-                      <HousekeepingPill state={room.condition} />
+                      <HousekeepingPill
+                        state={room.condition}
+                        label={room.conditionLabel}
+                      />
                     </td>
                     <td className="px-4 text-ink-muted">
                       {spaceBlock(room) ? (
                         <span className="flex items-center gap-2.5">
                           <BlockStatePill state={spaceBlock(room)!.state} />
                           <span className="font-semibold whitespace-nowrap text-ink">
-                            {blockSpan(room)}
+                            {blockSpan(room, blockReason)}
                           </span>
                         </span>
                       ) : (
@@ -529,7 +534,7 @@ export function PhysicalRooms({ propertyId, progress }: PhysicalRoomsProps) {
                     Housekeeping
                   </dt>
                   <dd className="mt-1 text-[13px] text-ink-muted">
-                    {conditionLabel(viewed.condition)}
+                    {spaceConditionLabel(viewed)}
                   </dd>
                 </div>
                 <div>
@@ -537,7 +542,7 @@ export function PhysicalRooms({ propertyId, progress }: PhysicalRoomsProps) {
                     Room blocks
                   </dt>
                   <dd className="mt-1 text-[13px] text-ink-muted">
-                    {blockSpan(viewed) ?? "No active block"}
+                    {blockSpan(viewed, blockReason) ?? "No active block"}
                   </dd>
                 </div>
                 {(

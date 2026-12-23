@@ -76,7 +76,9 @@ export type Space = {
   locationNote: string | null;
   internalNotes: string | null;
   condition: SpaceCondition;
+  conditionLabel?: string | null;
   occupancy: string | null;
+  occupancyLabel?: string | null;
   sellingState: SellingState | null;
   status: string;
   retiredAt?: Timestamp | null;
@@ -103,20 +105,54 @@ export type Space = {
   updatedAt?: Timestamp;
 };
 
+export type InventoryOverviewOffer = {
+  offerId: string;
+  name: string;
+  publicName?: string | null;
+  kind?: OfferKind;
+  origin?: string;
+  status?: string;
+  maximumGuests?: number | null;
+  registered: number;
+  occupied: number;
+  ready: number;
+  remaining: number | null;
+  quantityCapped?: boolean;
+};
+
 export type InventoryOverview = {
   date?: DateKey;
-  asOf?: Timestamp;
-  registered?: number;
-  bySellingState?: Partial<Record<SellingState, number>>;
-  byCondition?: Partial<Record<SpaceCondition, number>>;
-  byOffer?: {
-    offerId: string;
+  timezone?: string;
+  property?: {
+    id: string;
     name: string;
-    kind?: OfferKind;
+    propertyKind: string;
+    vocabulary: string;
+    operationalReady: boolean;
+  };
+  counts?: {
     registered: number;
-    bySellingState?: Partial<Record<SellingState, number>>;
-    byCondition?: Partial<Record<SpaceCondition, number>>;
-  }[];
+    occupied: number;
+    vacantBlocked: number;
+    vacantReady: number;
+    vacantNotReady: number;
+    retired: number;
+  };
+  housekeeping?: {
+    notAssessed: number;
+    dirty: number;
+    clean: number;
+    ready: number;
+    openCleaningEntries: number;
+    awaitingReassessment: number;
+  };
+  maintenance?: {
+    openIssues: number;
+    blockedRooms: number;
+    blockedWhileOccupied: number;
+  };
+  offers?: InventoryOverviewOffer[];
+  needingAttention?: Undocumented[];
 };
 
 export type RegistrationPreview = {

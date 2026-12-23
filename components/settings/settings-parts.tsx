@@ -4,11 +4,14 @@ import type { ReactNode } from "react";
 import Link from "next/link";
 import { ChevronRight, LoaderCircle, type LucideIcon } from "lucide-react";
 import { FormAlert } from "@/components/ui/form-alert";
+import { OptionSelect } from "@/components/ui/option-select";
 import { LoadError } from "@/components/ui/load-error";
 import { Modal, ModalButton, ModalFooter } from "@/components/ui/modal";
 import { PageSpinner } from "@/components/ui/page-spinner";
 import { SelectMenu } from "@/components/ui/select-menu";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
+import type { OptionGroup } from "@/lib/api/options";
+import { useOptionGroup } from "@/lib/api/use-options";
 import { cn } from "@/lib/utils/cn";
 import { focusRing } from "../maintenance/maintenance-parts";
 import { outlineButton, primaryButton } from "../rooms/room-parts";
@@ -486,6 +489,7 @@ export function TimeField({
   error,
   hint,
   id,
+  group,
 }: {
   label: string;
   value: string;
@@ -493,17 +497,28 @@ export function TimeField({
   error?: string;
   hint?: string;
   id: string;
+  group?: OptionGroup;
 }) {
   return (
     <label className="block">
       <span className={fieldLabel}>{label}</span>
-      <input
-        type="time"
-        value={value}
-        aria-describedby={`${id}-message`}
-        onChange={(event) => onChange(event.target.value)}
-        className={fieldInput}
-      />
+      {group ? (
+        <OptionField
+          group={group}
+          value={value}
+          onChange={onChange}
+          describedBy={`${id}-message`}
+          fallbackType="time"
+        />
+      ) : (
+        <input
+          type="time"
+          value={value}
+          aria-describedby={`${id}-message`}
+          onChange={(event) => onChange(event.target.value)}
+          className={fieldInput}
+        />
+      )}
       {error ? (
         <span
           id={`${id}-message`}
@@ -521,5 +536,47 @@ export function TimeField({
         </span>
       ) : null}
     </label>
+  );
+}
+
+export function OptionField({
+  group,
+  value,
+  onChange,
+  describedBy,
+  fallbackType,
+}: {
+  group: OptionGroup;
+  value: string;
+  onChange: (value: string) => void;
+  describedBy: string;
+  fallbackType: "time" | "number";
+}) {
+  const { available, pending } = useOptionGroup(group);
+  if (available || pending) {
+    return (
+      <OptionSelect
+        group={group}
+        value={value}
+        onChange={onChange}
+        aria-describedby={describedBy}
+        placeholder="Not configured"
+        className={fieldInput}
+      />
+    );
+  }
+  return (
+    <input
+      type={fallbackType}
+      min={fallbackType === "number" ? 0 : undefined}
+      inputMode={fallbackType === "number" ? "numeric" : undefined}
+      value={value}
+      aria-describedby={describedBy}
+      onChange={(event) => onChange(event.target.value)}
+      className={cn(
+        fieldInput,
+        "[appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none",
+      )}
+    />
   );
 }

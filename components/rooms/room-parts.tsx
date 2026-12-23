@@ -156,7 +156,13 @@ export function ProgressRing({ percent }: { percent: number }) {
   );
 }
 
-export function HousekeepingPill({ state }: { state: SpaceCondition }) {
+export function HousekeepingPill({
+  state,
+  label,
+}: {
+  state: SpaceCondition;
+  label?: string | null;
+}) {
   return (
     <span
       className={cn(
@@ -170,7 +176,7 @@ export function HousekeepingPill({ state }: { state: SpaceCondition }) {
               : "bg-[#f2f4f7] text-ink-muted",
       )}
     >
-      {conditionLabel(state)}
+      {conditionLabel(state, label)}
     </span>
   );
 }

@@ -20,9 +20,13 @@ import { Menu, menuItemClasses } from "@/components/ui/menu";
 import { PageSpinner } from "@/components/ui/page-spinner";
 import { humanize } from "@/lib/api/labels";
 import {
+  arrivalMinutes,
+  clock,
   fullDay,
   groupByReservation,
   offerLabel,
+  rowStatusLabel,
+  sourceLabel,
   stayRange,
   type ReservationGroup,
 } from "@/lib/front-desk/format";
@@ -49,9 +53,27 @@ import {
   textLink,
 } from "./front-desk-parts";
 
-type Filters = { status: string; offer: string };
+type Filters = { status: string; offer: string; source: string; time: string };
 
-const emptyFilters: Filters = { status: "", offer: "" };
+const emptyFilters: Filters = { status: "", offer: "", source: "", time: "" };
+
+const timeOptions = [
+  {
+    value: "morning",
+    label: "Before 12:00 pm",
+    test: (minutes: number) => minutes < 720,
+  },
+  {
+    value: "afternoon",
+    label: "12:00 pm – 5:00 pm",
+    test: (minutes: number) => minutes >= 720 && minutes < 1020,
+  },
+  {
+    value: "evening",
+    label: "After 5:00 pm",
+    test: (minutes: number) => minutes >= 1020,
+  },
+];
 
 const pageSize = 6;
 
@@ -139,6 +161,19 @@ function ArrivalsView({
   const checkedIn = stays.filter((row) => isDone(row.status)).length;
   const statuses = [...new Set(groups.map(groupStatus))].filter(Boolean);
   const offers = [...new Set(stays.map((row) => row.offerName))].sort();
+  const sources = [
+    ...new Map(
+      groups
+        .filter((group) => group.source)
+        .map((group) => [
+          group.source as string,
+          sourceLabel(group.source, group.sourceLabel),
+        ]),
+    ),
+  ]
+    .map(([value, label]) => ({ value, label }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+  const time = timeOptions.find((option) => option.value === filters.time);
 
   const query = search.trim().toLowerCase();
   const rows = groups.filter((group) => {
@@ -155,6 +190,11 @@ function ArrivalsView({
     if (filters.offer) {
       const scope = pendingOnly ? pending : group.rows;
       if (!scope.some((row) => row.offerName === filters.offer)) return false;
+    }
+    if (filters.source && group.source !== filters.source) return false;
+    if (time) {
+      const minutes = arrivalMinutes(group);
+      if (minutes === null || !time.test(minutes)) return false;
     }
     return true;
   });
@@ -202,8 +242,22 @@ function ArrivalsView({
     filters.status
       ? {
           key: "status",
-          label: `Status: ${filters.status === "PARTIAL" ? "Partially checked in" : humanize(filters.status)}`,
+          label: `Status: ${filters.status === "PARTIAL" ? "Partially checked in" : (rowStatusLabel(stays, filters.status) ?? humanize(filters.status))}`,
           clear: () => setFilters({ ...filters, status: "" }),
+        }
+      : null,
+    filters.source
+      ? {
+          key: "source",
+          label: `Source: ${sources.find((item) => item.value === filters.source)?.label ?? sourceLabel(filters.source)}`,
+          clear: () => setFilters({ ...filters, source: "" }),
+        }
+      : null,
+    time
+      ? {
+          key: "time",
+          label: `Arrival: ${time.label}`,
+          clear: () => setFilters({ ...filters, time: "" }),
         }
       : null,
   ].filter((chip) => chip !== null);
@@ -228,6 +282,8 @@ function ArrivalsView({
     "Guest",
     "Reservation",
     shortlet ? "Booked unit" : "Room type",
+    "Expected arrival",
+    "Source",
     "Status",
     "Action",
     <span key="menu" className="sr-only">
@@ -251,12 +307,22 @@ function ArrivalsView({
             {stayRange(group.rows[0].checkInDate, group.rows[0].checkOutDate)}
           </span>
         </span>,
+        <span key="a" className="whitespace-nowrap">
+          {clock(group.expectedArrivalTime)}
+        </span>,
+        <span key="src" className="whitespace-nowrap">
+          {sourceLabel(group.source, group.sourceLabel)}
+        </span>,
         status === "PARTIAL" ? (
           <Pill key="s" tone="blue">
             {done} of {group.rows.length} checked in
           </Pill>
         ) : (
-          <StatusPill key="s" status={status} />
+          <StatusPill
+            key="s"
+            status={status}
+            label={rowStatusLabel(group.rows, status)}
+          />
         ),
         action(group),
         <RowMenu
@@ -360,8 +426,15 @@ function ArrivalsView({
           <FilterMenu
             disabled={Boolean(failed)}
             shortlet={shortlet}
-            statuses={statuses}
+            statuses={statuses.map((status) => ({
+              value: status,
+              label:
+                status === "PARTIAL"
+                  ? "Partially checked in"
+                  : (rowStatusLabel(stays, status) ?? humanize(status)),
+            }))}
             offers={offers}
+            sources={sources}
             filters={filters}
             count={activeCount}
             onApply={(next) => {
@@ -428,7 +501,7 @@ function ArrivalsView({
         <div className="mt-3">
           {failed ? (
             <>
-              <DataTable head={head.slice(0, 5)} rows={[]} />
+              <DataTable head={head.slice(0, 7)} rows={[]} />
               <LoadError
                 error={failed}
                 onRetry={() => list.refetch()}
@@ -440,7 +513,7 @@ function ArrivalsView({
             <PageSpinner />
           ) : groups.length === 0 ? (
             <>
-              <DataTable head={head.slice(0, 5)} rows={[]} />
+              <DataTable head={head.slice(0, 7)} rows={[]} />
               <EmptyState
                 icon={CalendarCheck}
                 title={
@@ -453,7 +526,7 @@ function ArrivalsView({
             </>
           ) : rows.length === 0 ? (
             <>
-              <DataTable head={head.slice(0, 5)} rows={[]} />
+              <DataTable head={head.slice(0, 7)} rows={[]} />
               <EmptyState
                 icon={Search}
                 title="No matching arrivals"
@@ -470,7 +543,7 @@ function ArrivalsView({
               />
             </>
           ) : (
-            <DataTable head={head} rows={tableRows} minWidth={760} />
+            <DataTable head={head} rows={tableRows} minWidth={960} />
           )}
         </div>
 
@@ -576,6 +649,7 @@ function FilterMenu({
   shortlet,
   statuses,
   offers,
+  sources,
   filters,
   count,
   onApply,
@@ -583,8 +657,9 @@ function FilterMenu({
 }: {
   disabled: boolean;
   shortlet: boolean;
-  statuses: string[];
+  statuses: { value: string; label: string }[];
   offers: string[];
+  sources: { value: string; label: string }[];
   filters: Filters;
   count: number;
   onApply: (filters: Filters) => void;
@@ -673,24 +748,15 @@ function FilterMenu({
             </button>
           </div>
           <div className="mt-3 flex flex-col gap-3">
-            {select(
-              "status",
-              "Check-in status",
-              "All statuses",
-              statuses.map((status) => ({
-                value: status,
-                label:
-                  status === "PARTIAL"
-                    ? "Partially checked in"
-                    : humanize(status),
-              })),
-            )}
+            {select("status", "Check-in status", "All statuses", statuses)}
             {select(
               "offer",
               shortlet ? "Booked unit" : "Room type",
               shortlet ? "All units" : "All room types",
               offers.map((offer) => ({ value: offer, label: offer })),
             )}
+            {select("source", "Booking source", "All sources", sources)}
+            {select("time", "Expected arrival time", "Any time", timeOptions)}
           </div>
           <div className="mt-4 flex justify-between gap-2">
             <button

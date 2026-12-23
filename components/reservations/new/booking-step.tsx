@@ -3,19 +3,21 @@
 import { useId } from "react";
 import { ChevronDown, Info } from "lucide-react";
 import { humanize } from "@/lib/api/labels";
+import { OptionSelect } from "@/components/ui/option-select";
 import {
   entryMethodFor,
-  staffBookingSources,
   type PaymentTerm,
   type ReservationSource,
 } from "@/lib/api/reservations";
 import { cn } from "@/lib/utils/cn";
 import { formatMoney } from "../format";
+import { useStaffSourceOptions } from "../use-sources";
 import { radioClasses } from "./room-type-list";
 
 export type BookingDetails = {
   source: ReservationSource;
   requests: string;
+  arrivalTime: string;
   paymentTerm: PaymentTerm;
   amount: number;
   method: string;
@@ -25,16 +27,12 @@ export type BookingDetails = {
 export const emptyBooking: BookingDetails = {
   source: "DIRECT",
   requests: "",
+  arrivalTime: "",
   paymentTerm: "PAY_ON_ARRIVAL",
   amount: 0,
   method: "",
   reference: "",
 };
-
-export const bookingSources = staffBookingSources.map((value) => ({
-  value,
-  label: humanize(value),
-}));
 
 export const paymentModes: {
   id: PaymentTerm;
@@ -115,6 +113,7 @@ export function BookingStep({
   currency,
 }: BookingStepProps) {
   const id = useId();
+  const bookingSources = useStaffSourceOptions();
   const update = (patch: Partial<BookingDetails>) =>
     onChange({ ...booking, ...patch });
 
@@ -146,18 +145,32 @@ export function BookingStep({
             </p>
           </div>
         </div>
-        <div className="mt-4">
-          <label htmlFor={`${id}-requests`} className={labelClasses}>
-            Special requests (optional)
-          </label>
-          <input
-            id={`${id}-requests`}
-            type="text"
-            value={booking.requests}
-            onChange={(e) => update({ requests: e.target.value })}
-            placeholder="Add a request for this stay"
-            className={fieldClasses}
-          />
+        <div className="mt-4 grid gap-4 sm:grid-cols-2">
+          <div>
+            <label htmlFor={`${id}-requests`} className={labelClasses}>
+              Special requests (optional)
+            </label>
+            <input
+              id={`${id}-requests`}
+              type="text"
+              value={booking.requests}
+              onChange={(e) => update({ requests: e.target.value })}
+              placeholder="Add a request for this stay"
+              className={fieldClasses}
+            />
+          </div>
+          <div>
+            <label htmlFor={`${id}-arrival`} className={labelClasses}>
+              Expected arrival time (optional)
+            </label>
+            <input
+              id={`${id}-arrival`}
+              type="time"
+              value={booking.arrivalTime}
+              onChange={(e) => update({ arrivalTime: e.target.value })}
+              className={fieldClasses}
+            />
+          </div>
         </div>
       </section>
 
@@ -231,13 +244,13 @@ export function BookingStep({
                 <label htmlFor={`${id}-method`} className={labelClasses}>
                   Payment method <span aria-hidden="true">*</span>
                 </label>
-                <input
+                <OptionSelect
+                  group="reservation.paymentMethods"
                   id={`${id}-method`}
-                  type="text"
                   required
                   value={booking.method}
-                  onChange={(e) => update({ method: e.target.value })}
-                  placeholder="e.g. Transfer"
+                  onChange={(method) => update({ method })}
+                  placeholder="Select a method"
                   className={fieldClasses}
                 />
               </div>

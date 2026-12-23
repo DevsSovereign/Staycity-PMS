@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   CalendarCheck,
   CalendarDays,
@@ -23,9 +23,15 @@ import type { DeskStayRow } from "@/lib/api/front-desk";
 import { humanize } from "@/lib/api/labels";
 import {
   clock,
+  dayMonth,
   fullDay,
   groupByReservation,
+  hasBalances,
+  money,
+  outstandingOf,
   roomsOf,
+  rowStatusLabel,
+  sourceLabel,
   type ReservationGroup,
 } from "@/lib/front-desk/format";
 import { useDayList, useDeskOverview } from "@/lib/front-desk/queries";
@@ -37,6 +43,7 @@ import {
   ArrowButton,
   ArrowLink,
   Breadcrumb,
+  Callout,
   DataTable,
   DatePicker,
   EmptyState,
@@ -52,9 +59,24 @@ import {
   textLink,
 } from "./front-desk-parts";
 
-type Filters = { status: string; offer: string };
+type Filters = {
+  status: string;
+  payment: string;
+  offer: string;
+  source: string;
+};
 
-const emptyFilters: Filters = { status: "", offer: "" };
+const emptyFilters: Filters = {
+  status: "",
+  payment: "",
+  offer: "",
+  source: "",
+};
+
+const paymentOptions = [
+  { value: "due", label: "Balance due" },
+  { value: "paid", label: "Settled" },
+];
 
 const pageSize = 6;
 
@@ -93,24 +115,54 @@ export function DeparturesPage() {
 }
 
 function DeparturesView({ today }: { today: string }) {
+  const searchParams = useSearchParams();
   const { routeKey, property, can } = useWorkspace();
   const hrefs = deskHrefs(routeKey);
   const router = useRouter();
   const [date, setDate] = useState(today);
+  const [overdueView, setOverdueView] = useState(
+    searchParams.get("review") === "overdue",
+  );
   const [search, setSearch] = useState("");
   const [filters, setFilters] = useState<Filters>(emptyFilters);
   const [page, setPage] = useState(1);
   const [modal, setModal] = useState<Modal>(null);
   const [flow, setFlow] = useState<Flow>(null);
-  const list = useDayList("departures", date);
+  const departuresList = useDayList("departures", date);
+  const inHouse = useDayList("in-house", today);
 
   const shortlet = property.propertyKind === "SHORTLET";
   const Word = shortlet ? "Unit" : "Room";
   const desk = can("frontdesk.write");
   const isToday = date === today;
+  const overdueRows = (inHouse.data ?? []).filter(
+    (row) => row.status === "CHECKED_IN" && row.checkOutDate < today,
+  );
+  const overdueCount = groupByReservation(overdueRows).length;
+  const showOverdue = overdueView && isToday;
+  const list = showOverdue ? inHouse : departuresList;
+  const source = showOverdue
+    ? inHouse.data
+      ? overdueRows
+      : undefined
+    : departuresList.data;
   const failed = list.error;
-  const all = list.data ? groupByReservation(list.data) : [];
-  const stays = list.data ?? [];
+  const all = source ? groupByReservation(source) : [];
+  const stays = source ?? [];
+  const withBalances = hasBalances(stays);
+  const outstanding = outstandingOf(all);
+  const sources = [
+    ...new Map(
+      all
+        .filter((group) => group.source)
+        .map((group) => [
+          group.source as string,
+          sourceLabel(group.source, group.sourceLabel),
+        ]),
+    ),
+  ]
+    .map(([value, label]) => ({ value, label }))
+    .sort((a, b) => a.label.localeCompare(b.label));
   const checkedOut = stays.filter((row) => row.status === "CHECKED_OUT").length;
   const statuses = [...new Set(all.map(groupStatus))];
   const offers = [...new Set(stays.map((row) => row.offerName))].sort();
@@ -131,6 +183,9 @@ function DeparturesView({ today }: { today: string }) {
       !group.rows.some((row) => row.offerName === filters.offer)
     )
       return false;
+    if (filters.payment === "due" && !group.balanceOutstanding) return false;
+    if (filters.payment === "paid" && group.balanceOutstanding) return false;
+    if (filters.source && group.source !== filters.source) return false;
     return true;
   });
 
@@ -161,7 +216,11 @@ function DeparturesView({ today }: { today: string }) {
       <ArrowButton
         onClick={() => setModal({ rows: group.rows, mode: "check-out" })}
       >
-        {status === "PARTIAL" ? "Continue check-out" : "Check out"}
+        {showOverdue
+          ? "Review stay"
+          : status === "PARTIAL"
+            ? "Continue check-out"
+            : "Check out"}
       </ArrowButton>
     );
   };
@@ -171,6 +230,7 @@ function DeparturesView({ today }: { today: string }) {
     "Reservation",
     Word,
     "Expected check-out",
+    "Balance due",
     "Status",
     "Action",
     <span key="menu" className="sr-only">
@@ -204,14 +264,32 @@ function DeparturesView({ today }: { today: string }) {
           {roomsOf(group.rows).join(", ") || "—"}
         </span>,
         <span key="t" className="whitespace-nowrap">
+          {showOverdue ? `${dayMonth(lead.checkOutDate)} · ` : ""}
           {clock(lead.expectedCheckOutTime ?? property.checkOutTime)}
         </span>,
-        status === "PARTIAL" ? (
+        <span
+          key="b"
+          className={cn(
+            "whitespace-nowrap",
+            group.balanceOutstanding && "font-semibold text-[#b25e09]",
+          )}
+        >
+          {group.balance === null ? "—" : money(group.balance, group.currency)}
+        </span>,
+        showOverdue ? (
+          <Pill key="s" tone="red">
+            Departure overdue
+          </Pill>
+        ) : status === "PARTIAL" ? (
           <Pill key="s" tone="blue">
             {done} of {group.rows.length} checked out
           </Pill>
         ) : (
-          <StatusPill key="s" status={status} />
+          <StatusPill
+            key="s"
+            status={status}
+            label={rowStatusLabel(group.rows, status)}
+          />
         ),
         action(group),
         <RowMenu
@@ -251,12 +329,13 @@ function DeparturesView({ today }: { today: string }) {
           value={date}
           onChange={(value) => {
             setDate(value);
+            setOverdueView(false);
             setPage(1);
           }}
         />
       </div>
 
-      <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+      <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Kpi
           icon={Users}
           tone="blue"
@@ -275,13 +354,40 @@ function DeparturesView({ today }: { today: string }) {
           label="Pending check-out"
           value={list.data ? String(stays.length - checkedOut) : "—"}
         />
+        <Kpi
+          icon={Wallet}
+          tone="amber"
+          label="Outstanding balances"
+          value={list.data && withBalances ? outstanding.total : "—"}
+          caption={
+            list.data && withBalances
+              ? `Across ${outstanding.owing} ${showOverdue ? "overdue" : "departing"} reservation${outstanding.owing === 1 ? "" : "s"}`
+              : undefined
+          }
+        />
       </div>
 
       <section className="mt-4 flex min-w-0 flex-col rounded-xl border border-line bg-surface px-4 py-4 sm:px-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-lg font-bold text-ink">
-            {isToday ? "Today’s departures" : `Departures on ${fullDay(date)}`}
+            {showOverdue
+              ? "Overdue departures"
+              : isToday
+                ? "Today’s departures"
+                : `Departures on ${fullDay(date)}`}
           </h2>
+          {showOverdue ? (
+            <button
+              type="button"
+              onClick={() => {
+                setOverdueView(false);
+                clearAll();
+              }}
+              className={cn(textLink, "text-xs")}
+            >
+              Back to today&apos;s departures
+            </button>
+          ) : null}
         </div>
 
         <div className="mt-3 flex items-center gap-3">
@@ -296,8 +402,15 @@ function DeparturesView({ today }: { today: string }) {
           <FilterMenu
             filters={filters}
             count={activeCount}
-            statuses={statuses}
+            statuses={statuses.map((status) => ({
+              value: status,
+              label:
+                status === "PARTIAL"
+                  ? "Partially checked out"
+                  : (rowStatusLabel(stays, status) ?? humanize(status)),
+            }))}
             offers={offers}
+            sources={sources}
             onApply={(next) => {
               setFilters(next);
               setPage(1);
@@ -308,6 +421,29 @@ function DeparturesView({ today }: { today: string }) {
             }}
           />
         </div>
+
+        {!failed && isToday && !showOverdue && overdueCount > 0 ? (
+          <Callout
+            tone="info"
+            className="mt-3 py-2"
+            title={`${overdueCount} unresolved departure${
+              overdueCount === 1 ? "" : "s"
+            } from a previous day`}
+            action={
+              <ArrowButton
+                onClick={() => {
+                  setOverdueView(true);
+                  clearAll();
+                }}
+                className="text-xs"
+              >
+                {overdueCount === 1
+                  ? "Review overdue departure"
+                  : "Review overdue departures"}
+              </ArrowButton>
+            }
+          />
+        ) : null}
 
         <div className="mt-3">
           {failed ? (
@@ -322,8 +458,16 @@ function DeparturesView({ today }: { today: string }) {
           ) : all.length === 0 ? (
             <EmptyState
               icon={CalendarCheck}
-              title="No departures scheduled"
-              description="There are no reservations scheduled to depart on this date."
+              title={
+                showOverdue
+                  ? "No overdue departures"
+                  : "No departures scheduled"
+              }
+              description={
+                showOverdue
+                  ? "Every stay due to leave on an earlier day has been checked out."
+                  : "There are no reservations scheduled to depart on this date."
+              }
             />
           ) : rows.length === 0 ? (
             <EmptyState
@@ -341,7 +485,7 @@ function DeparturesView({ today }: { today: string }) {
               }
             />
           ) : (
-            <DataTable head={head} rows={tableRows} minWidth={860} />
+            <DataTable head={head} rows={tableRows} minWidth={960} />
           )}
         </div>
 
@@ -517,13 +661,15 @@ function FilterMenu({
   count,
   statuses,
   offers,
+  sources,
   onApply,
   onReset,
 }: {
   filters: Filters;
   count: number;
-  statuses: string[];
+  statuses: { value: string; label: string }[];
   offers: string[];
+  sources: { value: string; label: string }[];
   onApply: (filters: Filters) => void;
   onReset: () => void;
 }) {
@@ -586,17 +732,12 @@ function FilterMenu({
         <div>
           <p className="text-[15px] font-bold text-ink">Filter departures</p>
           <div className="mt-3 flex flex-col gap-3">
+            {select("status", "Departure status", "All statuses", statuses)}
             {select(
-              "status",
-              "Departure status",
-              "All statuses",
-              statuses.map((status) => ({
-                value: status,
-                label:
-                  status === "PARTIAL"
-                    ? "Partially checked out"
-                    : humanize(status),
-              })),
+              "payment",
+              "Payment status",
+              "All payment statuses",
+              paymentOptions,
             )}
             {select(
               "offer",
@@ -604,6 +745,7 @@ function FilterMenu({
               "All room types",
               offers.map((offer) => ({ value: offer, label: offer })),
             )}
+            {select("source", "Booking source", "All booking sources", sources)}
           </div>
           <div className="mt-5 flex items-center justify-between gap-2">
             <button

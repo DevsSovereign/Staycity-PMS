@@ -15,9 +15,10 @@ import { PageSpinner } from "../ui/page-spinner";
 import { SelectMenu } from "../ui/select-menu";
 import { focusRing } from "../maintenance/maintenance-parts";
 import {
-  cutOffOptions,
+  MinimumStayField,
+  useCutOffOptions,
   useSaveBookingRules,
-  windowOptions,
+  useWindowOptions,
 } from "./booking-rules";
 import {
   Loading,
@@ -231,6 +232,8 @@ function RestrictionsForm({
   const [draft, setDraft] = useState(initial);
   const set = (change: Partial<BookingRules>) =>
     setDraft((current) => ({ ...current, ...change }));
+  const cutOffChoices = useCutOffOptions(draft.sameDayCutOffTime);
+  const windowChoices = useWindowOptions(draft.advanceWindowDays, daysAhead);
 
   return (
     <section className="rounded-xl border border-line bg-surface p-4 sm:p-5">
@@ -275,7 +278,7 @@ function RestrictionsForm({
               label="Same-day booking cut-off"
               value={draft.sameDayCutOffTime}
               onChange={(value) => set({ sameDayCutOffTime: value })}
-              options={cutOffOptions(draft.sameDayCutOffTime)}
+              options={cutOffChoices}
               renderValue={(option) => (
                 <span className="flex items-center gap-2">
                   <Clock
@@ -319,7 +322,7 @@ function RestrictionsForm({
               label="Latest check-in"
               value={String(draft.advanceWindowDays)}
               onChange={(value) => set({ advanceWindowDays: Number(value) })}
-              options={windowOptions(draft.advanceWindowDays, daysAhead)}
+              options={windowChoices}
               className={selectClasses}
             />
             <ErrorText message={fieldError(error, "advanceWindowDays")} />
@@ -328,16 +331,12 @@ function RestrictionsForm({
             <label htmlFor="setup-min-stay" className={labelClasses}>
               Minimum stay (nights)
             </label>
-            <input
+            <MinimumStayField
               id="setup-min-stay"
-              type="number"
-              min={1}
-              required
-              value={draft.minimumStayNights || ""}
-              onChange={(event) =>
-                set({ minimumStayNights: Number(event.target.value) })
-              }
+              value={draft.minimumStayNights}
+              onChange={(nights) => set({ minimumStayNights: nights })}
               className={modalFieldClasses}
+              selectClassName={selectClasses}
             />
             <ErrorText message={fieldError(error, "minimumStayNights")} />
           </div>
