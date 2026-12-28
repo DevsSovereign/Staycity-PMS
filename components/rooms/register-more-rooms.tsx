@@ -4,28 +4,31 @@ import { useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
+import { useMutation } from "@tanstack/react-query";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { inventoryApi, type Offer } from "@/lib/api/inventory";
+import { useOperationReference } from "@/lib/api/use-operation";
 import {
   compareRoomNames,
-  expandRange,
   formatRoomRanges,
   parseRoomList,
-  type ApprovedRoomType,
-} from "@/lib/data/room-registration";
-import { plural } from "@/lib/data/room-type-details";
+  plural,
+} from "@/lib/rooms/format";
 import {
-  registerRooms,
-  useRegisteredRooms,
-  useRegistrationBatch,
-} from "@/lib/rooms/registration-store";
-import {
-  recordRoomTypeActivity,
-  useAllRoomTypeDetails,
-  useRoomTypeList,
-} from "@/lib/rooms/room-type-store";
-import { useAccount } from "@/lib/settings/settings-store";
+  isUnitKind,
+  offerImages,
+  offerName,
+  useInventoryRefresh,
+  useOffer,
+  useOffers,
+  useSetupProgress,
+} from "@/lib/rooms/inventory";
 import { cn } from "@/lib/utils/cn";
-import { wait } from "@/lib/utils/wait";
+import { FormAlert } from "../ui/form-alert";
+import { LoadError } from "../ui/load-error";
+import { PageSpinner } from "../ui/page-spinner";
 import { SelectMenu } from "../ui/select-menu";
+import { expandRange, readPreview, useBatchLimit } from "./register-rooms";
 import { outlineButton, primaryButton } from "./room-parts";
 import {
   Breadcrumb,
@@ -66,28 +69,19 @@ function Required() {
   return <span className="text-danger">*</span>;
 }
 
-function ErrorText({ id, message }: { id: string; message?: string }) {
-  return message ? (
-    <p id={id} className="mt-1 text-xs text-danger">
-      {message}
-    </p>
-  ) : null;
-}
-
 export function RegisterAdditionalRooms({
   propertyId,
-  roomType,
-  roomTypes,
+  offer,
 }: {
   propertyId: string;
-  roomType: ApprovedRoomType;
-  roomTypes: ApprovedRoomType[];
+  offer: Offer;
 }) {
   const router = useRouter();
-  const account = useAccount();
-  const rooms = useRegisteredRooms(propertyId);
-  const allDetails = useAllRoomTypeDetails(propertyId, roomTypes);
-  const [typeId, setTypeId] = useState(roomType.id);
+  const workspace = useWorkspace();
+  const refresh = useInventoryRefresh();
+  const op = useOperationReference("OP-SPACE");
+  const offers = useOffers();
+  const [typeId, setTypeId] = useState(offer.id);
   const [method, setMethod] = useState<Method>("range");
   const [single, setSingle] = useState("");
   const [first, setFirst] = useState("");
@@ -96,88 +90,83 @@ export function RegisterAdditionalRooms({
   const [floor, setFloor] = useState("");
   const [building, setBuilding] = useState("");
   const [notes, setNotes] = useState("");
-  const [submitted, setSubmitted] = useState(false);
-  const [pending, setPending] = useState(false);
+  const [preview, setPreview] = useState<ReturnType<typeof readPreview> | null>(
+    null,
+  );
 
   const roomsHref = `/properties/${propertyId}/rooms`;
-  const typeHref = `${roomsHref}/types/${roomType.id}`;
-  const typeIndex = Math.max(
-    roomTypes.findIndex((item) => item.id === typeId),
-    0,
+  const typeHref = `${roomsHref}/types/${offer.id}`;
+  const types = (offers.data ?? [offer]).filter(
+    (item) => !isUnitKind(item.kind),
   );
-  const selectedDetails = allDetails[typeIndex];
-  const routeDetails =
-    allDetails[roomTypes.findIndex((item) => item.id === roomType.id)];
+  const selected = types.find((item) => item.id === typeId) ?? offer;
 
+  const batchLimit = useBatchLimit();
   const names =
     method === "single"
       ? single.trim()
         ? [single.trim()]
         : []
       : method === "range"
-        ? expandRange(first, last)
+        ? expandRange(first, last, batchLimit)
         : parseRoomList(list);
-  const existing = new Set(rooms.map((room) => room.name.toLowerCase()));
-  const duplicates = names.filter((name) => existing.has(name.toLowerCase()));
-  const registeredNow = rooms.filter(
-    (room) => room.roomTypeId === typeId,
-  ).length;
-
-  const errors: Record<string, string | undefined> = {};
-  if (submitted) {
-    if (method === "single" && !single.trim())
-      errors.single = "Enter a room identifier.";
-    if (method === "range") {
-      if (!first.trim()) errors.first = "Enter the first room identifier.";
-      if (!last.trim()) errors.last = "Enter the last room identifier.";
-      if (first.trim() && last.trim() && !names.length)
-        errors.last = "Enter a numeric range of up to 200 rooms.";
-    }
-    if (method === "list" && !names.length)
-      errors.list = "Enter at least one room identifier.";
-  }
-  const duplicateMessage = duplicates.length
-    ? duplicates.length === 1
-      ? `Room ${duplicates[0]} is already registered.`
-      : `Rooms ${formatRoomRanges(duplicates)} are already registered.`
-    : undefined;
-  const identifierKey =
-    method === "single" ? "single" : method === "range" ? "last" : "list";
-  if (duplicateMessage) errors[identifierKey] = duplicateMessage;
-
-  const count = duplicates.length ? 0 : names.length;
-  const eligibility = count
-    ? `${count === 1 ? "Room" : "Rooms"} ${formatRoomRanges(names)} ${count === 1 ? "becomes" : "become"} eligible for assignment once assessed and Ready, subject to current blocks and bookings.`
-    : "New rooms become eligible for assignment once assessed and Ready, subject to current blocks and bookings.";
-
-  const submit = async () => {
-    setSubmitted(true);
-    if (!count) return;
-    setPending(true);
-    await wait(900);
-    const batch = registerRooms(propertyId, typeId, names, {
-      floor: floor.trim() || undefined,
-      building: building.trim() || undefined,
-      notes: notes.trim() || undefined,
-    });
-    recordRoomTypeActivity(propertyId, typeId, {
-      kind: "rooms",
-      title: "Rooms registered",
-      summary: `${plural(count, "physical room")} added.`,
-      by: account.name,
-      changes: [
-        {
-          field: "Physical rooms",
-          before: `${registeredNow} registered`,
-          after: `${registeredNow + count} registered · ${formatRoomRanges(names)} added`,
-        },
-      ],
-    });
-    router.push(`${roomsHref}/registered?batch=${batch}`);
+  const registeredNow = selected.registered;
+  const details = {
+    floor: floor.trim() || undefined,
+    building: building.trim() || undefined,
+    internalNotes: notes.trim() || undefined,
   };
 
-  const describedBy = (key: string) =>
-    errors[key] ? `${key}-error` : undefined;
+  const check = useMutation({
+    mutationFn: () =>
+      inventoryApi.previewSpaces(workspace.propertyId, typeId, {
+        identifiers: names,
+        ...details,
+      }),
+    onSuccess: (result) => setPreview(readPreview(result, names)),
+  });
+  const save = useMutation({
+    mutationFn: (identifiers: string[]) =>
+      inventoryApi.registerSpaces(workspace.propertyId, typeId, {
+        identifiers,
+        ...details,
+        operationReference: op.current(),
+      }),
+    onSuccess: async (_, identifiers) => {
+      op.settle();
+      await refresh();
+      router.push(
+        `${roomsHref}/registered?type=${typeId}&rooms=${encodeURIComponent(identifiers.join(","))}`,
+      );
+    },
+    onError: (error) => op.settle(error),
+  });
+  const pending = save.isPending || check.isPending;
+
+  const reset =
+    <T,>(set: (value: T) => void) =>
+    (value: T) => {
+      set(value);
+      setPreview(null);
+      check.reset();
+      save.reset();
+    };
+
+  const count = preview ? preview.created.length : names.length;
+  const blocked = Boolean(
+    preview && (preview.taken.length || preview.overLimit),
+  );
+  const eligibility = count
+    ? `${count === 1 ? "Room" : "Rooms"} ${formatRoomRanges(preview ? preview.created : names)} ${count === 1 ? "becomes" : "become"} eligible for assignment once assessed and Ready, subject to current blocks and bookings.`
+    : "New rooms become eligible for assignment once assessed and Ready, subject to current blocks and bookings.";
+
+  const submit = () => {
+    if (!preview) {
+      check.mutate();
+      return;
+    }
+    save.mutate(preview.created);
+  };
 
   return (
     <div className="flex flex-1 flex-col px-4 pt-5 pb-10 sm:px-6">
@@ -185,7 +174,7 @@ export function RegisterAdditionalRooms({
         items={[
           { label: "Rooms & Inventory", href: roomsHref },
           { label: "Room types", href: `${roomsHref}/types` },
-          { label: routeDetails?.name ?? roomType.name, href: typeHref },
+          { label: offerName(offer), href: typeHref },
           { label: "Register rooms" },
         ]}
       />
@@ -210,11 +199,11 @@ export function RegisterAdditionalRooms({
               <SelectMenu
                 label="Room type"
                 value={typeId}
-                options={roomTypes.map((item, index) => ({
+                options={types.map((item) => ({
                   value: item.id,
-                  label: allDetails[index]?.name ?? item.name,
+                  label: offerName(item),
                 }))}
-                onChange={setTypeId}
+                onChange={reset(setTypeId)}
                 className="[&>button]:h-10"
               />
             </div>
@@ -226,7 +215,7 @@ export function RegisterAdditionalRooms({
                 label="Registration method"
                 value={method}
                 options={methodOptions}
-                onChange={(value) => setMethod(value as Method)}
+                onChange={(value) => reset(setMethod)(value as Method)}
                 className="[&>button]:h-10"
               />
             </div>
@@ -239,13 +228,10 @@ export function RegisterAdditionalRooms({
                 <input
                   id="single"
                   value={single}
-                  onChange={(event) => setSingle(event.target.value)}
+                  onChange={(event) => reset(setSingle)(event.target.value)}
                   placeholder="e.g. 211"
-                  aria-invalid={Boolean(errors.single)}
-                  aria-describedby={describedBy("single")}
                   className={fieldInput}
                 />
-                <ErrorText id="single-error" message={errors.single} />
               </div>
             ) : method === "range" ? (
               <>
@@ -257,13 +243,10 @@ export function RegisterAdditionalRooms({
                     id="first"
                     value={first}
                     inputMode="numeric"
-                    onChange={(event) => setFirst(event.target.value)}
+                    onChange={(event) => reset(setFirst)(event.target.value)}
                     placeholder="e.g. 211"
-                    aria-invalid={Boolean(errors.first)}
-                    aria-describedby={describedBy("first")}
                     className={fieldInput}
                   />
-                  <ErrorText id="first-error" message={errors.first} />
                 </div>
                 <div>
                   <label htmlFor="last" className={fieldLabel}>
@@ -273,13 +256,10 @@ export function RegisterAdditionalRooms({
                     id="last"
                     value={last}
                     inputMode="numeric"
-                    onChange={(event) => setLast(event.target.value)}
+                    onChange={(event) => reset(setLast)(event.target.value)}
                     placeholder="e.g. 213"
-                    aria-invalid={Boolean(errors.last)}
-                    aria-describedby={describedBy("last")}
                     className={fieldInput}
                   />
-                  <ErrorText id="last-error" message={errors.last} />
                 </div>
               </>
             ) : (
@@ -291,18 +271,13 @@ export function RegisterAdditionalRooms({
                   id="list"
                   rows={4}
                   value={list}
-                  onChange={(event) => setList(event.target.value)}
-                  aria-invalid={Boolean(errors.list)}
-                  aria-describedby={describedBy("list") ?? "list-hint"}
+                  onChange={(event) => reset(setList)(event.target.value)}
+                  aria-describedby="list-hint"
                   className={cn(fieldInput, "h-auto resize-none py-2.5")}
                 />
-                {errors.list ? (
-                  <ErrorText id="list-error" message={errors.list} />
-                ) : (
-                  <p id="list-hint" className="mt-1 text-xs text-ink-muted">
-                    Enter one unique identifier per line.
-                  </p>
-                )}
+                <p id="list-hint" className="mt-1 text-xs text-ink-muted">
+                  Enter one unique identifier per line.
+                </p>
               </div>
             )}
 
@@ -313,7 +288,7 @@ export function RegisterAdditionalRooms({
               <input
                 id="floor"
                 value={floor}
-                onChange={(event) => setFloor(event.target.value)}
+                onChange={(event) => reset(setFloor)(event.target.value)}
                 placeholder="e.g. 2nd floor"
                 className={fieldInput}
               />
@@ -325,7 +300,7 @@ export function RegisterAdditionalRooms({
               <input
                 id="building"
                 value={building}
-                onChange={(event) => setBuilding(event.target.value)}
+                onChange={(event) => reset(setBuilding)(event.target.value)}
                 placeholder="e.g. East wing"
                 className={fieldInput}
               />
@@ -338,7 +313,7 @@ export function RegisterAdditionalRooms({
                 id="notes"
                 rows={3}
                 value={notes}
-                onChange={(event) => setNotes(event.target.value)}
+                onChange={(event) => reset(setNotes)(event.target.value)}
                 className={cn(fieldInput, "h-auto resize-none py-2.5")}
               />
             </div>
@@ -349,7 +324,8 @@ export function RegisterAdditionalRooms({
           <section className="rounded-xl border border-brand-500/15 bg-brand-50/70 p-4 sm:p-5">
             <h2 className="text-lg font-bold text-ink">Room Type Summary</h2>
             <TypePhoto
-              photo={selectedDetails?.photos[0]}
+              url={offerImages(selected)[0]?.url}
+              alt={offerName(selected)}
               sizes="300px"
               className="mt-3 aspect-[16/10] w-full rounded-lg"
             />
@@ -366,6 +342,17 @@ export function RegisterAdditionalRooms({
               ]}
             />
           </section>
+          {preview && preview.taken.length ? (
+            <Note tone="warning" title="Already registered">
+              {formatRoomRanges(preview.taken)}
+            </Note>
+          ) : null}
+          {preview && preview.overLimit ? (
+            <Note tone="warning" title="Over approved limit">
+              {plural(count, "room")} would exceed the approved quantity.
+            </Note>
+          ) : null}
+          <FormAlert error={check.error ?? save.error} />
           <Note tone="info" title="Housekeeping assessment">
             {eligibility}
           </Note>
@@ -383,18 +370,28 @@ export function RegisterAdditionalRooms({
             <button
               type="button"
               onClick={submit}
-              disabled={pending}
+              disabled={
+                pending ||
+                !names.length ||
+                names.length > batchLimit ||
+                blocked ||
+                (preview !== null && !count) ||
+                !workspace.can("inventory.write")
+              }
               aria-busy={pending || undefined}
               className={cn(
                 primaryButton,
-                "h-10 min-w-[140px] px-4 text-[13px] disabled:bg-brand-500",
+                "h-10 min-w-[140px] px-4 text-[13px]",
+                pending && "disabled:bg-brand-500",
               )}
             >
               {pending ? (
                 <LoaderCircle
                   className="size-4 animate-spin"
-                  aria-label="Registering rooms"
+                  aria-label="Loading"
                 />
+              ) : !preview ? (
+                "Preview rooms"
               ) : count ? (
                 `Register ${plural(count, "room")}`
               ) : (
@@ -408,24 +405,22 @@ export function RegisterAdditionalRooms({
   );
 }
 
-export function RoomsRegistered({
-  propertyId,
-  roomTypes,
-}: {
-  propertyId: string;
-  roomTypes: ApprovedRoomType[];
-}) {
+export function RoomsRegistered({ propertyId }: { propertyId: string }) {
   const searchParams = useSearchParams();
-  const batch = useRegistrationBatch(propertyId, searchParams.get("batch"));
-  const list = useRoomTypeList(propertyId, roomTypes);
-  const rooms = useRegisteredRooms(propertyId);
+  const typeId = searchParams.get("type") ?? "";
+  const names = (searchParams.get("rooms") ?? "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  const offer = useOffer(typeId);
+  const progress = useSetupProgress();
   const roomsHref = `/properties/${propertyId}/rooms`;
+  const batch = typeId && names.length ? { names } : null;
 
   if (!batch) {
     return (
       <div className="flex flex-1 flex-col px-4 pt-5 pb-10 sm:px-6">
         <Breadcrumb
-          separator="slash"
           items={[
             { label: "Rooms & Inventory", href: roomsHref },
             { label: "Rooms registered" },
@@ -452,8 +447,17 @@ export function RoomsRegistered({
     );
   }
 
-  const typeName =
-    list.find((item) => item.id === batch.roomTypeId)?.name ?? "";
+  if (offer.error)
+    return (
+      <LoadError
+        error={offer.error}
+        onRetry={() => offer.refetch()}
+        retrying={offer.isFetching}
+      />
+    );
+  if (!offer.data) return <PageSpinner />;
+
+  const typeName = offerName(offer.data);
   const count = batch.names.length;
   const sorted = [...batch.names].sort(compareRoomNames);
   const word = numberWords[count] ?? String(count);
@@ -461,7 +465,6 @@ export function RoomsRegistered({
   return (
     <div className="flex flex-1 flex-col px-4 pt-5 pb-10 sm:px-6">
       <Breadcrumb
-        separator="slash"
         items={[
           { label: "Rooms & Inventory", href: roomsHref },
           { label: "Rooms registered" },
@@ -498,16 +501,16 @@ export function RoomsRegistered({
               },
               {
                 label: `${typeName} registered`,
-                value: rooms.filter(
-                  (room) => room.roomTypeId === batch.roomTypeId,
-                ).length,
+                value: offer.data.registered,
               },
-              { label: "Total registered rooms", value: rooms.length },
+              {
+                label: "Total registered rooms",
+                value: progress.data ? progress.data.inventory.registered : "—",
+              },
               {
                 label: "Room condition",
                 value: <Pill tone="amber">Not assessed</Pill>,
               },
-              { label: "Activity", value: "Recorded" },
             ]}
           />
         </section>

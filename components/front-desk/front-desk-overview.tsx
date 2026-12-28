@@ -5,7 +5,6 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   BedDouble,
-  BrushCleaning,
   CalendarCheck,
   CalendarDays,
   ChevronRight,
@@ -13,7 +12,6 @@ import {
   Clock,
   ConciergeBell,
   Info,
-  LogOut,
   Plus,
   TriangleAlert,
   User,
@@ -21,81 +19,74 @@ import {
   Wallet,
   type LucideIcon,
 } from "lucide-react";
-import {
-  activeArrivals,
-  bookedLabel,
-  deskCounts,
-  deskOverview,
-  fullDay,
-  readinessOf,
-  shiftKey,
-  stampLabel,
-  statusOf,
-  type Arrival,
-  type DeskData,
-} from "@/lib/data/front-desk";
-import { useDeskData, useDeskPreview } from "@/lib/front-desk/front-desk-store";
-import { useToday } from "@/lib/rooms/registration-store";
-import { cn } from "@/lib/utils/cn";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { LoadError } from "@/components/ui/load-error";
 import { PageSpinner } from "@/components/ui/page-spinner";
+import type { DeskActivity, DeskOverview } from "@/lib/api/front-desk";
+import {
+  byArrivalTime,
+  clock,
+  fullDay,
+  groupByReservation,
+  offerLabel,
+  stamp,
+  stayRange,
+} from "@/lib/front-desk/format";
+import { useDayList, useDeskOverview } from "@/lib/front-desk/queries";
+import { cn } from "@/lib/utils/cn";
 import { DeskModalHost, type DeskModal } from "./desk-modals";
 import {
-  ArrivalPill,
   ArrowButton,
   ArrowLink,
   Breadcrumb,
   DataTable,
-  DatePicker,
-  DeskPreviewBar,
   EmptyState,
   IconCircle,
   Kpi,
   Pill,
   SectionCard,
+  StatusPill,
   deskHrefs,
   focusRing,
   primaryAction,
   secondaryAction,
-  type Tone,
 } from "./front-desk-parts";
 
-export function FrontDeskOverview({ propertyId }: { propertyId: string }) {
-  const today = useToday();
-  const data = useDeskData();
-  const preview = useDeskPreview();
-  if (!today || !data) return <PageSpinner />;
-  return (
-    <OverviewView
-      propertyId={propertyId}
-      today={today}
-      data={data}
-      state={preview.overview}
-    />
-  );
+export function FrontDeskOverview() {
+  const overview = useDeskOverview(true);
+  if (overview.error && !overview.data) {
+    return (
+      <LoadError
+        error={overview.error}
+        onRetry={() => overview.refetch()}
+        retrying={overview.isFetching}
+      />
+    );
+  }
+  if (!overview.data) return <PageSpinner />;
+  return <OverviewView data={overview.data} />;
 }
 
-function OverviewView({
-  propertyId,
-  today,
-  data,
-  state,
-}: {
-  propertyId: string;
-  today: string;
-  data: DeskData;
-  state: "initial" | "quiet" | "operating";
-}) {
+function OverviewView({ data }: { data: DeskOverview }) {
   const router = useRouter();
-  const hrefs = deskHrefs(propertyId);
-  const [date, setDate] = useState(today);
+  const { routeKey, property, can } = useWorkspace();
+  const hrefs = deskHrefs(routeKey);
   const [modal, setModal] = useState<DeskModal>(null);
-  const operating = state === "operating";
-  const counts = deskCounts(data);
-  const shortlet = data.type === "shortlet";
+  const initial = property.dashboardStage === "SETUP";
+  const { totals } = data;
+  const operating =
+    !initial &&
+    (totals.expectedArrivals > 0 ||
+      totals.expectedDepartures > 0 ||
+      totals.inHouse > 0 ||
+      data.arrivals.length > 0 ||
+      data.departures.length > 0);
 
-  const viewArrivals = (typeId?: string) => {
+  const viewArrivals = (offer?: string) => {
     router.push(
-      typeId ? `${hrefs.arrivals}?type=${typeId}&pending=1` : hrefs.arrivals,
+      offer
+        ? `${hrefs.arrivals}?offer=${encodeURIComponent(offer)}&pending=1`
+        : hrefs.arrivals,
     );
   };
 
@@ -119,63 +110,69 @@ function OverviewView({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <DatePicker
-            today={today}
-            value={date}
-            onChange={setDate}
-            style={operating ? "short" : "long"}
-          />
-          <Link href={hrefs.newReservation} className={primaryAction}>
-            <Plus className="size-4" aria-hidden="true" />
-            New reservation
-          </Link>
+          <span className="flex h-10 items-center gap-2 rounded-lg border border-line bg-surface px-3 text-[13px] font-medium text-ink">
+            <CalendarDays
+              className="size-4 text-ink-muted"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+            Today, {fullDay(data.date)}
+          </span>
+          {can("reservations.write") ? (
+            <Link href={hrefs.newReservation} className={primaryAction}>
+              <Plus className="size-4" aria-hidden="true" />
+              New reservation
+            </Link>
+          ) : null}
         </div>
       </div>
 
       {operating ? (
-        <Operating
-          propertyId={propertyId}
-          today={today}
-          data={data}
-          shortlet={shortlet}
-          counts={counts}
-          onModal={setModal}
-        />
+        <Operating data={data} onModal={setModal} />
       ) : (
-        <Quiet
-          propertyId={propertyId}
-          today={today}
-          initial={state === "initial"}
-          ready={counts.ready}
-        />
+        <Quiet data={data} initial={initial} />
       )}
 
       <DeskModalHost
-        propertyId={propertyId}
-        today={today}
-        data={data}
+        today={data.date}
         modal={modal}
         onChange={setModal}
         onViewArrivals={viewArrivals}
       />
-      <DeskPreviewBar page="overview" />
     </div>
   );
 }
 
-function Quiet({
-  propertyId,
-  today,
-  initial,
-  ready,
+function ActivityTable({
+  rows,
+  minWidth = 640,
 }: {
-  propertyId: string;
-  today: string;
-  initial: boolean;
-  ready: number;
+  rows: DeskActivity[];
+  minWidth?: number;
 }) {
-  const hrefs = deskHrefs(propertyId);
-  const yesterday = shiftKey(today, -1);
+  return (
+    <DataTable
+      minWidth={minWidth}
+      head={["Date & time", "Activity", "Details", "Performed by"]}
+      rows={rows.map((entry) => ({
+        key: entry.id,
+        cells: [
+          <DateCell key="d" text={stamp(entry.occurredAt)} />,
+          <span key="a" className="font-semibold">
+            {entry.title}
+          </span>,
+          entry.description ?? "—",
+          entry.actorName ?? "—",
+        ],
+      }))}
+    />
+  );
+}
+
+function Quiet({ data, initial }: { data: DeskOverview; initial: boolean }) {
+  const { routeKey } = useWorkspace();
+  const hrefs = deskHrefs(routeKey);
+  const ready = data.totals.readyRooms;
   return (
     <>
       <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -183,7 +180,7 @@ function Quiet({
           icon={ConciergeBell}
           tone="blue"
           label="Expected Arrivals"
-          value="0"
+          value={String(data.totals.expectedArrivals)}
           caption={
             initial
               ? "Guests scheduled to arrive today."
@@ -194,7 +191,7 @@ function Quiet({
           icon={Users}
           tone="purple"
           label="Expected Departures"
-          value="0"
+          value={String(data.totals.expectedDepartures)}
           caption={
             initial
               ? "Guests scheduled to depart today."
@@ -205,7 +202,7 @@ function Quiet({
           icon={User}
           tone="green"
           label="In-house Guests"
-          value="0"
+          value={String(data.totals.inHouse)}
           caption={
             initial
               ? "Guests currently staying at your property."
@@ -216,7 +213,7 @@ function Quiet({
           icon={BedDouble}
           tone="amber"
           label="Rooms Ready"
-          value={initial ? "0" : String(ready)}
+          value={String(ready)}
           caption={
             initial
               ? "Rooms cleaned and ready for new arrivals."
@@ -260,7 +257,7 @@ function Quiet({
               <EmptyState
                 icon={CalendarCheck}
                 title="No arrivals or departures today"
-                description="Your rooms are ready. Upcoming bookings can be reviewed in Reservations."
+                description="Upcoming bookings can be reviewed in Reservations."
                 action={
                   <Link href={hrefs.reservations} className={secondaryAction}>
                     View upcoming reservations
@@ -269,59 +266,20 @@ function Quiet({
               />
             </SectionCard>
             <SectionCard title="Front desk alerts">
-              <div className="flex flex-1 flex-col items-center justify-center py-6 text-center">
-                <IconCircle icon={CircleCheck} tone="green" size="xl" />
-                <p className="mt-4 text-lg font-bold text-ink">
-                  You&apos;re all caught up
-                </p>
-                <p className="mt-1 text-[13px] text-ink-muted">
-                  No operational issues need attention.
-                </p>
-              </div>
+              <Alerts data={data} />
             </SectionCard>
           </div>
-          <SectionCard title="Recent activity" className="mt-4">
-            <DataTable
-              minWidth={640}
-              head={["Date & time", "Activity", "Details", "Performed by"]}
-              rows={[
-                {
-                  key: "out",
-                  cells: [
-                    <DateCell
-                      key="d"
-                      text={`${fullDay(yesterday)}, 11:20 am`}
-                    />,
-                    <ActivityCell
-                      key="a"
-                      icon={LogOut}
-                      tone="green"
-                      text="Guest checked out"
-                    />,
-                    "Room 305 • Mr. Tunde Okafor",
-                    "Emeka",
-                  ],
-                },
-                {
-                  key: "hk",
-                  cells: [
-                    <DateCell
-                      key="d"
-                      text={`${fullDay(yesterday)}, 11:28 am`}
-                    />,
-                    <ActivityCell
-                      key="a"
-                      icon={BrushCleaning}
-                      tone="blue"
-                      text="Room handed to Housekeeping"
-                    />,
-                    "Room 305 • Set to Clean",
-                    "Femi",
-                  ],
-                },
-              ]}
-            />
-          </SectionCard>
+          {data.recentActivity.length > 0 ? (
+            <SectionCard
+              title="Recent activity"
+              action={
+                <ArrowLink href={hrefs.history}>View all history</ArrowLink>
+              }
+              className="mt-4"
+            >
+              <ActivityTable rows={data.recentActivity.slice(0, 5)} />
+            </SectionCard>
+          ) : null}
         </>
       )}
     </>
@@ -341,98 +299,106 @@ function DateCell({ text }: { text: string }) {
   );
 }
 
-function ActivityCell({
-  icon,
-  tone,
-  text,
-}: {
-  icon: LucideIcon;
-  tone: Tone;
-  text: string;
-}) {
+const alertStyles: Record<
+  string,
+  { icon: LucideIcon; color: string; highlight?: boolean }
+> = {
+  UNASSIGNED_ARRIVALS: {
+    icon: TriangleAlert,
+    color: "text-danger",
+    highlight: true,
+  },
+  OVERDUE_DEPARTURES: { icon: Clock, color: "text-[#d27b14]" },
+  UNRESOLVED_ARRIVALS: { icon: User, color: "text-brand-500" },
+  OUTSTANDING_BALANCES: { icon: Wallet, color: "text-[#d27b14]" },
+};
+
+function Alerts({ data }: { data: DeskOverview }) {
+  const { routeKey } = useWorkspace();
+  const hrefs = deskHrefs(routeKey);
+  if (data.alerts.length === 0) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center py-6 text-center">
+        <IconCircle icon={CircleCheck} tone="green" size="xl" />
+        <p className="mt-4 text-lg font-bold text-ink">
+          You&apos;re all caught up
+        </p>
+        <p className="mt-1 text-[13px] text-ink-muted">
+          No operational issues need attention.
+        </p>
+      </div>
+    );
+  }
+  const hrefFor = (type: string) => {
+    if (type === "OVERDUE_DEPARTURES")
+      return `${hrefs.departures}?review=overdue`;
+    if (type.includes("DEPARTURE")) return hrefs.departures;
+    if (type.includes("BALANCE")) return hrefs.outstanding;
+    if (type.includes("ARRIVAL")) return hrefs.arrivals;
+    return hrefs.frontDesk;
+  };
   return (
-    <span className="flex items-center gap-2 font-semibold">
-      <IconCircle icon={icon} tone={tone} size="sm" />
-      {text}
-    </span>
+    <ul className="flex flex-col gap-2">
+      {data.alerts.map((alert, index) => {
+        const style = alertStyles[alert.type] ?? {
+          icon: Info,
+          color: "text-brand-500",
+        };
+        return (
+          <li key={`${alert.type}-${index}`}>
+            <Link
+              href={hrefFor(alert.type)}
+              className={cn(
+                "flex items-center gap-3 rounded-lg px-3 py-2.5 transition-colors",
+                style.highlight
+                  ? "bg-[#fef3e6] hover:bg-[#fde9d1]"
+                  : "bg-[#f2f4f7] hover:bg-[#e9edf2]",
+                focusRing,
+              )}
+            >
+              <style.icon
+                className={cn("size-5 shrink-0", style.color)}
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+              <span className="min-w-0 flex-1">
+                <span className="block text-[13px] font-semibold text-ink">
+                  {alert.message}
+                </span>
+              </span>
+              <ChevronRight
+                className="size-4 shrink-0 text-ink-muted"
+                aria-hidden="true"
+              />
+            </Link>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
 function Operating({
-  propertyId,
-  today,
   data,
-  shortlet,
-  counts,
   onModal,
 }: {
-  propertyId: string;
-  today: string;
-  data: DeskData;
-  shortlet: boolean;
-  counts: ReturnType<typeof deskCounts>;
+  data: DeskOverview;
   onModal: (modal: DeskModal) => void;
 }) {
-  const hrefs = deskHrefs(propertyId);
-  const arrivals = activeArrivals(data);
-  const featured =
-    data.type === "hotel"
-      ? ["RES-1047", "RES-1049", "RES-1048"]
-          .map((ref) => arrivals.find((item) => item.reference === ref))
-          .filter((item): item is Arrival => Boolean(item))
-      : arrivals.slice(0, 3);
-  const risk = readinessOf(data).filter((row) => row.atRisk > 0);
-  const atRisk = risk.reduce((sum, row) => sum + row.atRisk, 0);
-  const word = shortlet ? "unit" : "room";
-
-  const alerts: {
-    key: string;
-    icon: LucideIcon;
-    color: string;
-    title: string;
-    detail?: string;
-    href: string;
-    highlight?: boolean;
-  }[] = [
-    ...(atRisk > 0
-      ? [
-          {
-            key: "risk",
-            icon: TriangleAlert,
-            color: "text-danger",
-            title: `${atRisk} ${word} stay${atRisk === 1 ? "" : "s"} at risk`,
-            detail: `${risk.map((row) => row.type.name).join(", ")} · Insufficient Ready capacity`,
-            href: `${hrefs.arrivals}?type=${risk[0].type.id}&pending=1`,
-            highlight: true,
-          },
-        ]
-      : []),
-    {
-      key: "overdue",
-      icon: Clock,
-      color: "text-[#d27b14]",
-      title: "2 overdue departures",
-      href: hrefs.departures,
-    },
-    ...(data.unresolved
-      ? [
-          {
-            key: "unresolved",
-            icon: User,
-            color: "text-brand-500",
-            title: "1 unresolved arrival from yesterday",
-            href: `${hrefs.arrivals}?review=overdue`,
-          },
-        ]
-      : []),
-    {
-      key: "balances",
-      icon: Wallet,
-      color: "text-[#d27b14]",
-      title: "3 departures with balances due",
-      href: hrefs.outstanding,
-    },
-  ];
+  const { routeKey, property, can } = useWorkspace();
+  const hrefs = deskHrefs(routeKey);
+  const inHouse = useDayList("in-house", data.date);
+  const shortlet = property.propertyKind === "SHORTLET";
+  const arrivals = groupByReservation(data.arrivals).sort(byArrivalTime);
+  const checkedIn = data.arrivals.filter(
+    (row) => row.status === "CHECKED_IN",
+  ).length;
+  const checkedOut = data.departures.filter(
+    (row) => row.status === "CHECKED_OUT",
+  ).length;
+  const occupied = inHouse.data
+    ? inHouse.data.filter((row) => row.assignedRoom).length
+    : null;
 
   return (
     <>
@@ -441,30 +407,38 @@ function Operating({
           icon={User}
           tone="blue"
           label="Expected arrivals"
-          value={String(counts.expected)}
-          caption={`${counts.checkedIn} checked in · ${counts.pending} pending`}
+          value={String(data.totals.expectedArrivals)}
+          caption={`${checkedIn} checked in · ${Math.max(
+            0,
+            data.arrivals.length - checkedIn,
+          )} pending`}
         />
         <Kpi
           icon={Clock}
           tone="blue"
           label="Expected departures"
-          value={String(deskOverview.departuresExpected)}
-          caption={`${deskOverview.departuresDone} checked out · ${
-            deskOverview.departuresExpected - deskOverview.departuresDone
-          } pending`}
+          value={String(data.totals.expectedDepartures)}
+          caption={`${checkedOut} checked out · ${Math.max(
+            0,
+            data.departures.length - checkedOut,
+          )} pending`}
         />
         <Kpi
           icon={User}
           tone="green"
           label="In-house guests"
-          value={String(deskOverview.inHouseGuests)}
-          caption={`Across ${deskOverview.occupiedRooms} occupied rooms`}
+          value={String(data.totals.inHouse)}
+          caption={
+            occupied === null
+              ? undefined
+              : `Across ${occupied} occupied ${shortlet ? "unit" : "room"}${occupied === 1 ? "" : "s"}`
+          }
         />
         <Kpi
           icon={BedDouble}
           tone="green"
           label={shortlet ? "Units ready" : "Rooms ready"}
-          value={String(counts.ready)}
+          value={String(data.totals.readyRooms)}
           action={
             <ArrowButton
               onClick={() => onModal({ kind: "readiness" })}
@@ -482,98 +456,72 @@ function Operating({
           action={<ArrowLink href={hrefs.arrivals}>View all</ArrowLink>}
         >
           <DataTable
-            minWidth={560}
+            minWidth={640}
             head={[
               "Guest / ref",
               shortlet ? "Booked unit" : "Room type",
+              "Stay",
               "Expected arrival",
               "Status",
               "Action",
             ]}
-            rows={featured.map((arrival) => {
-              const status = statusOf(arrival);
-              const done = arrival.stays.filter((s) => s.checkedIn).length;
+            rows={arrivals.slice(0, 5).map((group) => {
+              const done = group.rows.filter(
+                (row) => row.status === "CHECKED_IN",
+              ).length;
+              const all = done === group.rows.length;
               return {
-                key: arrival.reference,
+                key: group.reservationId,
                 cells: [
-                  `${arrival.guest} · ${arrival.reference}`,
-                  bookedLabel(data, arrival).split(" · Room")[0],
-                  arrival.arrival,
-                  <ArrivalPill
-                    key="s"
-                    status={status}
-                    short
-                    partial={`${done} of ${arrival.stays.length} checked in`}
-                  />,
-                  status === "checked-in" ? (
-                    <ArrowLink
-                      key="a"
-                      href={hrefs.reservation(arrival.reference)}
-                    >
+                  `${group.guestName} · ${group.reference}`,
+                  offerLabel(group.rows),
+                  stayRange(
+                    group.rows[0].checkInDate,
+                    group.rows[0].checkOutDate,
+                  ),
+                  clock(group.expectedArrivalTime),
+                  group.rows.length > 1 && done > 0 && !all ? (
+                    <Pill key="s" tone="blue">
+                      {done} of {group.rows.length} checked in
+                    </Pill>
+                  ) : (
+                    <StatusPill
+                      key="s"
+                      status={group.rows[0].status}
+                      label={group.rows[0].statusLabel ?? undefined}
+                    />
+                  ),
+                  all ? (
+                    <ArrowLink key="a" href={hrefs.stay(group.rows[0].stayId)}>
                       View stay
                     </ArrowLink>
-                  ) : (
+                  ) : can("frontdesk.write") ? (
                     <ArrowButton
                       key="a"
                       onClick={() =>
-                        onModal({
-                          kind: "check-in",
-                          reference: arrival.reference,
-                          mode:
-                            status === "unconfirmed" ? "status" : "check-in",
-                        })
+                        onModal({ kind: "check-in", rows: group.rows })
                       }
                     >
-                      {status === "partial"
-                        ? "Continue check-in"
-                        : status === "unconfirmed"
-                          ? "Check status"
-                          : "Check in"}
+                      {done > 0 ? "Continue check-in" : "Check in"}
                     </ArrowButton>
+                  ) : (
+                    <ArrowLink key="a" href={hrefs.stay(group.rows[0].stayId)}>
+                      View stay
+                    </ArrowLink>
                   ),
                 ],
               };
             })}
+            empty={
+              <p className="py-6 text-center text-[13px] text-ink-muted">
+                No arrivals expected today.
+              </p>
+            }
           />
         </SectionCard>
 
         <SectionCard title="Front desk alerts">
-          <ul className="flex flex-col gap-2">
-            {alerts.map((alert) => (
-              <li key={alert.key}>
-                <Link
-                  href={alert.href}
-                  className={cn(
-                    "flex items-center gap-3 rounded-lg px-3 py-2.5 transition-colors",
-                    alert.highlight
-                      ? "bg-[#fef3e6] hover:bg-[#fde9d1]"
-                      : "bg-[#f2f4f7] hover:bg-[#e9edf2]",
-                    focusRing,
-                  )}
-                >
-                  <alert.icon
-                    className={cn("size-5 shrink-0", alert.color)}
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-[13px] font-semibold text-ink">
-                      {alert.title}
-                    </span>
-                    {alert.detail ? (
-                      <span className="block text-[11px] text-ink-subtle">
-                        {alert.detail}
-                      </span>
-                    ) : null}
-                  </span>
-                  <ChevronRight
-                    className="size-4 shrink-0 text-ink-muted"
-                    aria-hidden="true"
-                  />
-                </Link>
-              </li>
-            ))}
-          </ul>
+          <Alerts data={data} />
         </SectionCard>
       </div>
 
@@ -585,36 +533,59 @@ function Operating({
           <DataTable
             minWidth={420}
             head={["Guest", "Room", "Expected departure", "Status"]}
-            rows={deskOverview.departures.map((row) => ({
-              key: row.guest,
+            rows={data.departures.slice(0, 5).map((row) => ({
+              key: row.stayId,
               cells: [
-                row.guest,
-                row.room,
-                row.time,
-                <Pill key="s" tone="red">
-                  {row.status}
-                </Pill>,
+                row.guestName,
+                row.assignedRoom?.identifier ?? "—",
+                clock(row.expectedCheckOutTime ?? property.checkOutTime),
+                <StatusPill
+                  key="s"
+                  status={row.status}
+                  label={row.statusLabel ?? undefined}
+                />,
               ],
             }))}
+            empty={
+              <p className="py-6 text-center text-[13px] text-ink-muted">
+                No departures expected today.
+              </p>
+            }
           />
         </SectionCard>
         <SectionCard
           title="In-house guests"
           action={<ArrowLink href={hrefs.inHouse}>View all</ArrowLink>}
         >
-          <DataTable
-            minWidth={420}
-            head={["Guest", "Room", "Room type", "Check-out"]}
-            rows={deskOverview.inHouse.map((row) => ({
-              key: row.guest,
-              cells: [
-                row.guest,
-                row.room,
-                row.type,
-                fullDay(shiftKey(today, row.out)),
-              ],
-            }))}
-          />
+          {inHouse.error ? (
+            <LoadError
+              error={inHouse.error}
+              onRetry={() => inHouse.refetch()}
+              retrying={inHouse.isFetching}
+              className="py-8"
+            />
+          ) : !inHouse.data ? (
+            <PageSpinner />
+          ) : (
+            <DataTable
+              minWidth={420}
+              head={["Guest", "Room", "Room type", "Check-out"]}
+              rows={inHouse.data.slice(0, 5).map((row) => ({
+                key: row.stayId,
+                cells: [
+                  row.guestName,
+                  row.assignedRoom?.identifier ?? "—",
+                  row.offerName,
+                  fullDay(row.checkOutDate),
+                ],
+              }))}
+              empty={
+                <p className="py-6 text-center text-[13px] text-ink-muted">
+                  No guests in-house.
+                </p>
+              }
+            />
+          )}
         </SectionCard>
       </div>
 
@@ -623,26 +594,13 @@ function Operating({
         action={<ArrowLink href={hrefs.history}>View all history</ArrowLink>}
         className="mt-4"
       >
-        <DataTable
-          minWidth={640}
-          head={[
-            "Date & time",
-            "Activity",
-            "Guest / reservation",
-            shortlet ? "Unit" : "Room",
-            "Performed by",
-          ]}
-          rows={data.activity.slice(0, 5).map((entry) => ({
-            key: entry.id,
-            cells: [
-              stampLabel(entry.at),
-              entry.activity,
-              entry.guest,
-              entry.room,
-              entry.by,
-            ],
-          }))}
-        />
+        {data.recentActivity.length > 0 ? (
+          <ActivityTable rows={data.recentActivity.slice(0, 5)} />
+        ) : (
+          <p className="py-6 text-center text-[13px] text-ink-muted">
+            No front desk activity recorded yet.
+          </p>
+        )}
       </SectionCard>
     </>
   );

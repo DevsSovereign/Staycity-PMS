@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   CircleCheck,
   CircleAlert,
@@ -12,20 +12,23 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
+import { LoadError } from "@/components/ui/load-error";
+import { PageSpinner } from "@/components/ui/page-spinner";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import type {
+  IssueQuery,
+  IssueSeverity,
+  IssueStatus,
+} from "@/lib/api/operations";
 import {
+  blockState,
   emptyIssueFilters,
+  formatStamp,
   issueFilterGroups,
-  queryIssues,
-  technicianName,
-  formatReportedAt,
-  type DateReported,
   type IssueFilters,
-  type MaintenanceIssue,
   type RoomBlock,
-} from "@/lib/data/maintenance-issues";
-import { useIssues } from "@/lib/maintenance/issue-store";
+} from "@/lib/maintenance/model";
 import { cn } from "@/lib/utils/cn";
-import { startOfDay } from "@/lib/utils/dates";
 import { Pagination } from "../../reservations/pagination";
 import {
   SeverityPill,
@@ -34,7 +37,11 @@ import {
   ViewButton,
   focusRing,
 } from "../maintenance-parts";
-import { DateReportedMenu } from "./date-reported-menu";
+import {
+  useIssueList,
+  useMaintenanceOverview,
+  useTechnicians,
+} from "../use-maintenance";
 import { IssueFiltersMenu } from "./issue-filters-menu";
 
 const pageSize = 6;
@@ -51,10 +58,11 @@ const columns = [
 ];
 
 const blockTones: Record<RoomBlock, { label: string; className: string }> = {
-  active: { label: "Active", className: "bg-[#fdecec] text-danger" },
-  scheduled: { label: "Scheduled", className: "bg-brand-50 text-brand-600" },
-  released: { label: "Released", className: "bg-success-50 text-success" },
-  none: { label: "None", className: "bg-[#f2f4f7] text-ink-muted" },
+  ACTIVE: { label: "Active", className: "bg-[#fdecec] text-danger" },
+  SCHEDULED: { label: "Scheduled", className: "bg-brand-50 text-brand-600" },
+  RELEASED: { label: "Released", className: "bg-success-50 text-success" },
+  CANCELLED: { label: "None", className: "bg-[#f2f4f7] text-ink-muted" },
+  NONE: { label: "None", className: "bg-[#f2f4f7] text-ink-muted" },
 };
 
 const primaryButton = cn(
@@ -64,24 +72,60 @@ const primaryButton = cn(
 
 const cell = "h-14 px-3 whitespace-nowrap first:pl-4";
 
+const apiStatuses = ["REPORTED", "IN_PROGRESS", "RESOLVED"];
+const apiSeverities = ["LOW", "MEDIUM", "HIGH", "CRITICAL"];
+
+const selected = (value: string) => (value === "all" ? undefined : value);
+
+function serverQuery(filters: IssueFilters, search: string): IssueQuery {
+  return {
+    search: search || undefined,
+    technicianId: selected(filters.technician),
+    blockId: selected(filters.blockId),
+    status: apiStatuses.includes(filters.status)
+      ? (filters.status as IssueStatus)
+      : undefined,
+    severity: apiSeverities.includes(filters.severity)
+      ? (filters.severity as IssueSeverity)
+      : undefined,
+    locationType:
+      filters.location === "SPACE" || filters.location === "FACILITY"
+        ? filters.location
+        : undefined,
+  };
+}
+
 type IssuesViewProps = {
-  propertyId: string;
-  issues: MaintenanceIssue[];
   initialFilters?: IssueFilters;
 };
 
 export function IssuesView({
-  propertyId,
-  issues: initialIssues,
   initialFilters = emptyIssueFilters,
 }: IssuesViewProps) {
-  const issues = useIssues(propertyId, initialIssues);
-  const issuesHref = `/properties/${propertyId}/maintenance/issues`;
+  const { routeKey, can } = useWorkspace();
+  const issuesHref = `/properties/${routeKey}/maintenance/issues`;
   const [search, setSearch] = useState("");
+  const [term, setTerm] = useState("");
   const [filters, setFilters] = useState<IssueFilters>(initialFilters);
-  const [date, setDate] = useState<DateReported>({ preset: "all" });
   const [page, setPage] = useState(1);
-  const [today] = useState(() => startOfDay(new Date()));
+  const overview = useMaintenanceOverview();
+  const roster = useTechnicians();
+  const list = useIssueList({
+    ...serverQuery(filters, term),
+    page,
+    pageSize,
+  });
+
+  useEffect(() => {
+    const timer = setTimeout(() => setTerm(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  const technicianOptions = (roster.data?.technicians ?? []).map((item) => ({
+    value: item.staffIdentityId,
+    label: item.fullName,
+  }));
+  const groups = issueFilterGroups(technicianOptions);
 
   const withFirstPage =
     <T,>(setter: (value: T) => void) =>
@@ -91,22 +135,42 @@ export function IssuesView({
     };
   const changeSearch = withFirstPage(setSearch);
   const changeFilters = withFirstPage(setFilters);
-  const changeDate = withFirstPage(setDate);
 
-  const results = queryIssues(issues, {
-    search,
-    filters,
-    date,
-    today,
-  });
-  const pageCount = Math.max(1, Math.ceil(results.length / pageSize));
+  if (list.isPending || overview.isPending) return <PageSpinner />;
+  if (list.isError || overview.isError) {
+    const error = list.error ?? overview.error;
+    return (
+      <LoadError
+        error={error}
+        onRetry={() => {
+          list.refetch();
+          overview.refetch();
+        }}
+        retrying={list.isFetching || overview.isFetching}
+      />
+    );
+  }
+
+  const pageResults = list.data.items;
+  const resultCount = list.data.total;
+  const pageCount = list.data.totalPages;
   const firstIndex = (page - 1) * pageSize;
-  const pageResults = results.slice(firstIndex, firstIndex + pageSize);
+  const totals = overview.data.totals;
+  const totalIssues = Number(totals?.issues ?? 0);
+  const filtered =
+    Boolean(term) || Object.values(filters).some((value) => value !== "all");
 
-  const count = (status: MaintenanceIssue["status"]) =>
-    issues.filter((issue) => issue.status === status).length;
-
-  const chips = issueFilterGroups.flatMap((group) => {
+  const blockChip =
+    filters.blockId !== "all"
+      ? [
+          {
+            key: "blockId",
+            label: "Room block",
+            remove: () => changeFilters({ ...filters, blockId: "all" }),
+          },
+        ]
+      : [];
+  const groupChips = groups.flatMap((group) => {
     const option = group.options.find(
       (item) => item.value === filters[group.key],
     );
@@ -120,11 +184,12 @@ export function IssuesView({
         ]
       : [];
   });
+  const chips = [...groupChips, ...blockChip];
 
   const clearAll = () => {
     setSearch("");
+    setTerm("");
     setFilters(emptyIssueFilters);
-    setDate({ preset: "all" });
     setPage(1);
   };
 
@@ -134,7 +199,7 @@ export function IssuesView({
         <ol className="flex items-center gap-1.5">
           <li>
             <Link
-              href={`/properties/${propertyId}/maintenance`}
+              href={`/properties/${routeKey}/maintenance`}
               className={cn(
                 "rounded font-semibold text-brand-600 hover:text-brand-700",
                 focusRing,
@@ -159,34 +224,36 @@ export function IssuesView({
             View and manage maintenance issues across your property.
           </p>
         </div>
-        <Link href={`${issuesHref}/new`} className={primaryButton}>
-          <Plus className="size-4" />
-          Report an issue
-        </Link>
+        {can("maintenance.report") ? (
+          <Link href={`${issuesHref}/new`} className={primaryButton}>
+            <Plus className="size-4" />
+            Report an issue
+          </Link>
+        ) : null}
       </header>
 
       <dl className="mt-6 grid grid-cols-2 gap-3 xl:grid-cols-4">
         <StatCard
           label="Total issues"
-          value={issues.length}
+          value={totalIssues}
           icon={FileText}
           tone="bg-brand-50 text-brand-500"
         />
         <StatCard
           label="Reported"
-          value={count("reported")}
+          value={Number(totals?.reported ?? 0)}
           icon={CircleAlert}
           tone="bg-[#fef6e7] text-[#dd900d]"
         />
         <StatCard
           label="In progress"
-          value={count("in-progress")}
+          value={Number(totals?.inProgress ?? 0)}
           icon={Wrench}
           tone="bg-brand-50 text-brand-500"
         />
         <StatCard
           label="Resolved"
-          value={count("resolved")}
+          value={Number(totals?.resolved ?? 0)}
           icon={CircleCheck}
           tone="bg-success-50 text-success"
         />
@@ -227,8 +294,11 @@ export function IssuesView({
             ) : null}
           </label>
           <div className="relative flex gap-2.5">
-            <DateReportedMenu value={date} onChange={changeDate} />
-            <IssueFiltersMenu value={filters} onChange={changeFilters} />
+            <IssueFiltersMenu
+              value={filters}
+              groups={groups}
+              onChange={changeFilters}
+            />
           </div>
         </div>
 
@@ -271,7 +341,7 @@ export function IssuesView({
           </ul>
         ) : null}
 
-        {!issues.length ? (
+        {!resultCount && !filtered ? (
           <div className="flex flex-col items-center px-4 py-12 text-center">
             <span className="relative flex size-20 items-center justify-center rounded-full bg-brand-50 text-brand-500">
               <ClipboardList
@@ -292,15 +362,17 @@ export function IssuesView({
               Report an issue to start tracking maintenance work at your
               property.
             </p>
-            <Link
-              href={`${issuesHref}/new`}
-              className={cn(primaryButton, "mt-5")}
-            >
-              <Plus className="size-4" />
-              Report an issue
-            </Link>
+            {can("maintenance.report") ? (
+              <Link
+                href={`${issuesHref}/new`}
+                className={cn(primaryButton, "mt-5")}
+              >
+                <Plus className="size-4" />
+                Report an issue
+              </Link>
+            ) : null}
           </div>
-        ) : !results.length ? (
+        ) : !resultCount ? (
           <div className="flex flex-col items-center px-4 py-12 text-center">
             <span className="flex size-16 items-center justify-center rounded-full bg-brand-50 text-brand-500">
               <Search
@@ -345,62 +417,71 @@ export function IssuesView({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-line">
-                    {pageResults.map((issue) => (
-                      <tr
-                        key={issue.reference}
-                        className="transition-colors hover:bg-canvas"
-                      >
-                        <td className={cell}>
-                          <span className="block font-semibold text-ink">
-                            {issue.title}
-                          </span>
-                          <span className="block text-[11px] text-ink-muted">
-                            {issue.reference}
-                          </span>
-                        </td>
-                        <td className={cn(cell, "text-ink")}>
-                          {issue.location}
-                        </td>
-                        <td className={cell}>
-                          <SeverityPill value={issue.severity} />
-                        </td>
-                        <td className={cell}>
-                          <StatusPill value={issue.status} />
-                        </td>
-                        <td className={cn(cell, "text-ink")}>
-                          {technicianName(issue.technician)}
-                        </td>
-                        <td className={cell}>
-                          {issue.block ? (
-                            <span
-                              className={cn(
-                                "inline-flex h-6 items-center rounded-full px-2.5 text-[11px] font-semibold",
-                                blockTones[issue.block].className,
-                              )}
-                            >
-                              {blockTones[issue.block].label}
+                    {pageResults.map((issue) => {
+                      const block = blockState(issue);
+                      return (
+                        <tr
+                          key={issue.id}
+                          className="transition-colors hover:bg-canvas"
+                        >
+                          <td className={cell}>
+                            <span className="block font-semibold text-ink">
+                              {issue.title}
                             </span>
-                          ) : (
-                            <span
-                              aria-label="Not applicable"
-                              className="pl-2 text-ink-muted"
-                            >
-                              —
+                            <span className="block text-[11px] text-ink-muted">
+                              {issue.reference}
                             </span>
-                          )}
-                        </td>
-                        <td className={cn(cell, "text-ink")}>
-                          {formatReportedAt(issue.reportedAt)}
-                        </td>
-                        <td className={cell}>
-                          <ViewButton
-                            label="View issue"
-                            description={`View issue ${issue.reference}`}
-                            href={`${issuesHref}/${issue.reference}`}
-                          />
-                        </td>
-                      </tr>
-                    ))}
+                          </td>
+                          <td className={cn(cell, "text-ink")}>
+                            {issue.location}
+                          </td>
+                          <td className={cell}>
+                            <SeverityPill
+                              value={issue.severity}
+                              label={issue.severityLabel}
+                            />
+                          </td>
+                          <td className={cell}>
+                            <StatusPill
+                              value={issue.status}
+                              label={issue.statusLabel}
+                            />
+                          </td>
+                          <td className={cn(cell, "text-ink")}>
+                            {issue.technicianName ?? "Unassigned"}
+                          </td>
+                          <td className={cell}>
+                            {block ? (
+                              <span
+                                className={cn(
+                                  "inline-flex h-6 items-center rounded-full px-2.5 text-[11px] font-semibold",
+                                  blockTones[block].className,
+                                )}
+                              >
+                                {blockTones[block].label}
+                              </span>
+                            ) : (
+                              <span
+                                aria-label="Not applicable"
+                                className="pl-2 text-ink-muted"
+                              >
+                                —
+                              </span>
+                            )}
+                          </td>
+                          <td className={cn(cell, "text-ink")}>
+                            {formatStamp(issue.reportedAt)}
+                          </td>
+                          <td className={cell}>
+                            <ViewButton
+                              label="View issue"
+                              description={`View issue ${issue.reference}`}
+                              href={`${issuesHref}/${issue.id}`}
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -408,7 +489,7 @@ export function IssuesView({
             <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
               <p className="text-[13px] text-ink-muted">
                 Showing {firstIndex + 1}–{firstIndex + pageResults.length} of{" "}
-                {results.length} {results.length === 1 ? "issue" : "issues"}
+                {resultCount} {resultCount === 1 ? "issue" : "issues"}
               </p>
               {pageCount > 1 ? (
                 <Pagination

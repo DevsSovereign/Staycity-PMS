@@ -1,32 +1,33 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useState } from "react";
 import { ArrowRight, CalendarDays, Clock } from "lucide-react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { ModalButton } from "@/components/ui/modal";
-import { SelectMenu } from "@/components/ui/select-menu";
-import {
-  cutOffOptions,
-  defaultRestrictions,
-  earliestOptions,
-  formatCutOff,
-  formatDaysAhead,
-  latestOptions,
-  type BookingRestrictions as Restrictions,
-} from "@/lib/data/property-setup";
-import { emptyRate, formatNights } from "@/lib/data/room-rates";
-import type { ApprovedRoomType } from "@/lib/data/room-registration";
-import { useRoomTypeRates } from "@/lib/rooms/rates-store";
-import {
-  saveRestrictions,
-  useSavedRestrictions,
-} from "@/lib/rooms/setup-store";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { fieldError } from "@/lib/api/errors";
+import type { BookingRules } from "@/lib/api/rates";
 import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
-import { wait } from "@/lib/utils/wait";
+import { FormAlert } from "../ui/form-alert";
+import { LoadError } from "../ui/load-error";
+import { ModalButton, modalFieldClasses } from "../ui/modal";
+import { PageSpinner } from "../ui/page-spinner";
+import { SelectMenu } from "../ui/select-menu";
 import { focusRing } from "../maintenance/maintenance-parts";
-import { rateStatus } from "./rates-restrictions";
+import {
+  MinimumStayField,
+  useCutOffOptions,
+  useSaveBookingRules,
+  useWindowOptions,
+} from "./booking-rules";
+import {
+  Loading,
+  formatCutOff,
+  nightsWord,
+  useBookingRules,
+  useOpeningRates,
+} from "./pricing-parts";
+import { openingName, rateStatus } from "./rates-restrictions";
 import {
   BackLink,
   RoomTypePhoto,
@@ -39,11 +40,17 @@ const hintClasses = "text-xs text-ink-muted";
 const selectClasses = "[&>button]:h-10";
 const sameDayEarliest = "Today if booked before the cut-off";
 
-const effectiveFormat = new Intl.DateTimeFormat("en-GB", {
-  day: "numeric",
-  month: "short",
-  timeZone: "Africa/Lagos",
-});
+function daysAhead(days: number) {
+  return `${days} ${days === 1 ? "day" : "days"} ahead`;
+}
+
+function ErrorText({ message }: { message?: string }) {
+  return message ? (
+    <p role="alert" className="mt-1 text-xs text-danger">
+      {message}
+    </p>
+  ) : null;
+}
 
 function SameDayOffNotice() {
   return (
@@ -53,7 +60,7 @@ function SameDayOffNotice() {
         strokeWidth={1.75}
         aria-hidden="true"
       />
-      Same-day arrivals are unavailable on Marketplace.
+      Same-day arrivals are unavailable.
     </p>
   );
 }
@@ -73,65 +80,58 @@ function SectionHeading({
   );
 }
 
-function MinimumStayCard({
-  propertyId,
-  roomTypes,
-}: {
-  propertyId: string;
-  roomTypes: ApprovedRoomType[];
-}) {
-  const rates = useRoomTypeRates(propertyId);
+function MinimumStayCard() {
+  const { routeKey } = useWorkspace();
+  const opening = useOpeningRates();
   return (
     <section className="rounded-xl border border-line bg-surface p-4 sm:p-5">
       <h2 className="text-lg font-bold text-ink">Minimum stay by room type</h2>
       <p className="mt-0.5 text-xs text-ink-muted">
         Change each room type&apos;s rule in Room type pricing.
       </p>
-      <ul className="mt-4 border-t border-line">
-        {roomTypes.map((type) => {
-          const rate = rates[type.id] ?? emptyRate;
-          const status = rateStatus(rate);
-          const proposal = rate.proposal;
-          return (
-            <li
-              key={type.id}
-              className="flex items-center gap-3 border-b border-line py-3"
-            >
-              <RoomTypePhoto
-                name={type.name}
-                sizes="48px"
-                className="h-[30px] w-[42px] shrink-0 rounded-md"
-              />
-              <p className="min-w-0 flex-1 truncate text-[13px] font-semibold text-ink">
-                {type.name}
-              </p>
-              {status === "confirmed" && rate.confirmed ? (
-                <p className="text-[13px] font-semibold text-ink">
-                  {formatNights(rate.confirmed.minStay)}
+      {opening.error ? (
+        <LoadError
+          error={opening.error}
+          onRetry={() => opening.refetch()}
+          retrying={opening.isFetching}
+          className="py-8"
+        />
+      ) : opening.isPending ? (
+        <PageSpinner />
+      ) : (
+        <ul className="mt-4 border-t border-line">
+          {opening.data.rates.map((rate) => {
+            const status = rateStatus(rate, opening.data);
+            const minStay = rate.bookingRules?.minStayNights;
+            return (
+              <li
+                key={rate.offerId}
+                className="flex items-center gap-3 border-b border-line py-3"
+              >
+                <RoomTypePhoto
+                  name={openingName(rate)}
+                  sizes="48px"
+                  className="h-[30px] w-[42px] shrink-0 rounded-md"
+                />
+                <p className="min-w-0 flex-1 truncate text-[13px] font-semibold text-ink">
+                  {openingName(rate)}
                 </p>
-              ) : status === "approved" && proposal ? (
-                <div className="text-right">
+                {minStay && status !== "needs" ? (
                   <p className="text-[13px] font-semibold text-ink">
-                    {formatNights(proposal.minStay)}
+                    {nightsWord(minStay)}
                   </p>
-                  {proposal.effectiveFrom ? (
-                    <p className="text-[11px] text-ink-muted">
-                      From{" "}
-                      {effectiveFormat.format(new Date(proposal.effectiveFrom))}
-                    </p>
-                  ) : null}
-                </div>
-              ) : (
-                <p className="text-[13px] font-semibold text-[#b25e09]">
-                  To confirm
-                </p>
-              )}
-            </li>
-          );
-        })}
-      </ul>
+                ) : (
+                  <p className="text-[13px] font-semibold text-[#b25e09]">
+                    To confirm
+                  </p>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
       <Link
-        href={`/properties/${propertyId}/rooms/rates`}
+        href={`/properties/${routeKey}/rooms/rates`}
         className={cn(
           "mt-6 ml-auto flex w-fit items-center gap-1.5 rounded text-xs font-semibold text-brand-600 hover:text-brand-700",
           focusRing,
@@ -144,7 +144,7 @@ function MinimumStayCard({
   );
 }
 
-function SavedRestrictions({ restrictions }: { restrictions: Restrictions }) {
+function SavedRestrictions({ rules }: { rules: BookingRules }) {
   return (
     <section className="rounded-xl border border-line bg-surface p-4 sm:p-5">
       <div className="flex items-start justify-between gap-4">
@@ -155,22 +155,23 @@ function SavedRestrictions({ restrictions }: { restrictions: Restrictions }) {
         <span
           className={cn(
             "inline-flex h-6 shrink-0 items-center rounded-full px-2.5 text-[11px] font-semibold",
-            restrictions.sameDay
+            rules.sameDayBookingAllowed
               ? "bg-success-50 text-success"
               : "bg-[#f2f4f7] text-ink-muted",
           )}
         >
-          {restrictions.sameDay ? "Enabled" : "Disabled"}
+          {rules.sameDayBookingAllowed ? "Enabled" : "Disabled"}
         </span>
       </div>
-      {restrictions.sameDay ? (
+      {rules.sameDayBookingAllowed ? (
         <div className="mt-4">
           <p className="text-xs font-semibold text-ink">
             Same-day booking cut-off
           </p>
           <p className="mt-2 text-lg font-bold text-ink">
-            {formatCutOff(restrictions.cutOff)} WAT
+            {formatCutOff(rules.sameDayCutOffTime)}
           </p>
+          <p className={cn(hintClasses, "mt-1")}>{rules.timezone}</p>
           <p className={cn(hintClasses, "mt-4")}>
             Only eligible Ready rooms can be booked for arrival today.
           </p>
@@ -190,21 +191,25 @@ function SavedRestrictions({ restrictions }: { restrictions: Restrictions }) {
               Earliest check-in
             </dt>
             <dd className="mt-1.5 text-sm font-bold text-ink">
-              {restrictions.sameDay
-                ? sameDayEarliest
-                : formatDaysAhead(restrictions.earliestDays)}
+              {rules.sameDayBookingAllowed ? sameDayEarliest : "Tomorrow"}
             </dd>
           </div>
           <div>
             <dt className="text-xs font-semibold text-ink">Latest check-in</dt>
             <dd className="mt-1.5 text-sm font-bold text-ink">
-              {formatDaysAhead(restrictions.latestDays)}
+              {daysAhead(rules.advanceWindowDays)}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-xs font-semibold text-ink">Minimum stay</dt>
+            <dd className="mt-1.5 text-sm font-bold text-ink">
+              {nightsWord(rules.minimumStayNights)}
             </dd>
           </div>
         </dl>
         <p className={cn(hintClasses, "mt-4")}>
-          These rules apply to new bookings. Existing reservations keep their
-          agreed terms.
+          These rules apply to new bookings from every source. Existing
+          reservations keep their agreed terms.
         </p>
       </div>
     </section>
@@ -213,17 +218,22 @@ function SavedRestrictions({ restrictions }: { restrictions: Restrictions }) {
 
 function RestrictionsForm({
   initial,
+  error,
+  pending,
   onCancel,
   onSave,
 }: {
-  initial: Restrictions;
+  initial: BookingRules;
+  error: unknown;
+  pending: boolean;
   onCancel: () => void;
-  onSave: (restrictions: Restrictions) => Promise<void>;
+  onSave: (rules: BookingRules) => void;
 }) {
   const [draft, setDraft] = useState(initial);
-  const [pending, startTransition] = useTransition();
-  const set = (change: Partial<Restrictions>) =>
+  const set = (change: Partial<BookingRules>) =>
     setDraft((current) => ({ ...current, ...change }));
+  const cutOffChoices = useCutOffOptions(draft.sameDayCutOffTime);
+  const windowChoices = useWindowOptions(draft.advanceWindowDays, daysAhead);
 
   return (
     <section className="rounded-xl border border-line bg-surface p-4 sm:p-5">
@@ -234,42 +244,41 @@ function RestrictionsForm({
         />
         <div className="flex shrink-0 items-center gap-2.5">
           <span className="text-xs font-semibold text-ink">
-            {draft.sameDay ? "On" : "Off"}
+            {draft.sameDayBookingAllowed ? "On" : "Off"}
           </span>
           <button
             type="button"
             role="switch"
-            aria-checked={draft.sameDay}
+            aria-checked={draft.sameDayBookingAllowed}
             aria-label="Same-day bookings"
-            onClick={() => set({ sameDay: !draft.sameDay })}
+            onClick={() =>
+              set({ sameDayBookingAllowed: !draft.sameDayBookingAllowed })
+            }
             className={cn(
               "relative h-5 w-9 rounded-full transition-colors",
-              draft.sameDay ? "bg-brand-500" : "bg-[#98a2b3]",
+              draft.sameDayBookingAllowed ? "bg-brand-500" : "bg-[#98a2b3]",
               focusRing,
             )}
           >
             <span
               className={cn(
                 "absolute top-0.5 left-0.5 size-4 rounded-full bg-surface shadow-sm transition-transform",
-                draft.sameDay && "translate-x-4",
+                draft.sameDayBookingAllowed && "translate-x-4",
               )}
             />
           </button>
         </div>
       </div>
 
-      {draft.sameDay ? (
+      {draft.sameDayBookingAllowed ? (
         <div className="mt-4">
           <p className={labelClasses}>Same-day booking cut-off</p>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
             <SelectMenu
               label="Same-day booking cut-off"
-              value={draft.cutOff}
-              onChange={(cutOff) => set({ cutOff })}
-              options={cutOffOptions.map((value) => ({
-                value,
-                label: formatCutOff(value),
-              }))}
+              value={draft.sameDayCutOffTime}
+              onChange={(value) => set({ sameDayCutOffTime: value })}
+              options={cutOffChoices}
               renderValue={(option) => (
                 <span className="flex items-center gap-2">
                   <Clock
@@ -283,9 +292,10 @@ function RestrictionsForm({
               className={cn(selectClasses, "w-full sm:w-[184px]")}
             />
             <p className="text-xs font-semibold text-ink-muted">
-              Lagos time (WAT)
+              {draft.timezone}
             </p>
           </div>
+          <ErrorText message={fieldError(error, "sameDayCutOffTime")} />
           <p className={cn(hintClasses, "mt-3")}>
             Only eligible Ready rooms can be booked for arrival today.
           </p>
@@ -302,42 +312,42 @@ function RestrictionsForm({
         <div className="mt-4 grid gap-4 sm:grid-cols-2">
           <div>
             <p className={labelClasses}>Earliest check-in</p>
-            {draft.sameDay ? (
-              <p className="flex h-10 items-center rounded-lg bg-[#f2f4f7] px-3 text-[13px] font-semibold text-ink">
-                {sameDayEarliest}
-              </p>
-            ) : (
-              <SelectMenu
-                label="Earliest check-in"
-                value={String(draft.earliestDays)}
-                onChange={(value) => set({ earliestDays: Number(value) })}
-                options={earliestOptions.map((days) => ({
-                  value: String(days),
-                  label: formatDaysAhead(days),
-                }))}
-                className={selectClasses}
-              />
-            )}
+            <p className="flex h-10 items-center rounded-lg bg-[#f2f4f7] px-3 text-[13px] font-semibold text-ink">
+              {draft.sameDayBookingAllowed ? sameDayEarliest : "Tomorrow"}
+            </p>
           </div>
           <div>
             <p className={labelClasses}>Latest check-in</p>
             <SelectMenu
               label="Latest check-in"
-              value={String(draft.latestDays)}
-              onChange={(value) => set({ latestDays: Number(value) })}
-              options={latestOptions.map((days) => ({
-                value: String(days),
-                label: formatDaysAhead(days),
-              }))}
+              value={String(draft.advanceWindowDays)}
+              onChange={(value) => set({ advanceWindowDays: Number(value) })}
+              options={windowChoices}
               className={selectClasses}
             />
+            <ErrorText message={fieldError(error, "advanceWindowDays")} />
+          </div>
+          <div>
+            <label htmlFor="setup-min-stay" className={labelClasses}>
+              Minimum stay (nights)
+            </label>
+            <MinimumStayField
+              id="setup-min-stay"
+              value={draft.minimumStayNights}
+              onChange={(nights) => set({ minimumStayNights: nights })}
+              className={modalFieldClasses}
+              selectClassName={selectClasses}
+            />
+            <ErrorText message={fieldError(error, "minimumStayNights")} />
           </div>
         </div>
         <p className={cn(hintClasses, "mt-3")}>
-          These rules apply to new bookings. Existing reservations keep their
-          agreed terms.
+          These rules apply to new bookings from every source. Existing
+          reservations keep their agreed terms.
         </p>
       </div>
+
+      <FormAlert error={error} className="mt-5" />
 
       <div className="mt-6 flex flex-wrap justify-end gap-3 border-t border-line pt-5">
         <ModalButton tone="secondary" onClick={onCancel} disabled={pending}>
@@ -345,7 +355,8 @@ function RestrictionsForm({
         </ModalButton>
         <ModalButton
           pending={pending}
-          onClick={() => startTransition(() => onSave(draft))}
+          disabled={!draft.minimumStayNights}
+          onClick={() => onSave(draft)}
         >
           Save restrictions
         </ModalButton>
@@ -354,32 +365,20 @@ function RestrictionsForm({
   );
 }
 
-type BookingRestrictionsProps = {
-  propertyId: string;
-  roomTypes: ApprovedRoomType[];
-};
-
-export function BookingRestrictions({
-  propertyId,
-  roomTypes,
-}: BookingRestrictionsProps) {
-  const router = useRouter();
-  const saved = useSavedRestrictions(propertyId);
+export function BookingRestrictions() {
+  const { routeKey, can } = useWorkspace();
+  const rules = useBookingRules();
   const [editing, setEditing] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
-  const ratesHref = `/properties/${propertyId}/rooms/rates`;
-  const showForm = editing || !saved;
-
-  const save = async (restrictions: Restrictions) => {
-    await wait(800);
-    saveRestrictions(propertyId, restrictions);
+  const ratesHref = `/properties/${routeKey}/rooms/rates`;
+  const save = useSaveBookingRules(() => {
     setEditing(false);
     setJustSaved(true);
     toast({
       title: "Booking restrictions saved",
-      description: "Saved for new Marketplace bookings.",
+      description: "Saved for new bookings.",
     });
-  };
+  });
 
   return (
     <div className="flex flex-1 flex-col px-4 pt-6 pb-10 sm:px-6">
@@ -390,13 +389,14 @@ export function BookingRestrictions({
             Booking Restrictions
           </h1>
           <p className="mt-1 text-sm text-ink-muted">
-            Set when guests can book your property on StayCity Marketplace.
+            Set when guests can book your property.
           </p>
         </div>
-        {!showForm ? (
+        {!editing && rules.data && can("inventory.write") ? (
           <button
             type="button"
             onClick={() => {
+              save.reset();
               setEditing(true);
               setJustSaved(false);
             }}
@@ -407,27 +407,31 @@ export function BookingRestrictions({
         ) : null}
       </header>
 
-      {justSaved && !showForm ? (
+      {justSaved && !editing ? (
         <SuccessBanner
           title="Booking restrictions saved"
-          description="Saved for new Marketplace bookings."
+          description="Saved for new bookings."
           className="mt-5"
         />
       ) : null}
 
       <div className="mt-5 grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.52fr)]">
-        {showForm || !saved ? (
-          <RestrictionsForm
-            initial={saved ?? defaultRestrictions}
-            onCancel={() =>
-              saved ? setEditing(false) : router.push(ratesHref)
-            }
-            onSave={save}
-          />
-        ) : (
-          <SavedRestrictions restrictions={saved} />
-        )}
-        <MinimumStayCard propertyId={propertyId} roomTypes={roomTypes} />
+        <Loading queries={[rules]}>
+          {() =>
+            editing ? (
+              <RestrictionsForm
+                initial={rules.data!}
+                error={save.error}
+                pending={save.isPending}
+                onCancel={() => setEditing(false)}
+                onSave={(values) => save.mutate(values)}
+              />
+            ) : (
+              <SavedRestrictions rules={rules.data!} />
+            )
+          }
+        </Loading>
+        <MinimumStayCard />
       </div>
     </div>
   );

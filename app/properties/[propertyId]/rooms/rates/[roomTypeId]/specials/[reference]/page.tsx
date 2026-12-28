@@ -2,7 +2,6 @@ import { Suspense } from "react";
 import type { Metadata } from "next";
 import { SpecialRateDetail } from "@/components/rooms/special-rate-detail";
 import { PageSpinner } from "@/components/ui/page-spinner";
-import { getApprovedRoomTypes } from "@/lib/data/room-registration";
 
 type Props =
   PageProps<"/properties/[propertyId]/rooms/rates/[roomTypeId]/specials/[reference]">;
@@ -24,10 +23,8 @@ async function Content({ params }: { params: Props["params"] }) {
   return (
     <SpecialRateDetail
       key={`${propertyId}-${roomTypeId}-${reference}`}
-      propertyId={propertyId}
-      roomTypes={getApprovedRoomTypes(propertyId)}
       roomTypeId={roomTypeId}
-      reference={decodeURIComponent(reference)}
+      scheduleId={decodeURIComponent(reference)}
     />
   );
 }

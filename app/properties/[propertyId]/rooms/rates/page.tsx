@@ -2,7 +2,6 @@ import { Suspense } from "react";
 import type { Metadata } from "next";
 import { RatesRoute } from "@/components/rooms/pricing-overview";
 import { PageSpinner } from "@/components/ui/page-spinner";
-import { getApprovedRoomTypes } from "@/lib/data/room-registration";
 
 type Props = PageProps<"/properties/[propertyId]/rooms/rates">;
 
@@ -13,18 +12,12 @@ export const metadata: Metadata = {
 export default function RatesPage({ params }: Props) {
   return (
     <Suspense fallback={<PageSpinner />}>
-      <PropertyRates params={params} />
+      <Content params={params} />
     </Suspense>
   );
 }
 
-async function PropertyRates({ params }: { params: Props["params"] }) {
+async function Content({ params }: { params: Props["params"] }) {
   const { propertyId } = await params;
-  return (
-    <RatesRoute
-      key={propertyId}
-      propertyId={propertyId}
-      roomTypes={getApprovedRoomTypes(propertyId)}
-    />
-  );
+  return <RatesRoute key={propertyId} />;
 }

@@ -17,14 +17,14 @@ const pageTitles: Record<string, string> = {
 type Props = PageProps<"/properties/[propertyId]/housekeeping/[view]">;
 
 export function generateStaticParams() {
-  return ["cleaning-queue", "cleaners", "history", "assessment"].map((view) => ({
-    view,
-  }));
+  return ["cleaning-queue", "cleaners", "history", "assessment"].map(
+    (view) => ({
+      view,
+    }),
+  );
 }
 
-export async function generateMetadata({
-  params,
-}: Props): Promise<Metadata> {
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { view } = await params;
   if (!pageTitles[view]) notFound();
   return { title: pageTitles[view] };
@@ -43,17 +43,17 @@ async function HousekeepingViewContent({
 }: {
   params: Props["params"];
 }) {
-  const { propertyId, view } = await params;
+  const { view } = await params;
 
   switch (view) {
     case "cleaning-queue":
-      return <CleaningQueue propertyId={propertyId} />;
+      return <CleaningQueue />;
     case "cleaners":
-      return <CleaningTeam propertyId={propertyId} />;
+      return <CleaningTeam />;
     case "history":
-      return <HousekeepingHistory propertyId={propertyId} />;
+      return <HousekeepingHistory />;
     case "assessment":
-      return <RoomAssessmentList propertyId={propertyId} />;
+      return <RoomAssessmentList />;
     default:
       notFound();
   }

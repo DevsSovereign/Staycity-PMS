@@ -1,45 +1,107 @@
 "use client";
 
-import { useMemo, useState, useTransition, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import Link from "next/link";
 import {
-  BedDouble,
-  ChartLine,
   ChevronDown,
   ChevronRight,
   CircleAlert,
   CircleCheck,
   Info,
-  LoaderCircle,
-  Lock,
   type LucideIcon,
 } from "lucide-react";
-import { Checkbox } from "@/components/ui/checkbox";
-import { useToday } from "@/lib/hooks/use-today";
-import {
-  generatedLabel,
-  getReportRole,
-  getReportStatus,
-  periodLabel,
-  shortDate,
-  type ReportScope,
-  type ReportStatus,
-} from "@/lib/reports/performance";
-import { presetRange, rangeLength } from "@/lib/reports/periods";
-import {
-  markReportVerified,
-  resetReportFilters,
-  setReportCompare,
-  useGeneratedAt,
-  useReportFilters,
-  type PeriodPreset,
-} from "@/lib/reports/report-filters";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { cn } from "@/lib/utils/cn";
-import { addDays, parseDateKey } from "@/lib/utils/dates";
-import { wait } from "@/lib/utils/wait";
 import { focusRing } from "../maintenance/maintenance-parts";
-import { outlineButton, primaryButton } from "../rooms/room-parts";
-import { ExportModal, ReportFiltersModal } from "./report-modals";
+import { outlineButton } from "../rooms/room-parts";
+
+export function ReportPage({
+  crumb,
+  title,
+  description,
+  period,
+  actions,
+  footer,
+  children,
+}: {
+  crumb?: string;
+  title: string;
+  description?: string;
+  period?: ReactNode;
+  actions?: ReactNode;
+  footer?: ReactNode;
+  children: ReactNode;
+}) {
+  const { routeKey } = useWorkspace();
+  return (
+    <div
+      data-report-root
+      className="flex flex-1 flex-col px-4 pt-5 pb-8 sm:px-6"
+    >
+      {crumb ? (
+        <nav
+          aria-label="Breadcrumb"
+          className="flex items-center gap-1.5 text-[13px] font-semibold text-brand-600"
+        >
+          <Link
+            href={`/properties/${routeKey}/reports`}
+            className={cn("rounded hover:text-brand-700", focusRing)}
+          >
+            Reports
+          </Link>
+          <span aria-hidden="true">/</span>
+          <span aria-current="page">{crumb}</span>
+        </nav>
+      ) : null}
+      <div className="mt-2 flex flex-wrap items-start justify-between gap-4">
+        <div className="max-w-2xl min-w-0">
+          <h1 className="text-heading font-bold text-ink">{title}</h1>
+          {description ? (
+            <p className="mt-1 text-sm text-ink-muted">{description}</p>
+          ) : null}
+        </div>
+        {actions}
+      </div>
+      {period ? <div className="mt-4">{period}</div> : null}
+      {children}
+      {footer ? (
+        <div className="mt-auto pt-8 text-xs text-ink-muted">{footer}</div>
+      ) : null}
+    </div>
+  );
+}
+
+export function PeriodCard({
+  picker,
+  meta,
+}: {
+  picker: ReactNode;
+  meta: string[];
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-line bg-surface px-4 py-3.5 sm:px-5">
+      <div className="flex flex-wrap items-start gap-x-5 gap-y-2">
+        <span className="pt-0.5 text-xs font-medium text-ink-muted">
+          Period
+        </span>
+        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
+          {picker}
+        </div>
+      </div>
+      <div className="text-left text-ink-muted sm:text-right">
+        {meta.map((line, index) => (
+          <p
+            key={line}
+            data-report-meta
+            className={index === 0 ? "text-[13px]" : "mt-0.5 text-[11px]"}
+          >
+            {line}
+          </p>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 export const previousColor = "#98a2b3";
 
@@ -84,261 +146,7 @@ export function ReportTabs({
   );
 }
 
-export type ReportContext = {
-  todayKey: string;
-  today: Date;
-  yesterday: Date;
-  start: Date;
-  end: Date;
-  length: number;
-  scope: ReportScope;
-  preset: PeriodPreset;
-  typeId: string | null;
-  compare: boolean;
-  daily: boolean;
-  upcomingDays: number;
-  verified: string[];
-  generatedAt: Date;
-};
-
-export function useReportContext(allowDaily = false): ReportContext | null {
-  const todayKey = useToday();
-  const generatedAt = useGeneratedAt();
-  const stored = useReportFilters();
-  return useMemo(() => {
-    const filters = { ...stored, daily: stored.daily && allowDaily };
-    if (!todayKey || !generatedAt) return null;
-    const today = parseDateKey(todayKey);
-    const yesterday = addDays(today, -1);
-    const fallback = presetRange(
-      filters.preset === "custom" ? "last-30" : filters.preset,
-      yesterday,
-    );
-    const start = filters.start ? parseDateKey(filters.start) : fallback.start;
-    const end = filters.end ? parseDateKey(filters.end) : fallback.end;
-    const length = filters.daily ? 1 : rangeLength(start, end);
-    const scopeEnd = filters.daily ? yesterday : end;
-    return {
-      todayKey,
-      today,
-      yesterday,
-      start: filters.daily ? yesterday : start,
-      end: scopeEnd,
-      length,
-      scope: { end: scopeEnd, length, typeId: filters.typeId },
-      preset: filters.preset,
-      typeId: filters.typeId,
-      compare: filters.compare,
-      daily: filters.daily,
-      upcomingDays: filters.upcomingDays,
-      verified: filters.verified,
-      generatedAt,
-    };
-  }, [allowDaily, generatedAt, stored, todayKey]);
-}
-
-export function ExportButton({
-  propertyId,
-  title,
-  period,
-  generatedAt,
-}: {
-  propertyId: string;
-  title: string;
-  period: string;
-  generatedAt: Date;
-}) {
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        className={cn(primaryButton, "h-11 min-w-[136px] px-6 text-sm")}
-      >
-        Export report
-      </button>
-      {open ? (
-        <ExportModal
-          propertyId={propertyId}
-          title={title}
-          period={period}
-          generatedAt={generatedAt}
-          onClose={() => setOpen(false)}
-        />
-      ) : null}
-    </>
-  );
-}
-
-export type ReportFiltersConfig = {
-  context: ReportContext;
-  basis?: string;
-  withCompare?: boolean;
-  withYesterday?: boolean;
-  withRoomType?: boolean;
-  meta?: [string, string];
-};
-
-type NoActivity = {
-  description: string;
-  render: (status: Extract<ReportStatus, { kind: "no-activity" }>) => ReactNode;
-};
-
-export function ReportPage({
-  propertyId,
-  crumb,
-  title,
-  description,
-  exportPeriod,
-  period,
-  filters,
-  access,
-  emptyDescription,
-  noActivity,
-  footer,
-  children,
-}: {
-  propertyId: string;
-  crumb: string;
-  title: string;
-  description: string;
-  exportPeriod?: string;
-  period?: ReactNode;
-  filters?: ReportFiltersConfig;
-  access?: string;
-  emptyDescription?: string;
-  noActivity?: NoActivity;
-  footer?: ReactNode;
-  children: ReactNode;
-}) {
-  const generatedAt = useGeneratedAt();
-  const context = filters?.context;
-  const denied =
-    Boolean(access) && getReportRole(propertyId) === "Housekeeping";
-  const status = useMemo<ReportStatus>(
-    () =>
-      context
-        ? getReportStatus(
-            propertyId,
-            context.scope,
-            context.todayKey,
-            context.verified,
-          )
-        : { kind: "ready" },
-    [context, propertyId],
-  );
-  const empty =
-    status.kind === "no-activity" && !noActivity
-      ? ({ kind: "no-results" } as const)
-      : status;
-  const showActivity = empty.kind === "no-activity" && noActivity;
-  const blocked = denied || (empty.kind !== "ready" && !showActivity);
-
-  const heading = denied
-    ? `Selected property ${access} report.`
-    : showActivity
-      ? noActivity.description
-      : blocked
-        ? (emptyDescription ?? description)
-        : description;
-
-  const card = filters ? (
-    <PeriodCard
-      picker={
-        <FiltersTrigger
-          propertyId={propertyId}
-          context={filters.context}
-          withYesterday={Boolean(filters.withYesterday)}
-          withRoomType={filters.withRoomType ?? true}
-          withCompare={Boolean(filters.withCompare)}
-        />
-      }
-      compare={
-        filters.withCompare && !blocked && !showActivity
-          ? filters.context.compare
-          : undefined
-      }
-      meta={
-        showActivity
-          ? [
-              filters.basis ?? "Property-local dates · WAT",
-              `Generated ${generatedLabel(filters.context.generatedAt)}`,
-            ]
-          : (filters.meta ?? historicalMeta(filters.context, filters.basis))
-      }
-    />
-  ) : (
-    period
-  );
-
-  return (
-    <div
-      data-report-root
-      className="flex flex-1 flex-col px-4 pt-5 pb-8 sm:px-6"
-    >
-      <nav
-        aria-label="Breadcrumb"
-        className="flex items-center gap-1.5 text-[13px] font-semibold text-brand-600"
-      >
-        <Link
-          href={`/properties/${propertyId}/reports`}
-          className={cn("rounded hover:text-brand-700", focusRing)}
-        >
-          Reports
-        </Link>
-        <span aria-hidden="true">/</span>
-        <span aria-current="page">{crumb}</span>
-      </nav>
-      <div className="mt-2 flex flex-wrap items-start justify-between gap-4">
-        <div className="max-w-2xl min-w-0">
-          <h1 className="text-heading font-bold text-ink">{title}</h1>
-          <p className="mt-1 text-sm text-ink-muted">{heading}</p>
-        </div>
-        {exportPeriod && generatedAt && !blocked ? (
-          <ExportButton
-            propertyId={propertyId}
-            title={title}
-            period={exportPeriod}
-            generatedAt={generatedAt}
-          />
-        ) : null}
-      </div>
-      <div className="mt-4">{card}</div>
-      {denied ? (
-        <EmptyCard
-          icon={Lock}
-          title="You don’t have access to this report"
-          text={`Your assigned property permission does not include ${access} report data or exports.`}
-          action={
-            <Link
-              href={`/properties/${propertyId}/reports`}
-              className={cn(
-                emptyAction,
-                "inline-flex items-center justify-center",
-              )}
-            >
-              Back to Reports
-            </Link>
-          }
-        />
-      ) : empty.kind === "unavailable" ? (
-        <UnavailableCard statusKey={empty.key} />
-      ) : empty.kind === "no-results" ? (
-        <ReportEmpty />
-      ) : showActivity && empty.kind === "no-activity" ? (
-        noActivity.render(empty)
-      ) : (
-        children
-      )}
-      {footer && !blocked ? (
-        <div className="mt-auto pt-8 text-xs text-ink-muted">{footer}</div>
-      ) : null}
-    </div>
-  );
-}
-
-const emptyAction = cn(
+export const emptyAction = cn(
   outlineButton,
   "mt-6 h-10 w-[190px] border-line text-[13px] hover:border-brand-500/40",
 );
@@ -366,116 +174,6 @@ export function EmptyCard({
   );
 }
 
-export function ReportEmpty() {
-  return (
-    <EmptyCard
-      icon={ChartLine}
-      title="No results match your filters"
-      text="Try changing the date range or report filters to review other permitted information."
-      action={
-        <button
-          type="button"
-          onClick={resetReportFilters}
-          className={emptyAction}
-        >
-          Reset filters
-        </button>
-      }
-    />
-  );
-}
-
-function UnavailableCard({ statusKey }: { statusKey: string }) {
-  const [pending, startTransition] = useTransition();
-  return (
-    <EmptyCard
-      icon={ChartLine}
-      title="Report data unavailable"
-      text="We couldn't verify the source data for this period. Try again; previously completed operations are unchanged."
-      action={
-        <button
-          type="button"
-          disabled={pending}
-          onClick={() =>
-            startTransition(async () => {
-              await wait(900);
-              markReportVerified(statusKey);
-            })
-          }
-          className={emptyAction}
-        >
-          {pending ? (
-            <LoaderCircle
-              className="size-4 animate-spin"
-              aria-label="Retrying"
-            />
-          ) : (
-            "Try again"
-          )}
-        </button>
-      }
-    />
-  );
-}
-
-export function NoStayActivity({ href }: { href: string }) {
-  return (
-    <EmptyCard
-      icon={BedDouble}
-      title="No stay activity in this period"
-      text="There are no actual stay records for these dates. Verified operating inventory is still included in the report."
-      action={
-        <Link
-          href={href}
-          className={cn(emptyAction, "inline-flex items-center justify-center")}
-        >
-          View inventory
-        </Link>
-      }
-    />
-  );
-}
-
-export function PeriodCard({
-  picker,
-  compare,
-  meta,
-}: {
-  picker: ReactNode;
-  compare?: boolean;
-  meta: [string, string];
-}) {
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-line bg-surface px-4 py-3.5 sm:px-5">
-      <div className="flex flex-wrap items-start gap-x-5 gap-y-2">
-        <span className="pt-0.5 text-xs font-medium text-ink-muted">
-          Period
-        </span>
-        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
-          {picker}
-          {compare !== undefined ? (
-            <label className="flex cursor-pointer items-center gap-2 text-[13px] text-ink">
-              <Checkbox
-                checked={compare}
-                onChange={(event) => setReportCompare(event.target.checked)}
-              />
-              Compare previous period
-            </label>
-          ) : null}
-        </div>
-      </div>
-      <div className="text-left text-ink-muted sm:text-right">
-        <p data-report-meta className="text-[13px]">
-          {meta[0]}
-        </p>
-        <p data-report-meta className="mt-0.5 text-[11px]">
-          {meta[1]}
-        </p>
-      </div>
-    </div>
-  );
-}
-
 export function PeriodTrigger({ label }: { label: string }) {
   return (
     <>
@@ -495,64 +193,6 @@ export const periodTriggerClass = (open: boolean) =>
     open ? "border-brand-500" : "border-line hover:border-line-strong",
     focusRing,
   );
-
-export function filtersLabel(context: ReportContext) {
-  return context.daily
-    ? `${shortDate(context.yesterday)} ${context.yesterday.getFullYear()} · Yesterday`
-    : periodLabel(context.start, context.end);
-}
-
-function FiltersTrigger({
-  propertyId,
-  context,
-  withYesterday,
-  withRoomType,
-  withCompare,
-}: {
-  propertyId: string;
-  context: ReportContext;
-  withYesterday: boolean;
-  withRoomType: boolean;
-  withCompare: boolean;
-}) {
-  const [open, setOpen] = useState(false);
-  const label = filtersLabel(
-    withYesterday ? context : { ...context, daily: false },
-  );
-  return (
-    <>
-      <button
-        type="button"
-        aria-haspopup="dialog"
-        aria-label={`Period: ${label}. Change report filters`}
-        onClick={() => setOpen(true)}
-        className={periodTriggerClass(open)}
-      >
-        <PeriodTrigger label={label} />
-      </button>
-      {open ? (
-        <ReportFiltersModal
-          propertyId={propertyId}
-          context={context}
-          withYesterday={withYesterday}
-          withRoomType={withRoomType}
-          withCompare={withCompare}
-          onClose={() => setOpen(false)}
-        />
-      ) : null}
-    </>
-  );
-}
-
-export function historicalMeta(
-  context: ReportContext,
-  basis = "Property-local dates · WAT",
-): [string, string] {
-  return [
-    basis,
-    `Data through ${shortDate(context.end)} · Generated ${generatedLabel(context.generatedAt)}`,
-  ];
-}
 
 export function StatCard({
   icon: Icon,
@@ -652,14 +292,14 @@ export function StatRows({
   rows,
   className,
 }: {
-  rows: { label: string; value: ReactNode }[];
+  rows: { label: ReactNode; value: ReactNode; key?: string }[];
   className?: string;
 }) {
   return (
     <ul className={cn("mt-3", className)}>
       {rows.map((row) => (
         <li
-          key={row.label}
+          key={row.key ?? String(row.label)}
           data-report-row
           className="flex items-center justify-between gap-4 border-b border-line py-3 text-[13px] last:border-b-0"
         >

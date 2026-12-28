@@ -1,61 +1,51 @@
 "use client";
 
-import type { ApprovedRoomType } from "@/lib/data/room-registration";
-import { useRoomTypeList } from "@/lib/rooms/room-type-store";
+import { useOffer } from "@/lib/rooms/inventory";
+import { LoadError } from "../ui/load-error";
+import { PageSpinner } from "../ui/page-spinner";
 import { ActivateRoomType } from "./activate-room-type";
 import { EditRoomType } from "./edit-room-type";
 import { RegisterAdditionalRooms } from "./register-more-rooms";
 import { RetireRoomType } from "./retire-room-type";
-import { EditRoomTypePhotos, ReviewRoomTypeChanges } from "./room-type-changes";
+import { EditRoomTypePhotos } from "./room-type-changes";
 import { RoomTypeDetail } from "./room-type-detail";
-import { RoomTypeNotFound } from "./type-not-found";
 
 const views = {
   detail: RoomTypeDetail,
   edit: EditRoomType,
   photos: EditRoomTypePhotos,
-  review: ReviewRoomTypeChanges,
   retire: RetireRoomType,
   activate: ActivateRoomType,
+  register: RegisterAdditionalRooms,
 };
 
-export type RoomTypeView = keyof typeof views | "register";
+export type RoomTypeView = keyof typeof views;
 
 export function RoomTypeRoute({
   propertyId,
   roomTypeId,
-  roomTypes,
   view,
 }: {
   propertyId: string;
   roomTypeId: string;
-  roomTypes: ApprovedRoomType[];
   view: RoomTypeView;
 }) {
-  const list = useRoomTypeList(propertyId, roomTypes);
-  const match = list.find((item) => item.id === roomTypeId);
-  if (!match) return <RoomTypeNotFound propertyId={propertyId} />;
-  const roomType: ApprovedRoomType = {
-    id: match.id,
-    name: match.name,
-    approved: match.approved,
-  };
-  if (view === "register") {
+  const offer = useOffer(roomTypeId);
+  if (offer.isPending) return <PageSpinner />;
+  if (offer.error)
     return (
-      <RegisterAdditionalRooms
-        key={`${propertyId}-${roomTypeId}`}
-        propertyId={propertyId}
-        roomType={roomType}
-        roomTypes={list}
+      <LoadError
+        error={offer.error}
+        onRetry={() => offer.refetch()}
+        retrying={offer.isFetching}
       />
     );
-  }
   const View = views[view];
   return (
     <View
-      key={`${propertyId}-${roomTypeId}`}
+      key={`${roomTypeId}-${view}`}
       propertyId={propertyId}
-      roomType={roomType}
+      offer={offer.data}
     />
   );
 }

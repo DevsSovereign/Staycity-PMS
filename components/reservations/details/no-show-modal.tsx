@@ -1,8 +1,10 @@
 "use client";
 
-import { useId, useState, useTransition } from "react";
+import { useId, useState } from "react";
+import { useMutation } from "@tanstack/react-query";
 import { Info } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
+import { FormAlert } from "@/components/ui/form-alert";
 import {
   Modal,
   ModalButton,
@@ -11,56 +13,74 @@ import {
   modalFieldClasses,
   modalLabelClasses,
 } from "@/components/ui/modal";
-import { addDays, formatDayHeader, parseDateKey } from "@/lib/utils/dates";
-import { wait } from "@/lib/utils/wait";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { isApiError } from "@/lib/api/errors";
+import { reservationsApi } from "@/lib/api/reservations";
+import { formatDayHeader, parseDateKey } from "@/lib/utils/dates";
+import { formatStamp } from "../format";
 
 type NoShowModalProps = {
   onClose: () => void;
+  reservationId: string;
   title: string;
   meta: string;
   source: string;
-  checkIn: string;
-  onConfirm: (note: string) => void;
+  checkIn: string | null;
+  lateArrivalUntil: string | null;
+  onRecorded: () => void;
 };
 
 export function NoShowModal({
   onClose,
+  reservationId,
   title,
   meta,
   source,
   checkIn,
-  onConfirm,
+  lateArrivalUntil,
+  onRecorded,
 }: NoShowModalProps) {
   const id = useId();
+  const { propertyId, property } = useWorkspace();
   const [verified, setVerified] = useState(false);
   const [note, setNote] = useState("");
-  const [now] = useState(() => new Date());
-  const [pending, startTransition] = useTransition();
+  const [confirmOutsideGrace, setConfirmOutsideGrace] = useState(false);
 
-  const arrivalDay = parseDateKey(checkIn);
-  const graceEnd = addDays(arrivalDay, 1);
-  const graceEnded = now >= graceEnd;
-  const weekdayDate = (date: Date) =>
-    formatDayHeader(date).replace(/^(\w+)/, "$1,");
+  const record = useMutation({
+    mutationFn: () =>
+      reservationsApi.noShow(propertyId, reservationId, {
+        note: note.trim() || undefined,
+        ...(confirmOutsideGrace ? { confirmOutsideGrace: true } : {}),
+      }),
+    onSuccess: onRecorded,
+    onError: (error) => {
+      if (isApiError(error) && (error.status === 409 || error.status === 422)) {
+        setConfirmOutsideGrace(true);
+      }
+    },
+  });
+
+  const weekdayDate = (key: string) =>
+    formatDayHeader(parseDateKey(key)).replace(/^(\w+)/, "$1,");
+  const late = formatStamp(lateArrivalUntil);
 
   const rows = [
     {
-      label: "Check-in cut-off",
-      value: `${weekdayDate(arrivalDay)} · 10:00 PM`,
+      label: "Scheduled check-in",
+      value: checkIn
+        ? `${weekdayDate(checkIn)} · ${property.checkInTime}`
+        : property.checkInTime,
     },
     {
-      label: graceEnded
-        ? "Two-hour grace period ended"
-        : "Two-hour grace period ends",
-      value: `${weekdayDate(graceEnd)} · 12:00 AM`,
+      label: "Approved late arrival",
+      value: lateArrivalUntil ? `${late.date} · ${late.time}` : "None recorded",
     },
-    { label: "Approved late arrival", value: "None recorded" },
   ];
 
   return (
     <Modal
       onClose={onClose}
-      busy={pending}
+      busy={record.isPending}
       title="Mark as no-show"
       description="Use this when the arrival deadline has passed and the guest has not arrived."
     >
@@ -72,9 +92,6 @@ export function NoShowModal({
       >
         <div className="flex items-center justify-between gap-3 border-b border-line pb-2.5">
           <h3 className="text-[15px] font-bold text-ink">Arrival window</h3>
-          <span className="text-[11px] text-ink-muted">
-            Property time · WAT
-          </span>
         </div>
         <dl className="mt-2.5 flex flex-col gap-2 text-xs">
           {rows.map((row) => (
@@ -86,12 +103,7 @@ export function NoShowModal({
         </dl>
       </section>
 
-      {graceEnded ? null : (
-        <p className="mt-3 text-xs text-[#b45309]">
-          The grace period has not ended yet. Only continue if you have
-          confirmed the guest will not arrive.
-        </p>
-      )}
+      <FormAlert error={record.error} className="mt-3" />
 
       <label className="mt-4 flex cursor-pointer items-center gap-2.5 text-[13px] font-semibold text-ink">
         <Checkbox
@@ -121,20 +133,19 @@ export function NoShowModal({
       </p>
 
       <ModalFooter>
-        <ModalButton tone="secondary" onClick={onClose} disabled={pending}>
+        <ModalButton
+          tone="secondary"
+          onClick={onClose}
+          disabled={record.isPending}
+        >
           Keep reservation
         </ModalButton>
         <ModalButton
           tone="danger"
-          pending={pending}
+          pending={record.isPending}
           disabled={!verified}
           className="sm:min-w-[140px]"
-          onClick={() =>
-            startTransition(async () => {
-              await wait(900);
-              onConfirm(note.trim());
-            })
-          }
+          onClick={() => record.mutate()}
         >
           Mark as no-show
         </ModalButton>

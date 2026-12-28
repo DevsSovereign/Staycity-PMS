@@ -1,10 +1,10 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useDeferredValue, useState } from "react";
+import Link from "next/link";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   AlertCircle,
-  CalendarDays,
-  ChevronDown,
   ChevronRight,
   FileText,
   Filter,
@@ -12,159 +12,202 @@ import {
   Search,
   Wallet,
 } from "lucide-react";
+import {
+  formatFinanceDate,
+  formatFinanceDateTime,
+  formatMoney,
+  pageLabel,
+  useFinanceAccess,
+  useFinancePeriod,
+  useInvalidateFinance,
+} from "@/components/finance/finance-data";
 import { FinanceShell } from "@/components/finance/finance-shell";
 import {
+  FinanceActivityList,
   FinanceAlert,
   FinanceDetailRow,
   FinanceDrawer,
-  FinanceEmptyState,
+  FinanceListEmpty,
   FinanceMoney,
+  FinancePeriodPicker,
   FinancePill,
+  FinanceQueryState,
   FinanceStatCard,
   financeFieldClasses,
   financeLabelClasses,
+  financeSelectClasses,
 } from "@/components/finance/finance-ui";
+import {
+  RecordReceiptModal,
+  type ReceiptTarget,
+} from "@/components/finance/record-receipt-modal";
 import { Pagination } from "@/components/reservations/pagination";
 import { buttonClasses } from "@/components/ui/button";
+import { FieldError } from "@/components/ui/field-error";
+import { FormAlert } from "@/components/ui/form-alert";
 import { Modal, ModalButton } from "@/components/ui/modal";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { fieldError } from "@/lib/api/errors";
 import {
-  formatFinanceDate,
-  formatMoney,
-  getOutstandingBalances,
-  getPayments,
-  paymentStatusTone,
-  paymentsSummary,
+  financeApi,
+  financeKeys,
+  financeSources,
+  type FilterOption,
   type FinanceSource,
-  type OutstandingBalance,
-  type PaymentMethod,
   type PaymentRecord,
   type PaymentStatus,
-} from "@/lib/data/finance";
+} from "@/lib/api/finance";
+import { humanize } from "@/lib/api/labels";
+import { useOperationReference } from "@/lib/api/use-operation";
 import { cn } from "@/lib/utils/cn";
 
 const PAGE_SIZE = 8;
 
-const PAYMENT_STATUSES: PaymentStatus[] = [
-  "Received",
-  "Succeeded",
-  "Needs review",
-  "Processing",
-  "Failed",
-  "Corrected",
-];
+function paymentStatusTone(status: PaymentStatus | null) {
+  if (status === "RECEIVED" || status === "SUCCEEDED")
+    return "success" as const;
+  if (status === "FAILED") return "danger" as const;
+  if (status === "NEEDS_REVIEW") return "warning" as const;
+  if (status === "PROCESSING") return "purple" as const;
+  if (status === "CORRECTED") return "brand" as const;
+  return "neutral" as const;
+}
 
-export function PaymentsView({
-  propertyId,
-  initialCorrectId = null,
-  initialPaymentId = null,
-}: {
-  propertyId: string;
-  initialCorrectId?: string | null;
-  initialPaymentId?: string | null;
-}) {
-  const [rows, setRows] = useState(() => getPayments(propertyId));
-  const outstanding = useMemo(
-    () => getOutstandingBalances(propertyId),
-    [propertyId],
-  );
+type PaymentKind = "direct" | "marketplace" | "processing" | "review";
+
+function paymentKind(payment: PaymentRecord): PaymentKind {
+  if (payment.status === "PROCESSING") return "processing";
+  if (payment.status === "NEEDS_REVIEW") return "review";
+  return payment.source === "DIRECT" ? "direct" : "marketplace";
+}
+
+type Filters = { source: string; status: string; method: string };
+const noFilters: Filters = { source: "", status: "", method: "" };
+
+export function PaymentsView() {
+  const { propertyId } = useWorkspace();
+  const { period, params } = useFinancePeriod();
+  const { overview, can } = useFinanceAccess();
   const [query, setQuery] = useState("");
-  const [source, setSource] = useState<"all" | FinanceSource>("all");
-  const [status, setStatus] = useState<"all" | PaymentStatus>("all");
+  const search = useDeferredValue(query.trim());
+  const [filters, setFilters] = useState<Filters>(noFilters);
   const [page, setPage] = useState(1);
   const [selectedId, setSelectedId] = useState<string | null>(
-    initialPaymentId,
+    params.get("payment"),
   );
-  const [correctId, setCorrectId] = useState<string | null>(initialCorrectId);
+  const [correctId, setCorrectId] = useState<string | null>(
+    params.get("correct"),
+  );
   const [reportId, setReportId] = useState<string | null>(null);
   const [recordOpen, setRecordOpen] = useState(false);
+  const [receiptTarget, setReceiptTarget] = useState<ReceiptTarget | null>(
+    null,
+  );
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [receiptId, setReceiptId] = useState<string | null>(null);
 
-  const summary = useMemo(() => paymentsSummary(rows), [rows]);
-  const filtered = useMemo(() => {
-    const term = query.trim().toLowerCase();
-    return rows.filter((row) => {
-      const matchesSource = source === "all" || row.source === source;
-      const matchesStatus = status === "all" || row.status === status;
-      const matchesQuery =
-        !term ||
-        row.id.toLowerCase().includes(term) ||
-        row.guest.toLowerCase().includes(term) ||
-        row.reservation.toLowerCase().includes(term);
-      return matchesSource && matchesStatus && matchesQuery;
-    });
-  }, [query, rows, source, status]);
+  const listQuery = {
+    ...period,
+    search: search || undefined,
+    source: (filters.source || undefined) as FinanceSource | undefined,
+    status: filters.status || undefined,
+    method: filters.method || undefined,
+    page,
+    pageSize: PAGE_SIZE,
+  };
+  const payments = useQuery({
+    queryKey: financeKeys.list(propertyId, "payments", listQuery),
+    queryFn: () => financeApi.payments(propertyId, listQuery),
+  });
+  const filterOptions = useQuery({
+    queryKey: financeKeys.filters(propertyId),
+    queryFn: () => financeApi.paymentFilters(propertyId),
+  });
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-  const currentPage = Math.min(page, totalPages);
-  const pageItems = filtered.slice(
-    (currentPage - 1) * PAGE_SIZE,
-    currentPage * PAGE_SIZE,
+  const sources: FilterOption[] = filterOptions.data?.sources.length
+    ? filterOptions.data.sources
+    : financeSources.map((value) => ({ value, label: null, appliesTo: null }));
+  const statusLabels = new Map(
+    (filterOptions.data?.statuses ?? []).map((item) => [
+      item.value,
+      item.label ?? humanize(item.value),
+    ]),
   );
-  const selected = rows.find((row) => row.id === selectedId) ?? null;
-  const correcting = rows.find((row) => row.id === correctId) ?? null;
-  const reporting = rows.find((row) => row.id === reportId) ?? null;
-  const receipt = rows.find((row) => row.id === receiptId) ?? null;
+  const statusesFor = (source: string) =>
+    (filterOptions.data?.statuses ?? []).filter(
+      (item) => !source || !item.appliesTo || item.appliesTo === source,
+    );
+  const filtered =
+    Boolean(search) || Object.values(filters).some((value) => value !== "");
+  const currency = overview.data?.property.currency ?? "NGN";
+  const received = overview.data?.paymentsReceived;
+  const attempts = overview.data?.attempts;
+  const clear = () => {
+    setQuery("");
+    setFilters(noFilters);
+    setPage(1);
+  };
 
   return (
     <FinanceShell
-      propertyId={propertyId}
       title="Payments"
       description="View direct receipts and Marketplace payment attempts."
       showBack={false}
       actions={
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            className="inline-flex h-10 items-center gap-2 rounded-lg border border-line bg-surface px-3 text-[13px] font-medium text-ink shadow-sm"
-          >
-            <CalendarDays className="size-4 text-ink-muted" aria-hidden="true" />
-            Last 30 days
-            <ChevronDown className="size-4 text-ink-muted" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setRecordOpen(true)}
-            className={buttonClasses({
-              size: "sm",
-              className: "h-10 px-4 text-[13px]",
-            })}
-          >
-            Record payment
-          </button>
+          <FinancePeriodPicker />
+          {can("finance.receipt.record") ? (
+            <button
+              type="button"
+              onClick={() => setRecordOpen(true)}
+              className={buttonClasses({
+                size: "sm",
+                className: "h-10 px-4 text-[13px]",
+              })}
+            >
+              Record payment
+            </button>
+          ) : null}
         </div>
       }
     >
-      <section className="grid items-stretch gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <FinanceStatCard
-          label="Payments received"
-          value={formatMoney(summary.received)}
-          detail="Verified provider + recorded direct"
-          icon={Wallet}
-          iconClassName="bg-brand-50 text-brand-600"
-        />
-        <FinanceStatCard
-          label="Direct collections"
-          value={formatMoney(summary.direct)}
-          detail="Received by property"
-          icon={FileText}
-          iconClassName="bg-success-50 text-success"
-        />
-        <FinanceStatCard
-          label="Marketplace collections"
-          value={formatMoney(summary.marketplace)}
-          detail="Provider-verified successful payments"
-          icon={Landmark}
-          iconClassName="bg-purple-50 text-purple-600"
-        />
-        <FinanceStatCard
-          label="Needs reconciliation"
-          value={summary.needsReconciliation}
-          detail="Current unresolved payment issue"
-          icon={AlertCircle}
-          iconClassName="bg-amber-50 text-amber-600"
-        />
-      </section>
+      {overview.error ? (
+        <FormAlert error={overview.error} />
+      ) : received && attempts ? (
+        <section className="grid items-stretch gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <FinanceStatCard
+            label="Payments received"
+            value={formatMoney(received.total, currency)}
+            detail={received.note ?? "Selected period · money collected"}
+            icon={Wallet}
+            iconClassName="bg-brand-50 text-brand-600"
+          />
+          <FinanceStatCard
+            label="Direct collections"
+            value={formatMoney(received.direct, currency)}
+            detail="Received by property"
+            icon={FileText}
+            iconClassName="bg-success-50 text-success"
+          />
+          <FinanceStatCard
+            label="Marketplace collections"
+            value={formatMoney(received.marketplace, currency)}
+            detail="Provider-verified successful payments"
+            icon={Landmark}
+            iconClassName="bg-purple-50 text-purple-600"
+          />
+          <FinanceStatCard
+            label="Pending or failed attempts"
+            value={formatMoney(attempts.amount, currency)}
+            detail={
+              attempts.note ??
+              `${attempts.count} attempt${attempts.count === 1 ? "" : "s"} · not received`
+            }
+            icon={AlertCircle}
+            iconClassName="bg-amber-50 text-amber-600"
+          />
+        </section>
+      ) : null}
 
       <section className="overflow-hidden rounded-xl border border-line bg-surface">
         <div className="flex flex-col gap-3 border-b border-line px-4 py-3 lg:flex-row lg:items-center">
@@ -182,31 +225,40 @@ export function PaymentsView({
           </label>
           <div className="flex flex-wrap items-center gap-2">
             <select
-              value={source}
+              value={filters.source}
               onChange={(event) => {
-                setSource(event.target.value as "all" | FinanceSource);
+                setFilters((current) => ({
+                  ...current,
+                  source: event.target.value,
+                }));
                 setPage(1);
               }}
-              className="h-10 rounded-lg border border-line px-3 text-[13px]"
+              className={financeSelectClasses}
               aria-label="Source"
             >
-              <option value="all">All sources</option>
-              <option value="Direct">Direct</option>
-              <option value="Marketplace">Marketplace</option>
+              <option value="">All sources</option>
+              {sources.map((item) => (
+                <option key={item.value} value={item.value}>
+                  {item.label ?? humanize(item.value)}
+                </option>
+              ))}
             </select>
             <select
-              value={status}
+              value={filters.status}
               onChange={(event) => {
-                setStatus(event.target.value as "all" | PaymentStatus);
+                setFilters((current) => ({
+                  ...current,
+                  status: event.target.value,
+                }));
                 setPage(1);
               }}
-              className="h-10 rounded-lg border border-line px-3 text-[13px]"
+              className={financeSelectClasses}
               aria-label="Status"
             >
-              <option value="all">All statuses</option>
-              {PAYMENT_STATUSES.map((item) => (
-                <option key={item} value={item}>
-                  {item}
+              <option value="">All statuses</option>
+              {statusesFor(filters.source).map((item) => (
+                <option key={item.value} value={item.value}>
+                  {item.label ?? humanize(item.value)}
                 </option>
               ))}
             </select>
@@ -221,10 +273,14 @@ export function PaymentsView({
           </div>
         </div>
 
-        {pageItems.length === 0 ? (
-          <FinanceEmptyState
+        {!payments.data ? (
+          <FinanceQueryState query={payments} />
+        ) : payments.data.items.length === 0 ? (
+          <FinanceListEmpty
+            filtered={filtered}
             title="No payments match your search"
-            description="Try another keyword or clear filters."
+            emptyTitle="No payments recorded in this period"
+            onClear={clear}
           />
         ) : (
           <>
@@ -244,25 +300,39 @@ export function PaymentsView({
                   </tr>
                 </thead>
                 <tbody>
-                  {pageItems.map((row) => (
+                  {payments.data.items.map((row) => (
                     <tr key={row.id} className="border-t border-line">
                       <td className="px-4 py-3 font-semibold text-ink">
-                        {row.id}
+                        {row.reference}
                       </td>
-                      <td className="px-4 py-3">{row.guest}</td>
-                      <td className="px-4 py-3">{row.reservation}</td>
-                      <td className="px-4 py-3">{row.source}</td>
-                      <td className="px-4 py-3">{row.method}</td>
+                      <td className="px-4 py-3">{row.guestName ?? "—"}</td>
                       <td className="px-4 py-3">
-                        <FinanceMoney amount={row.amount} />
+                        {row.reservationReference ?? "—"}
                       </td>
                       <td className="px-4 py-3">
-                        <FinancePill tone={paymentStatusTone(row.status)}>
-                          {row.status}
-                        </FinancePill>
+                        {row.source ? humanize(row.source) : "—"}
                       </td>
                       <td className="px-4 py-3">
-                        {formatFinanceDate(row.date)}
+                        {row.method ? humanize(row.method) : "—"}
+                      </td>
+                      <td className="px-4 py-3">
+                        <FinanceMoney
+                          amount={row.amount}
+                          currency={row.currency}
+                        />
+                      </td>
+                      <td className="px-4 py-3">
+                        {row.status ? (
+                          <FinancePill tone={paymentStatusTone(row.status)}>
+                            {statusLabels.get(row.status) ??
+                              humanize(row.status)}
+                          </FinancePill>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
+                        {formatFinanceDate(row.receivedAt)}
                       </td>
                       <td className="px-4 py-3">
                         <button
@@ -280,13 +350,14 @@ export function PaymentsView({
             </div>
             <div className="flex justify-between border-t border-line px-4 py-3">
               <p className="text-[12px] text-ink-muted">
-                Showing {(currentPage - 1) * PAGE_SIZE + 1}–
-                {Math.min(currentPage * PAGE_SIZE, filtered.length)} of{" "}
-                {filtered.length}
+                {pageLabel(
+                  payments.data.pagination,
+                  payments.data.items.length,
+                )}
               </p>
               <Pagination
-                page={currentPage}
-                pageCount={totalPages}
+                page={payments.data.pagination.page}
+                pageCount={Math.max(1, payments.data.pagination.totalPages)}
                 onChange={setPage}
               />
             </div>
@@ -294,181 +365,93 @@ export function PaymentsView({
         )}
       </section>
 
-      {selected ? (
+      {selectedId ? (
         <PaymentDetailsDrawer
-          propertyId={propertyId}
-          payment={selected}
+          paymentId={selectedId}
+          canCorrect={can("finance.receipt.correct")}
+          canReport={can("finance.issue.report")}
           onClose={() => setSelectedId(null)}
           onCorrect={() => {
-            setCorrectId(selected.id);
+            setCorrectId(selectedId);
             setSelectedId(null);
           }}
           onReport={() => {
-            setReportId(selected.id);
+            setReportId(selectedId);
             setSelectedId(null);
           }}
           onViewReceipt={() => {
-            setReceiptId(selected.id);
+            setReceiptId(selectedId);
             setSelectedId(null);
           }}
         />
       ) : null}
 
-      {reporting ? (
-        <ReportPaymentCorrectionModal
-          payment={reporting}
+      {reportId ? (
+        <ReportDiscrepancyModal
+          paymentId={reportId}
           onClose={() => setReportId(null)}
-          onReport={(discrepancy, reference) => {
-            setRows((current) =>
-              current.map((row) =>
-                row.id === reporting.id
-                  ? {
-                      ...row,
-                      issueReference: row.issueReference ?? "FIN-0030",
-                      note: discrepancy,
-                      reference: reference || row.reference,
-                      alertTitle: "Discrepancy reported",
-                      alertBody:
-                        "Management action required. Only the property owner or Property Manager can correct a recorded receipt.",
-                      activities: [
-                        {
-                          id: `r-${Date.now()}`,
-                          label: "Discrepancy reported",
-                          meta: `Front Desk · ${reference || "Just now"}`,
-                          tone: "warning",
-                        },
-                        ...row.activities,
-                      ],
-                    }
-                  : row,
-              ),
-            );
+          onReported={() => {
+            setSelectedId(reportId);
             setReportId(null);
-            setSelectedId(reporting.id);
           }}
         />
       ) : null}
 
-      {correcting ? (
+      {correctId && can("finance.receipt.correct") ? (
         <CorrectPaymentModal
-          payment={correcting}
+          paymentId={correctId}
           onClose={() => setCorrectId(null)}
-          onConfirm={(actual, reason, note) => {
-            const original = correcting.originalAmount ?? correcting.amount;
-            const correctionRef = `COR-${String(Date.now()).slice(-4).padStart(4, "0")}`;
-            setRows((current) =>
-              current.map((row) =>
-                row.id === correcting.id
-                  ? {
-                      ...row,
-                      amount: actual,
-                      status: "Corrected",
-                      originalAmount: original,
-                      correctionAmount: actual - original,
-                      correctionReference: correctionRef,
-                      note: reason,
-                      outstandingBalance: Math.max(0, original - actual),
-                      amountCaption: "Recorded amount corrected by management.",
-                      alertTitle: "Correction saved",
-                      alertBody:
-                        "No refund was issued. The original receipt and linked correction remain in the financial history.",
-                      activities: [
-                        {
-                          id: `c-${Date.now()}`,
-                          label: "Receipt corrected",
-                          meta: `Adeyemi John · Property Manager · Just now`,
-                          tone: "success",
-                        },
-                        {
-                          id: `c-orig-${Date.now()}`,
-                          label: "Original receipt recorded",
-                          meta: `Front Desk · ${formatMoney(original)} · ${formatFinanceDate(row.date)}`,
-                          tone: "info",
-                        },
-                      ],
-                    }
-                  : row,
-              ),
-            );
+          onCorrected={() => {
+            setSelectedId(correctId);
             setCorrectId(null);
-            setSelectedId(correcting.id);
           }}
         />
       ) : null}
 
       {recordOpen ? (
-        <RecordPaymentModal
-          options={outstanding.filter(
-            (row) => row.source === "Direct" && row.outstanding > 0,
-          )}
+        <SelectReservationModal
           onClose={() => setRecordOpen(false)}
-          onContinue={(reservation) => {
-            const id = `PAY-${String(Date.now()).slice(-5)}`;
-            const created: PaymentRecord = {
-              id,
-              guest: reservation.guest,
-              reservation: reservation.reservation,
-              source: "Direct",
-              method: "Transfer",
-              amount: reservation.outstanding,
-              date: new Date().toISOString().slice(0, 10),
-              status: "Received",
-              detailKind: "direct",
-              reference: `TRF-${reservation.reservation.slice(-4)}-${String(Date.now()).slice(-3)}`,
-              recordedBy: "Front Desk",
-              receivedAt: new Date().toLocaleString("en-GB", {
-                day: "2-digit",
-                month: "short",
-                year: "numeric",
-                hour: "numeric",
-                minute: "2-digit",
-              }),
-              stayStatus: reservation.stayStatus,
-              outstandingBalance: 0,
-              amountCaption:
-                "Recorded amount received · Received by the property · recorded manually",
-              alertTitle: "Local payment record",
-              alertBody:
-                "This is a record of money received by the property. It is not a StayCity-processed transaction.",
-              activities: [
-                {
-                  id: `p-${Date.now()}`,
-                  label: "Receipt recorded",
-                  meta: "Just now · Front desk",
-                  tone: "success",
-                },
-              ],
-            };
-            setRows((current) => [created, ...current]);
+          onContinue={(target) => {
             setRecordOpen(false);
-            setReceiptId(id);
+            setReceiptTarget(target);
+          }}
+        />
+      ) : null}
+
+      {receiptTarget ? (
+        <RecordReceiptModal
+          target={receiptTarget}
+          onClose={() => setReceiptTarget(null)}
+          onViewReceipt={(paymentId) => {
+            setReceiptTarget(null);
+            setReceiptId(paymentId);
           }}
         />
       ) : null}
 
       {filtersOpen ? (
         <FilterPaymentsModal
-          source={source}
-          status={status}
+          filters={filters}
+          methods={filterOptions.data?.methods ?? []}
+          sources={sources}
+          statusesFor={statusesFor}
           onClose={() => setFiltersOpen(false)}
           onApply={(next) => {
-            setSource(next.source);
-            setStatus(next.status);
+            setFilters(next);
             setPage(1);
             setFiltersOpen(false);
           }}
           onReset={() => {
-            setSource("all");
-            setStatus("all");
+            setFilters(noFilters);
             setPage(1);
             setFiltersOpen(false);
           }}
         />
       ) : null}
 
-      {receipt ? (
+      {receiptId ? (
         <PaymentReceiptModal
-          payment={receipt}
+          paymentId={receiptId}
           onClose={() => setReceiptId(null)}
         />
       ) : null}
@@ -476,49 +459,77 @@ export function PaymentsView({
   );
 }
 
+function usePayment(paymentId: string) {
+  const { propertyId } = useWorkspace();
+  return useQuery({
+    queryKey: financeKeys.detail(propertyId, "payments", paymentId),
+    queryFn: () => financeApi.payment(propertyId, paymentId),
+  });
+}
+
 function PaymentDetailsDrawer({
-  propertyId,
-  payment,
+  paymentId,
+  canCorrect,
+  canReport,
   onClose,
   onCorrect,
   onReport,
   onViewReceipt,
 }: {
-  propertyId: string;
-  payment: PaymentRecord;
+  paymentId: string;
+  canCorrect: boolean;
+  canReport: boolean;
   onClose: () => void;
   onCorrect: () => void;
   onReport: () => void;
   onViewReceipt: () => void;
 }) {
-  const kind = payment.detailKind ?? (payment.source === "Direct" ? "direct" : "marketplace");
-  const isCorrected = payment.status === "Corrected";
-  const originalAmount = payment.originalAmount ?? payment.amount;
-  const correctionAmount =
-    payment.correctionAmount ?? payment.amount - originalAmount;
-  const reservationHref =
-    payment.reservation !== "Not created"
-      ? `/properties/${propertyId}/reservations/${payment.reservation}`
-      : null;
+  const { propertyId, routeKey } = useWorkspace();
+  const detail = usePayment(paymentId);
+  const activity = useQuery({
+    queryKey: [
+      ...financeKeys.detail(propertyId, "payments", paymentId),
+      "activity",
+    ],
+    queryFn: () => financeApi.paymentActivity(propertyId, paymentId),
+  });
+  const payment = detail.data;
+  const kind = payment ? paymentKind(payment) : "direct";
+  const isCorrected = payment?.status === "CORRECTED";
+  const currency = payment?.currency ?? "NGN";
+  const reservationHref = payment?.reservationId
+    ? `/properties/${routeKey}/reservations/${payment.reservationId}`
+    : null;
+  const issueHref = payment?.issue?.id
+    ? `/properties/${routeKey}/finance/issues?issue=${payment.issue.id}`
+    : null;
+  const refresh = () => {
+    void detail.refetch();
+    void activity.refetch();
+  };
 
   return (
     <FinanceDrawer
       title="Payment details"
       subtitle={
-        isCorrected
-          ? `${payment.id} · Direct · original receipt retained`
-          : `${payment.id} · ${
-              kind === "direct"
-                ? "Direct receipt"
-                : kind === "processing"
-                  ? "Marketplace attempt"
-                  : "Marketplace"
-            }`
+        payment
+          ? isCorrected
+            ? `${payment.reference} · ${humanize(payment.source)} · original receipt retained`
+            : `${payment.reference} · ${
+                kind === "direct"
+                  ? "Direct receipt"
+                  : kind === "processing"
+                    ? "Marketplace attempt"
+                    : "Marketplace"
+              }`
+          : undefined
       }
       badge={
-        <FinancePill tone={paymentStatusTone(payment.status)}>
-          {payment.status}
-        </FinancePill>
+        payment?.status ? (
+          <FinancePill tone={paymentStatusTone(payment.status)}>
+            {humanize(payment.status)}
+          </FinancePill>
+        ) : undefined
       }
       onClose={onClose}
       footer={
@@ -533,6 +544,8 @@ function PaymentDetailsDrawer({
           {kind === "processing" ? (
             <button
               type="button"
+              onClick={refresh}
+              disabled={detail.isFetching || activity.isFetching}
               className={buttonClasses({
                 size: "sm",
                 className: "h-10 px-4 text-[13px]",
@@ -540,18 +553,18 @@ function PaymentDetailsDrawer({
             >
               Refresh status
             </button>
-          ) : kind === "review" && payment.issueReference ? (
-            <a
-              href={`/properties/${propertyId}/finance/issues?issue=${payment.issueReference}`}
+          ) : issueHref ? (
+            <Link
+              href={issueHref}
               className={buttonClasses({
                 size: "sm",
                 className: "h-10 px-4 text-[13px]",
               })}
             >
               View financial issue
-            </a>
+            </Link>
           ) : reservationHref ? (
-            <a
+            <Link
               href={reservationHref}
               className={buttonClasses({
                 size: "sm",
@@ -559,241 +572,202 @@ function PaymentDetailsDrawer({
               })}
             >
               View reservation
-            </a>
+            </Link>
           ) : null}
         </>
       }
     >
-      {isCorrected ? (
-        <>
-          <p className="text-[12px] text-ink-muted">Actual amount received</p>
-          <p className="mt-1 text-3xl font-bold text-ink">
-            {formatMoney(payment.amount)}
-          </p>
-          <p className="mt-1 text-[12px] text-ink-muted">
-            {payment.amountCaption ??
-              "Recorded amount corrected by management."}
-          </p>
-
-          <div className="mt-5 rounded-xl border border-line px-3 py-1">
-            <p className="pt-2 text-[12px] font-semibold">Correction breakdown</p>
-            <FinanceDetailRow
-              label="Original recorded amount"
-              value={formatMoney(originalAmount)}
-            />
-            <FinanceDetailRow
-              label="Linked correction"
-              value={
-                <span className="font-semibold text-brand-600">
-                  {formatMoney(correctionAmount)}
-                </span>
-              }
-            />
-            <FinanceDetailRow
-              label="Actual amount received"
-              value={formatMoney(payment.amount)}
-            />
-            <FinanceDetailRow
-              label="Correction reference"
-              value={payment.correctionReference ?? "—"}
-            />
-          </div>
-
-          <div className="mt-4">
-            <FinanceAlert tone="success" title="Correction saved">
-              {payment.alertBody ??
-                "No refund was issued. The original receipt and linked correction remain in the financial history."}
-            </FinanceAlert>
-          </div>
-        </>
+      {!payment ? (
+        <FinanceQueryState query={detail} />
       ) : (
         <>
-          <p className="text-3xl font-bold text-ink">
-            {formatMoney(payment.amount)}
-          </p>
-          <p className="mt-1 text-[12px] text-ink-muted">
-            {payment.amountCaption ??
-              (payment.source === "Direct"
-                ? "Recorded amount received"
-                : "Verified payment")}
-          </p>
+          {isCorrected ? (
+            <>
+              <p className="text-[12px] text-ink-muted">
+                Actual amount received
+              </p>
+              <p className="mt-1 text-3xl font-bold text-ink">
+                {formatMoney(
+                  payment.correctedAmount ?? payment.amount,
+                  currency,
+                )}
+              </p>
+              <p className="mt-1 text-[12px] text-ink-muted">
+                Recorded amount corrected by management.
+              </p>
 
-          <div className="mt-5 rounded-xl border border-line px-3 py-1">
-            <p className="pt-2 text-[12px] font-semibold">Payment information</p>
-            {kind === "direct" ? (
-              <>
-                <FinanceDetailRow label="Method" value={payment.method} />
+              <div className="mt-5 rounded-xl border border-line px-3 py-1">
+                <p className="pt-2 text-[12px] font-semibold">
+                  Correction breakdown
+                </p>
                 <FinanceDetailRow
-                  label="Reference"
-                  value={payment.reference ?? "—"}
+                  label="Original recorded amount"
+                  value={formatMoney(payment.originalAmount, currency)}
                 />
                 <FinanceDetailRow
-                  label="Received"
-                  value={payment.receivedAt ?? formatFinanceDate(payment.date)}
+                  label="Linked correction"
+                  value={
+                    <span className="font-semibold text-brand-600">
+                      {formatMoney(payment.correctionAmount, currency)}
+                    </span>
+                  }
                 />
                 <FinanceDetailRow
-                  label="Recorded by"
-                  value={payment.recordedBy ?? "—"}
-                />
-              </>
-            ) : kind === "processing" ? (
-              <>
-                <FinanceDetailRow
-                  label="Collector"
-                  value={payment.collector ?? "StayCity"}
-                />
-                <FinanceDetailRow label="Method" value={payment.method} />
-                <FinanceDetailRow
-                  label="Provider reference"
-                  value={payment.providerReference ?? "—"}
+                  label="Actual amount received"
+                  value={formatMoney(
+                    payment.correctedAmount ?? payment.amount,
+                    currency,
+                  )}
                 />
                 <FinanceDetailRow
-                  label="Started"
-                  value={payment.receivedAt ?? formatFinanceDate(payment.date)}
+                  label="Correction reference"
+                  value={payment.correctionReference ?? "—"}
                 />
+                {payment.correctionReason ? (
+                  <FinanceDetailRow
+                    label="Reason"
+                    value={payment.correctionReason}
+                  />
+                ) : null}
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="text-3xl font-bold text-ink">
+                {formatMoney(payment.amount, currency)}
+              </p>
+              <p className="mt-1 text-[12px] text-ink-muted">
+                {payment.source === "DIRECT"
+                  ? "Recorded amount received"
+                  : "Verified payment"}
+              </p>
+
+              <div className="mt-5 rounded-xl border border-line px-3 py-1">
+                <p className="pt-2 text-[12px] font-semibold">
+                  Payment information
+                </p>
+                {payment.collector ? (
+                  <FinanceDetailRow
+                    label="Collector"
+                    value={humanize(payment.collector)}
+                  />
+                ) : null}
+                {payment.provider ? (
+                  <FinanceDetailRow label="Provider" value={payment.provider} />
+                ) : null}
                 <FinanceDetailRow
-                  label="Reservation"
-                  value={payment.reservation}
+                  label="Method"
+                  value={payment.method ? humanize(payment.method) : "—"}
                 />
-              </>
-            ) : kind === "review" ? (
-              <>
+                {kind === "direct" ? (
+                  <FinanceDetailRow
+                    label="Reference"
+                    value={payment.transactionReference ?? "—"}
+                  />
+                ) : (
+                  <FinanceDetailRow
+                    label="Provider reference"
+                    value={payment.providerReference ?? "—"}
+                  />
+                )}
                 <FinanceDetailRow
-                  label="Provider"
-                  value={payment.provider ?? "—"}
+                  label={
+                    kind === "direct"
+                      ? "Received"
+                      : kind === "processing"
+                        ? "Started"
+                        : "Verified"
+                  }
+                  value={formatFinanceDateTime(payment.receivedAt)}
                 />
-                <FinanceDetailRow
-                  label="Provider reference"
-                  value={payment.providerReference ?? "—"}
-                />
-                <FinanceDetailRow
-                  label="Provider result"
-                  value={<FinancePill tone="success">Succeeded</FinancePill>}
-                />
-                <FinanceDetailRow
-                  label="Reservation"
-                  value={payment.reservation}
-                />
-                <FinanceDetailRow
-                  label="Issue reference"
-                  value={payment.issueReference ?? "—"}
-                />
-              </>
-            ) : (
-              <>
-                <FinanceDetailRow
-                  label="Collector"
-                  value={payment.collector ?? "StayCity"}
-                />
-                <FinanceDetailRow
-                  label="Provider"
-                  value={payment.provider ?? "—"}
-                />
-                <FinanceDetailRow label="Method" value={payment.method} />
-                <FinanceDetailRow
-                  label="Provider reference"
-                  value={payment.providerReference ?? "—"}
-                />
-                <FinanceDetailRow
-                  label="Verified"
-                  value={payment.receivedAt ?? formatFinanceDate(payment.date)}
-                />
-              </>
-            )}
+                {kind === "direct" ? (
+                  <FinanceDetailRow
+                    label="Recorded by"
+                    value={payment.recordedBy ?? "—"}
+                  />
+                ) : null}
+                {payment.issue?.reference ? (
+                  <FinanceDetailRow
+                    label="Issue reference"
+                    value={payment.issue.reference}
+                  />
+                ) : null}
+              </div>
+            </>
+          )}
+
+          <div className="mt-4 rounded-xl border border-line px-3 py-1">
+            <p className="pt-2 text-[12px] font-semibold">Linked reservation</p>
+            <FinanceDetailRow
+              label="Reservation"
+              value={payment.reservationReference ?? "—"}
+            />
+            <FinanceDetailRow label="Guest" value={payment.guestName ?? "—"} />
+            {payment.stayStatus ? (
+              <FinanceDetailRow
+                label="Stay status"
+                value={
+                  <FinancePill tone="brand">
+                    {humanize(payment.stayStatus)}
+                  </FinancePill>
+                }
+              />
+            ) : null}
+            {payment.reservationStatus ? (
+              <FinanceDetailRow
+                label="Reservation status"
+                value={
+                  <FinancePill tone="brand">
+                    {humanize(payment.reservationStatus)}
+                  </FinancePill>
+                }
+              />
+            ) : null}
+            {payment.outstandingBalance !== null ? (
+              <FinanceDetailRow
+                label="Outstanding balance"
+                value={formatMoney(payment.outstandingBalance, currency)}
+              />
+            ) : null}
           </div>
 
-          {kind === "direct" || kind === "marketplace" ? (
-            <div className="mt-4 rounded-xl border border-line px-3 py-1">
-              <p className="pt-2 text-[12px] font-semibold">Linked reservation</p>
-              <FinanceDetailRow
-                label="Reservation"
-                value={payment.reservation}
-              />
-              <FinanceDetailRow label="Guest" value={payment.guest} />
-              {kind === "direct" ? (
-                <>
-                  <FinanceDetailRow
-                    label="Stay status"
-                    value={
-                      payment.stayStatus ? (
-                        <FinancePill tone="brand">
-                          {payment.stayStatus}
-                        </FinancePill>
-                      ) : (
-                        "—"
-                      )
-                    }
-                  />
-                  <FinanceDetailRow
-                    label="Outstanding balance"
-                    value={formatMoney(payment.outstandingBalance ?? 0)}
-                  />
-                </>
-              ) : (
-                <>
-                  <FinanceDetailRow
-                    label="Reservation status"
-                    value={
-                      payment.reservationStatus ? (
-                        <FinancePill tone="brand">
-                          {payment.reservationStatus}
-                        </FinancePill>
-                      ) : (
-                        "—"
-                      )
-                    }
-                  />
-                  <FinanceDetailRow
-                    label="Payment status"
-                    value={<FinancePill tone="success">Paid</FinancePill>}
-                  />
-                </>
-              )}
-            </div>
-          ) : null}
-
-          {kind === "review" ? (
-            <div className="mt-4 rounded-xl border border-line px-3 py-3">
-              <p className="text-[12px] font-semibold text-ink">
-                Responsible team
-              </p>
-              <p className="mt-1 text-[13px] text-ink">StayCity Finance</p>
-            </div>
-          ) : null}
-
-          {payment.alertTitle ? (
+          {payment.safeReason || payment.nextAction || payment.note ? (
             <div className="mt-4">
               <FinanceAlert
                 tone={
-                  kind === "processing" || kind === "review"
+                  kind === "processing" || kind === "review" || payment.issue
                     ? "warning"
-                    : payment.issueReference
-                      ? "warning"
-                      : "info"
+                    : "info"
                 }
-                title={payment.alertTitle}
               >
-                {payment.alertBody}
+                {[payment.safeReason, payment.nextAction, payment.note]
+                  .filter(Boolean)
+                  .join(" ")}
               </FinanceAlert>
             </div>
           ) : null}
 
-          {kind === "direct" ? (
-            <div className="mt-4 flex flex-wrap gap-3 text-[13px] font-semibold">
-              <button
-                type="button"
-                onClick={onViewReceipt}
-                className="text-brand-600 hover:text-brand-700"
-              >
-                Download receipt
-              </button>
+          <div className="mt-4 flex flex-wrap gap-3 text-[13px] font-semibold">
+            <button
+              type="button"
+              onClick={onViewReceipt}
+              className="text-brand-600 hover:text-brand-700"
+            >
+              View receipt
+            </button>
+            {canReport &&
+            payment.source !== "MARKETPLACE" &&
+            kind === "direct" &&
+            !isCorrected ? (
               <button
                 type="button"
                 onClick={onReport}
                 className="text-brand-600 hover:text-brand-700"
               >
-                Report payment correction
+                Report payment discrepancy
               </button>
+            ) : null}
+            {kind === "direct" && canCorrect ? (
               <button
                 type="button"
                 onClick={onCorrect}
@@ -801,86 +775,41 @@ function PaymentDetailsDrawer({
               >
                 Correct recorded payment
               </button>
-            </div>
-          ) : null}
+            ) : null}
+          </div>
 
-          {kind === "marketplace" ? (
-            <div className="mt-4 flex flex-wrap gap-3 text-[13px] font-semibold">
-              <button
-                type="button"
-                onClick={onViewReceipt}
-                className="text-brand-600 hover:text-brand-700"
-              >
-                Download payment receipt
-              </button>
-              <button
-                type="button"
-                className="text-brand-600 hover:text-brand-700"
-              >
-                View invoice
-              </button>
-            </div>
-          ) : null}
+          {activity.error ? (
+            <FormAlert error={activity.error} className="mt-5" />
+          ) : (
+            <FinanceActivityList
+              title={isCorrected ? "Activity" : "Latest activity"}
+              items={activity.data ?? []}
+            />
+          )}
         </>
       )}
-
-      {payment.activities.length > 0 ? (
-        <div className="mt-5">
-          <p className="mb-3 text-[12px] font-semibold">
-            {isCorrected ? "Activity" : "Latest activity"}
-          </p>
-          <ul className="relative space-y-4 pl-4">
-            <span
-              aria-hidden="true"
-              className="absolute top-1.5 bottom-1.5 left-[5px] w-px bg-brand-100"
-            />
-            {payment.activities.map((item, index) => (
-              <li key={item.id} className="relative">
-                <span
-                  className={`absolute top-1.5 -left-4 size-2.5 rounded-full ${
-                    index === 0
-                      ? "bg-brand-600"
-                      : "border-2 border-brand-600 bg-surface"
-                  }`}
-                />
-                <p className="text-[13px] font-semibold text-ink">
-                  {item.label}
-                </p>
-                <p className="mt-0.5 text-[12px] text-ink-muted">{item.meta}</p>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
     </FinanceDrawer>
   );
 }
 
-function RecordPaymentModal({
-  options,
+function SelectReservationModal({
   onClose,
   onContinue,
 }: {
-  options: OutstandingBalance[];
   onClose: () => void;
-  onContinue: (row: OutstandingBalance) => void;
+  onContinue: (target: ReceiptTarget) => void;
 }) {
-  const [search, setSearch] = useState("Sophia Lee - RES-1056");
-  const matches = useMemo(() => {
-    const term = search.trim().toLowerCase();
-    if (!term) return options.slice(0, 4);
-    return options.filter(
-      (row) =>
-        row.guest.toLowerCase().includes(term) ||
-        row.reservation.toLowerCase().includes(term) ||
-        `${row.guest} - ${row.reservation}`.toLowerCase().includes(term),
-    );
-  }, [options, search]);
-  const [selectedId, setSelectedId] = useState<string | null>(
-    matches[0]?.id ?? null,
-  );
+  const { propertyId } = useWorkspace();
+  const [search, setSearch] = useState("");
+  const term = useDeferredValue(search.trim());
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const results = useQuery({
+    queryKey: financeKeys.payables(propertyId, term),
+    queryFn: () => financeApi.payableReservations(propertyId, term),
+  });
+  const matches = results.data ?? [];
   const selected =
-    matches.find((row) => row.id === selectedId) ?? matches[0] ?? null;
+    matches.find((row) => row.reservationId === selectedId) ?? null;
 
   return (
     <Modal
@@ -906,20 +835,23 @@ function RecordPaymentModal({
           </div>
         </label>
 
-        {matches.length === 0 ? (
+        {!results.data ? (
+          <FinanceQueryState query={results} />
+        ) : matches.length === 0 ? (
           <p className="rounded-xl border border-dashed border-line px-4 py-6 text-center text-[13px] text-ink-muted">
-            No direct reservations with an outstanding balance matched your
-            search.
+            {term
+              ? "No reservations matched your search."
+              : "No reservations are awaiting payment."}
           </p>
         ) : (
-          <ul className="space-y-2">
-            {matches.slice(0, 4).map((row) => {
-              const active = (selected?.id ?? null) === row.id;
+          <ul className="max-h-[320px] space-y-2 overflow-y-auto">
+            {matches.map((row) => {
+              const active = selected?.reservationId === row.reservationId;
               return (
-                <li key={row.id}>
+                <li key={row.reservationId}>
                   <button
                     type="button"
-                    onClick={() => setSelectedId(row.id)}
+                    onClick={() => setSelectedId(row.reservationId)}
                     className={cn(
                       "flex w-full items-start gap-3 rounded-xl border px-3.5 py-3 text-left transition-colors",
                       active
@@ -941,17 +873,26 @@ function RecordPaymentModal({
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="block text-[13px] font-semibold text-ink">
-                        {row.guest} · {row.reservation}
+                        {[row.guestName, row.reservationReference]
+                          .filter(Boolean)
+                          .join(" · ")}
                       </span>
                       <span className="mt-0.5 block text-[12px] text-ink-muted">
-                        {row.source} booking · {row.stayStatus}
+                        {[
+                          row.source ? `${humanize(row.source)} booking` : null,
+                          row.stayStatus ? humanize(row.stayStatus) : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
                       </span>
-                      <span className="mt-2 block text-[13px] font-bold text-ink">
-                        {formatMoney(row.outstanding)}{" "}
-                        <span className="font-medium text-ink-muted">
-                          Outstanding balance
+                      {row.outstanding !== null ? (
+                        <span className="mt-2 block text-[13px] font-bold text-ink">
+                          {formatMoney(row.outstanding, row.currency)}{" "}
+                          <span className="font-medium text-ink-muted">
+                            Outstanding balance
+                          </span>
                         </span>
-                      </span>
+                      ) : null}
                     </span>
                   </button>
                 </li>
@@ -961,9 +902,8 @@ function RecordPaymentModal({
         )}
 
         <FinanceAlert tone="info">
-          Use existing reservation payment flow. Only record actual property
-          collections. Marketplace accommodation payments cannot be manually
-          settled.
+          Only record actual property collections. Marketplace accommodation
+          payments cannot be manually settled.
         </FinanceAlert>
 
         <div className="flex justify-end gap-2">
@@ -971,9 +911,17 @@ function RecordPaymentModal({
             Cancel
           </ModalButton>
           <ModalButton
-            disabled={!selected}
+            disabled={!selected?.reservationId}
             onClick={() => {
-              if (selected) onContinue(selected);
+              if (!selected?.reservationId) return;
+              onContinue({
+                reservationId: selected.reservationId,
+                reservationReference: selected.reservationReference,
+                guestName: selected.guestName,
+                source: selected.source,
+                currency: selected.currency,
+                outstanding: selected.outstanding,
+              });
             }}
           >
             Continue
@@ -985,26 +933,26 @@ function RecordPaymentModal({
 }
 
 function FilterPaymentsModal({
-  source,
-  status,
+  filters,
+  methods,
+  sources,
+  statusesFor,
   onClose,
   onApply,
   onReset,
 }: {
-  source: "all" | FinanceSource;
-  status: "all" | PaymentStatus;
+  filters: Filters;
+  methods: FilterOption[];
+  sources: FilterOption[];
+  statusesFor: (source: string) => FilterOption[];
   onClose: () => void;
-  onApply: (next: {
-    source: "all" | FinanceSource;
-    status: "all" | PaymentStatus;
-  }) => void;
+  onApply: (next: Filters) => void;
   onReset: () => void;
 }) {
-  const [draftSource, setDraftSource] = useState(source);
-  const [draftStatus, setDraftStatus] = useState(status);
-  const [method, setMethod] = useState<"all" | PaymentMethod>("all");
-  const [fromDate, setFromDate] = useState("2024-11-12");
-  const [toDate, setToDate] = useState("2024-12-11");
+  const { period, setPeriod } = useFinancePeriod();
+  const [draft, setDraft] = useState(filters);
+  const [fromDate, setFromDate] = useState(period.from ?? "");
+  const [toDate, setToDate] = useState(period.to ?? "");
 
   return (
     <Modal
@@ -1020,6 +968,7 @@ function FilterPaymentsModal({
             <input
               type="date"
               value={fromDate}
+              max={toDate || undefined}
               onChange={(event) => setFromDate(event.target.value)}
               className={financeFieldClasses}
             />
@@ -1029,6 +978,7 @@ function FilterPaymentsModal({
             <input
               type="date"
               value={toDate}
+              min={fromDate || undefined}
               onChange={(event) => setToDate(event.target.value)}
               className={financeFieldClasses}
             />
@@ -1038,61 +988,81 @@ function FilterPaymentsModal({
         <label className="block">
           <span className={financeLabelClasses}>Payment method</span>
           <select
-            value={method}
+            value={draft.method}
             onChange={(event) =>
-              setMethod(event.target.value as "all" | PaymentMethod)
+              setDraft((current) => ({
+                ...current,
+                method: event.target.value,
+              }))
             }
             className={financeFieldClasses}
           >
-            <option value="all">All methods</option>
-            <option value="Cash">Cash</option>
-            <option value="Transfer">Transfer</option>
-            <option value="Card">Card</option>
-            <option value="POS">POS</option>
+            <option value="">All methods</option>
+            {methods.map((item) => (
+              <option key={item.value} value={item.value}>
+                {item.label ?? humanize(item.value)}
+              </option>
+            ))}
           </select>
         </label>
 
         <label className="block">
           <span className={financeLabelClasses}>Booking source</span>
           <select
-            value={draftSource}
+            value={draft.source}
             onChange={(event) =>
-              setDraftSource(event.target.value as "all" | FinanceSource)
+              setDraft((current) => ({
+                ...current,
+                source: event.target.value,
+              }))
             }
             className={financeFieldClasses}
           >
-            <option value="all">All sources</option>
-            <option value="Direct">Direct</option>
-            <option value="Marketplace">Marketplace</option>
+            <option value="">All sources</option>
+            {sources.map((item) => (
+              <option key={item.value} value={item.value}>
+                {item.label ?? humanize(item.value)}
+              </option>
+            ))}
           </select>
         </label>
 
         <label className="block">
           <span className={financeLabelClasses}>Payment status</span>
           <select
-            value={draftStatus}
+            value={draft.status}
             onChange={(event) =>
-              setDraftStatus(event.target.value as "all" | PaymentStatus)
+              setDraft((current) => ({
+                ...current,
+                status: event.target.value,
+              }))
             }
             className={financeFieldClasses}
           >
-            <option value="all">All statuses</option>
-            {PAYMENT_STATUSES.map((item) => (
-              <option key={item} value={item}>
-                {item}
+            <option value="">All statuses</option>
+            {statusesFor(draft.source).map((item) => (
+              <option key={item.value} value={item.value}>
+                {item.label ?? humanize(item.value)}
               </option>
             ))}
           </select>
         </label>
 
         <div className="flex justify-end gap-2">
-          <ModalButton tone="secondary" onClick={onReset}>
+          <ModalButton
+            tone="secondary"
+            onClick={() => {
+              setPeriod({});
+              onReset();
+            }}
+          >
             Reset
           </ModalButton>
           <ModalButton
-            onClick={() =>
-              onApply({ source: draftSource, status: draftStatus })
-            }
+            onClick={() => {
+              if (fromDate && toDate) setPeriod({ from: fromDate, to: toDate });
+              onApply(draft);
+            }}
           >
             Apply filters
           </ModalButton>
@@ -1103,124 +1073,220 @@ function FilterPaymentsModal({
 }
 
 function PaymentReceiptModal({
-  payment,
+  paymentId,
   onClose,
 }: {
-  payment: PaymentRecord;
+  paymentId: string;
   onClose: () => void;
 }) {
+  const { propertyId } = useWorkspace();
+  const receipt = useQuery({
+    queryKey: [
+      ...financeKeys.detail(propertyId, "payments", paymentId),
+      "receipt",
+    ],
+    queryFn: () => financeApi.receipt(propertyId, paymentId),
+  });
+  const data = receipt.data;
+
   return (
     <Modal
       onClose={onClose}
       title="Payment receipt"
-      description={`Receipt ${payment.id} · ${
-        payment.source === "Direct" ? "Direct collection" : "Marketplace"
-      }`}
+      description={
+        data
+          ? `Receipt ${data.reference}${data.source ? ` · ${humanize(data.source)}` : ""}`
+          : undefined
+      }
       size="md"
     >
-      <div className="space-y-4">
-        <div>
-          <p className="text-[14px] font-semibold text-ink">
-            Harbour House Hotel Lagos
-          </p>
-          <p className="mt-1 text-[12px] text-ink-muted">
-            Property-recorded collection · NGN
-          </p>
-        </div>
+      {!data ? (
+        <FinanceQueryState query={receipt} />
+      ) : (
+        <div className="space-y-4">
+          <div>
+            <p className="text-[14px] font-semibold text-ink">
+              {data.propertyName ?? "—"}
+            </p>
+            <p className="mt-1 text-[12px] text-ink-muted">
+              {[
+                data.collector
+                  ? `Collected by ${humanize(data.collector)}`
+                  : null,
+                data.currency,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </p>
+          </div>
 
-        <div className="rounded-xl bg-brand-50 px-4 py-4">
-          <p className="text-[12px] text-brand-700">Amount received</p>
-          <p className="mt-1 text-[24px] font-bold text-ink">
-            {formatMoney(payment.amount)}
-          </p>
-        </div>
+          <div className="rounded-xl bg-brand-50 px-4 py-4">
+            <p className="text-[12px] text-brand-700">Amount received</p>
+            <p className="mt-1 text-[24px] font-bold text-ink">
+              {formatMoney(data.amount, data.currency)}
+            </p>
+          </div>
 
-        <div className="rounded-xl border border-line px-3 py-1">
-          <FinanceDetailRow label="Reservation" value={payment.reservation} />
-          <FinanceDetailRow label="Guest" value={payment.guest} />
-          <FinanceDetailRow label="Method" value={payment.method} />
-          <FinanceDetailRow
-            label="Reference"
-            value={payment.reference ?? payment.providerReference ?? "—"}
-          />
-          <FinanceDetailRow
-            label="Recorded"
-            value={payment.receivedAt ?? formatFinanceDate(payment.date)}
-          />
-          <FinanceDetailRow label="Payment record" value={payment.id} />
-        </div>
+          <div className="rounded-xl border border-line px-3 py-1">
+            <FinanceDetailRow
+              label="Reservation"
+              value={data.reservationReference ?? "—"}
+            />
+            <FinanceDetailRow label="Guest" value={data.guestName ?? "—"} />
+            <FinanceDetailRow
+              label="Method"
+              value={data.method ? humanize(data.method) : "—"}
+            />
+            <FinanceDetailRow
+              label="Reference"
+              value={data.transactionReference ?? "—"}
+            />
+            <FinanceDetailRow
+              label="Recorded"
+              value={formatFinanceDateTime(data.receivedAt)}
+            />
+            {data.recordedBy ? (
+              <FinanceDetailRow label="Recorded by" value={data.recordedBy} />
+            ) : null}
+            <FinanceDetailRow label="Payment record" value={data.reference} />
+          </div>
 
-        <div className="flex justify-end gap-2">
-          <ModalButton tone="secondary" onClick={onClose}>
-            Close
-          </ModalButton>
-          <ModalButton onClick={onClose}>Download receipt</ModalButton>
+          <div className="flex justify-end gap-2">
+            <ModalButton tone="secondary" onClick={onClose}>
+              Close
+            </ModalButton>
+            <ModalButton onClick={() => window.print()}>
+              Print receipt
+            </ModalButton>
+          </div>
         </div>
-      </div>
+      )}
     </Modal>
   );
 }
 
-function ReportPaymentCorrectionModal({
-  payment,
+function ReportDiscrepancyModal({
+  paymentId,
   onClose,
-  onReport,
+  onReported,
 }: {
-  payment: PaymentRecord;
+  paymentId: string;
   onClose: () => void;
-  onReport: (discrepancy: string, reference: string) => void;
+  onReported: () => void;
 }) {
-  const [discrepancy, setDiscrepancy] = useState(
-    payment.note ??
-      `Receipt entered as ${formatMoney(payment.amount)} instead of ₦5,000.`,
-  );
-  const [reference, setReference] = useState(
-    payment.reference
-      ? `Cash receipt ${payment.reference}`
-      : "Cash receipt CR-1055-01",
-  );
+  const { propertyId } = useWorkspace();
+  const invalidate = useInvalidateFinance();
+  const payment = usePayment(paymentId);
+  const [reportedAmount, setReportedAmount] = useState("");
+  const [note, setNote] = useState("");
+  const [evidence, setEvidence] = useState("");
+  const parsed = Number(reportedAmount);
+  const report = useMutation({
+    mutationFn: () =>
+      financeApi.reportDiscrepancy(propertyId, paymentId, {
+        reportedAmount: parsed,
+        note: note.trim(),
+        evidenceReference: evidence.trim() || undefined,
+      }),
+    onSuccess: () => {
+      void invalidate();
+      onReported();
+    },
+  });
+  const data = payment.data;
+  const ready =
+    reportedAmount.trim() !== "" &&
+    Number.isFinite(parsed) &&
+    parsed >= 0 &&
+    Boolean(note.trim());
 
   return (
     <Modal
       onClose={onClose}
-      title="Report payment correction"
-      description={`${payment.id} · ${payment.guest} · Direct receipt`}
+      title="Report payment discrepancy"
+      description={
+        data
+          ? [data.reference, data.guestName, "Direct receipt"]
+              .filter(Boolean)
+              .join(" · ")
+          : undefined
+      }
       size="xl"
+      busy={report.isPending}
     >
       <div className="space-y-4">
-        <FinanceAlert tone="warning" title="Management action required">
-          Only the property owner or Property Manager can correct a recorded
-          receipt. Report the discrepancy with supporting information.
+        <FinanceAlert tone="warning" title="Management review">
+          This opens a financial issue for the property owner or Property
+          Manager. The recorded amount is not changed.
         </FinanceAlert>
+
+        {data ? (
+          <div className="rounded-xl border border-line px-3 py-1">
+            <FinanceDetailRow
+              label="Recorded amount"
+              value={formatMoney(data.amount, data.currency)}
+            />
+          </div>
+        ) : null}
 
         <label className="block">
           <span className={financeLabelClasses}>
-            Reported discrepancy <span className="text-danger">*</span>
+            Amount actually received <span className="text-danger">*</span>
           </span>
-          <textarea
-            value={discrepancy}
-            onChange={(event) => setDiscrepancy(event.target.value)}
-            rows={3}
-            className="w-full rounded-lg border border-line px-3 py-2 text-[13px] outline-none focus:border-brand-500"
+          <input
+            type="number"
+            min={0}
+            required
+            value={reportedAmount}
+            onChange={(event) => setReportedAmount(event.target.value)}
+            className={financeFieldClasses}
+          />
+          <FieldError
+            id="discrepancy-amount"
+            message={fieldError(report.error, "reportedAmount")}
           />
         </label>
 
         <label className="block">
-          <span className={financeLabelClasses}>Supporting reference</span>
-          <input
-            value={reference}
-            onChange={(event) => setReference(event.target.value)}
-            className={financeFieldClasses}
+          <span className={financeLabelClasses}>
+            Note <span className="text-danger">*</span>
+          </span>
+          <textarea
+            value={note}
+            required
+            onChange={(event) => setNote(event.target.value)}
+            rows={3}
+            className="w-full rounded-lg border border-line px-3 py-2 text-[13px] outline-none focus:border-brand-500"
+          />
+          <FieldError
+            id="discrepancy-note"
+            message={fieldError(report.error, "note")}
           />
         </label>
+
+        <label className="block">
+          <span className={financeLabelClasses}>Evidence reference</span>
+          <input
+            value={evidence}
+            onChange={(event) => setEvidence(event.target.value)}
+            className={financeFieldClasses}
+          />
+          <FieldError
+            id="discrepancy-evidence"
+            message={fieldError(report.error, "evidenceReference")}
+          />
+        </label>
+
+        <FormAlert error={report.error} />
 
         <div className="flex justify-end gap-2">
           <ModalButton tone="secondary" onClick={onClose}>
             Cancel
           </ModalButton>
           <ModalButton
-            disabled={!discrepancy.trim()}
-            onClick={() => onReport(discrepancy.trim(), reference.trim())}
+            disabled={!ready}
+            pending={report.isPending}
+            onClick={() => report.mutate()}
           >
             Report discrepancy
           </ModalButton>
@@ -1231,143 +1297,210 @@ function ReportPaymentCorrectionModal({
 }
 
 function CorrectPaymentModal({
-  payment,
+  paymentId,
   onClose,
-  onConfirm,
+  onCorrected,
 }: {
-  payment: PaymentRecord;
+  paymentId: string;
   onClose: () => void;
-  onConfirm: (actual: number, reason: string, note: string) => void;
+  onCorrected: () => void;
 }) {
-  const original = payment.originalAmount ?? payment.amount;
-  const [actual, setActual] = useState("5000");
-  const [reason, setReason] = useState(
-    payment.note ??
-      "An extra zero was entered when recording the cash receipt.",
-  );
-  const [note, setNote] = useState(
-    `Cash receipt ${payment.reference ?? "CR-1055-01"} confirms ₦5,000.`,
-  );
-  const [confirmed, setConfirmed] = useState(true);
-  const parsed = Number(String(actual).replace(/[₦,\s]/g, ""));
-  const correction = Number.isFinite(parsed) ? parsed - original : 0;
-  const balanceDue = Number.isFinite(parsed)
-    ? Math.max(0, original - parsed)
-    : 0;
+  const { propertyId } = useWorkspace();
+  const invalidate = useInvalidateFinance();
+  const op = useOperationReference("OP-COR");
+  const payment = usePayment(paymentId);
+  const [actual, setActual] = useState("");
+  const [reason, setReason] = useState("");
+  const [evidence, setEvidence] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const parsed = Number(actual);
+  const valid = actual !== "" && Number.isFinite(parsed) && parsed >= 0;
+
+  const preview = useMutation({
+    mutationFn: (value: number) =>
+      financeApi.previewCorrection(propertyId, paymentId, value),
+  });
+  const previewed = preview.data && preview.variables === parsed;
+
+  const apply = useMutation({
+    mutationFn: () =>
+      financeApi.correctPayment(propertyId, paymentId, {
+        actualAmount: parsed,
+        reason: reason.trim(),
+        evidenceReference: evidence.trim() || undefined,
+        operationReference: op.current(),
+      }),
+    onSuccess: () => {
+      op.settle();
+      void invalidate();
+      onCorrected();
+    },
+    onError: (error) => op.settle(error),
+  });
+
+  const data = payment.data;
+  const currency = data?.currency ?? "NGN";
+  const figures = preview.data;
 
   return (
     <Modal
       onClose={onClose}
       title="Correct recorded payment"
-      description={`${payment.guest} · ${payment.reservation} · ${payment.id}`}
+      description={
+        data
+          ? [data.guestName, data.reservationReference, data.reference]
+              .filter(Boolean)
+              .join(" · ")
+          : undefined
+      }
       size="xl"
+      busy={apply.isPending}
     >
-      <div className="space-y-4">
-        <div className="grid grid-cols-3 gap-3 rounded-xl border border-brand-100 bg-brand-50 px-4 py-3 text-center text-[12px]">
-          <div>
-            <p className="text-ink-muted">Recorded receipt</p>
-            <p className="mt-1 text-[15px] font-semibold text-ink">
-              {formatMoney(original)}
-            </p>
+      {!data ? (
+        <FinanceQueryState query={payment} />
+      ) : (
+        <div className="space-y-4">
+          <div className="grid grid-cols-3 gap-3 rounded-xl border border-brand-100 bg-brand-50 px-4 py-3 text-center text-[12px]">
+            <div>
+              <p className="text-ink-muted">Recorded receipt</p>
+              <p className="mt-1 text-[15px] font-semibold text-ink">
+                {formatMoney(
+                  figures?.originalAmount ?? data.originalAmount ?? data.amount,
+                  currency,
+                )}
+              </p>
+            </div>
+            <div>
+              <p className="text-ink-muted">Correction</p>
+              <p className="mt-1 text-[15px] font-semibold text-brand-600">
+                {previewed ? formatMoney(figures?.difference, currency) : "—"}
+              </p>
+            </div>
+            <div>
+              <p className="text-ink-muted">Actual received</p>
+              <p className="mt-1 text-[15px] font-semibold text-ink">
+                {previewed
+                  ? formatMoney(figures?.actualAmount ?? parsed, currency)
+                  : "—"}
+              </p>
+            </div>
           </div>
-          <div>
-            <p className="text-ink-muted">Correction</p>
-            <p className="mt-1 text-[15px] font-semibold text-brand-600">
-              {formatMoney(correction)}
-            </p>
+
+          <div className="flex items-end gap-2">
+            <label className="block flex-1">
+              <span className={financeLabelClasses}>
+                Actual amount received <span className="text-danger">*</span>
+              </span>
+              <input
+                type="number"
+                min={0}
+                required
+                value={actual}
+                onChange={(event) => setActual(event.target.value)}
+                className={financeFieldClasses}
+              />
+            </label>
+            <ModalButton
+              tone="secondary"
+              disabled={!valid}
+              pending={preview.isPending}
+              onClick={() => preview.mutate(parsed)}
+            >
+              Preview
+            </ModalButton>
           </div>
-          <div>
-            <p className="text-ink-muted">Actual received</p>
-            <p className="mt-1 text-[15px] font-semibold text-ink">
-              {Number.isFinite(parsed) ? formatMoney(parsed) : "—"}
-            </p>
-          </div>
-        </div>
-
-        <label className="block">
-          <span className={financeLabelClasses}>
-            Actual amount received <span className="text-danger">*</span>
-          </span>
-          <div className="relative">
-            <span className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-[13px] text-ink-muted">
-              ₦
-            </span>
-            <input
-              value={
-                Number.isFinite(parsed)
-                  ? parsed.toLocaleString("en-NG")
-                  : actual
-              }
-              onChange={(event) =>
-                setActual(event.target.value.replace(/[^\d]/g, ""))
-              }
-              className={cn(financeFieldClasses, "pl-7")}
-            />
-          </div>
-        </label>
-
-        <label className="block">
-          <span className={financeLabelClasses}>
-            Reason <span className="text-danger">*</span>
-          </span>
-          <input
-            value={reason}
-            onChange={(event) => setReason(event.target.value)}
-            className={financeFieldClasses}
-          />
-        </label>
-
-        <label className="block">
-          <span className={financeLabelClasses}>
-            Supporting reference / note <span className="text-danger">*</span>
-          </span>
-          <input
-            value={note}
-            onChange={(event) => setNote(event.target.value)}
-            className={financeFieldClasses}
-          />
-        </label>
-
-        <div className="rounded-xl bg-canvas px-4 py-3 text-[13px] text-ink">
-          Reservation balance after correction:{" "}
-          <span className="font-semibold">
-            {formatMoney(balanceDue)} due
-          </span>
-        </div>
-
-        <label className="flex items-start gap-2.5 text-[13px] font-semibold text-ink">
-          <input
-            type="checkbox"
-            checked={confirmed}
-            onChange={(event) => setConfirmed(event.target.checked)}
-            className="mt-0.5 size-4 rounded border-line text-brand-600 focus:ring-brand-500"
-          />
-          I confirm this corrects an inaccurate receipt record.
-        </label>
-
-        <FinanceAlert tone="warning">
-          This is not a refund. Original receipt and correction history are
-          retained. No money moves.
-        </FinanceAlert>
-
-        <div className="flex justify-end gap-2">
-          <ModalButton tone="secondary" onClick={onClose}>
-            Cancel
-          </ModalButton>
-          <ModalButton
-            disabled={
-              !confirmed ||
-              !Number.isFinite(parsed) ||
-              parsed < 0 ||
-              !reason.trim() ||
-              !note.trim()
+          <FieldError
+            id="actual-amount"
+            message={
+              fieldError(preview.error, "actualAmount") ??
+              fieldError(apply.error, "actualAmount")
             }
-            onClick={() => onConfirm(parsed, reason.trim(), note.trim())}
-          >
-            Confirm correction
-          </ModalButton>
+          />
+          <FormAlert error={preview.error} />
+
+          {previewed && figures ? (
+            <>
+              <div className="rounded-xl bg-canvas px-4 py-3 text-[13px] text-ink">
+                Reservation balance after correction:{" "}
+                <span className="font-semibold">
+                  {formatMoney(figures.balanceAfter, currency)}
+                </span>
+                {figures.balanceBefore !== null ? (
+                  <span className="text-ink-muted">
+                    {" "}
+                    (currently {formatMoney(figures.balanceBefore, currency)})
+                  </span>
+                ) : null}
+              </div>
+              {figures.requiresReview ? (
+                <FinanceAlert tone="warning" title="Review required">
+                  {figures.message ??
+                    "This correction will be sent for review before it applies."}
+                </FinanceAlert>
+              ) : figures.message ? (
+                <FinanceAlert tone="info">{figures.message}</FinanceAlert>
+              ) : null}
+
+              <label className="block">
+                <span className={financeLabelClasses}>
+                  Reason <span className="text-danger">*</span>
+                </span>
+                <input
+                  value={reason}
+                  required
+                  onChange={(event) => setReason(event.target.value)}
+                  className={financeFieldClasses}
+                />
+                <FieldError
+                  id="correction-reason"
+                  message={fieldError(apply.error, "reason")}
+                />
+              </label>
+
+              <label className="block">
+                <span className={financeLabelClasses}>
+                  Supporting reference / evidence
+                </span>
+                <input
+                  value={evidence}
+                  onChange={(event) => setEvidence(event.target.value)}
+                  className={financeFieldClasses}
+                />
+              </label>
+
+              <label className="flex items-start gap-2.5 text-[13px] font-semibold text-ink">
+                <input
+                  type="checkbox"
+                  checked={confirmed}
+                  onChange={(event) => setConfirmed(event.target.checked)}
+                  className="mt-0.5 size-4 rounded border-line text-brand-600 focus:ring-brand-500"
+                />
+                I confirm this corrects an inaccurate receipt record.
+              </label>
+            </>
+          ) : null}
+
+          <FinanceAlert tone="warning">
+            This is not a refund. Original receipt and correction history are
+            retained. No money moves.
+          </FinanceAlert>
+
+          <FormAlert error={apply.error} />
+
+          <div className="flex justify-end gap-2">
+            <ModalButton tone="secondary" onClick={onClose}>
+              Cancel
+            </ModalButton>
+            <ModalButton
+              disabled={!previewed || !confirmed || !reason.trim()}
+              pending={apply.isPending}
+              onClick={() => apply.mutate()}
+            >
+              Confirm correction
+            </ModalButton>
+          </div>
         </div>
-      </div>
+      )}
     </Modal>
   );
 }

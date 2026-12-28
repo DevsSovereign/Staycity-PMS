@@ -7,188 +7,207 @@ import {
   CalendarCheck,
   CalendarDays,
   ChevronLeft,
-  ChevronRight,
   Clock,
   ConciergeBell,
   Ellipsis,
   Search,
   SlidersHorizontal,
-  TriangleAlert,
   X,
 } from "lucide-react";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { LoadError } from "@/components/ui/load-error";
 import { Menu, menuItemClasses } from "@/components/ui/menu";
+import { PageSpinner } from "@/components/ui/page-spinner";
+import { humanize } from "@/lib/api/labels";
 import {
-  activeArrivals,
-  bookedLabel,
-  bookingSources,
-  deskCounts,
+  arrivalMinutes,
+  clock,
   fullDay,
-  pendingStays,
-  readinessOf,
-  stampLabel,
-  statusOf,
+  groupByReservation,
+  offerLabel,
+  rowStatusLabel,
+  sourceLabel,
   stayRange,
-  type Arrival,
-  type ArrivalStatus,
-  type DeskData,
-} from "@/lib/data/front-desk";
-import {
-  markNoShow,
-  recordLateArrival,
-  retryLoad,
-  useDeskData,
-  useDeskPreview,
-} from "@/lib/front-desk/front-desk-store";
-import { useToday } from "@/lib/rooms/registration-store";
+  type ReservationGroup,
+} from "@/lib/front-desk/format";
+import { useDayList, useDeskOverview } from "@/lib/front-desk/queries";
 import { cn } from "@/lib/utils/cn";
-import { Spinner } from "./arrival-readiness";
 import { DeskModalHost, type DeskModal } from "./desk-modals";
 import {
-  ArrivalPill,
   ArrowButton,
   ArrowLink,
   Breadcrumb,
   Callout,
   DataTable,
   DatePicker,
-  DeskPreviewBar,
   EmptyState,
   Kpi,
+  Pagination,
+  Pill,
+  SearchField,
+  StatusPill,
   deskHrefs,
   focusRing,
   primaryAction,
   secondaryAction,
   textLink,
 } from "./front-desk-parts";
-import { PageSpinner } from "@/components/ui/page-spinner";
 
-type Filters = {
-  status: string;
-  typeId: string;
-  source: string;
-  time: string;
-};
+type Filters = { status: string; offer: string; source: string; time: string };
 
-const emptyFilters: Filters = { status: "", typeId: "", source: "", time: "" };
-
-const statusOptions: { value: ArrivalStatus; label: string }[] = [
-  { value: "pending", label: "Pending" },
-  { value: "late", label: "Late arrival recorded" },
-  { value: "partial", label: "Partially checked in" },
-  { value: "checked-in", label: "Checked in" },
-  { value: "unconfirmed", label: "Check-in unconfirmed" },
-];
+const emptyFilters: Filters = { status: "", offer: "", source: "", time: "" };
 
 const timeOptions = [
-  { value: "morning", label: "Before 12:00 pm", test: (m: number) => m < 720 },
+  {
+    value: "morning",
+    label: "Before 12:00 pm",
+    test: (minutes: number) => minutes < 720,
+  },
   {
     value: "afternoon",
     label: "12:00 pm – 5:00 pm",
-    test: (m: number) => m >= 720 && m < 1020,
+    test: (minutes: number) => minutes >= 720 && minutes < 1020,
   },
-  { value: "evening", label: "After 5:00 pm", test: (m: number) => m >= 1020 },
+  {
+    value: "evening",
+    label: "After 5:00 pm",
+    test: (minutes: number) => minutes >= 1020,
+  },
 ];
 
 const pageSize = 6;
 
 export type ArrivalsIntent = {
-  typeId?: string;
+  offer?: string;
   pending?: boolean;
   review?: boolean;
   readiness?: boolean;
 };
 
-export function ArrivalsPage({
-  propertyId,
-  intent,
-}: {
-  propertyId: string;
-  intent: ArrivalsIntent;
-}) {
-  const today = useToday();
-  const data = useDeskData();
-  if (!today || !data) return <PageSpinner />;
+function isDone(status: string) {
+  return status === "CHECKED_IN" || status === "CHECKED_OUT";
+}
+
+function groupStatus(group: ReservationGroup) {
+  const done = group.rows.filter((row) => isDone(row.status)).length;
+  if (done === group.rows.length) return group.rows[0].status;
+  if (done > 0) return "PARTIAL";
+  return group.rows.find((row) => !isDone(row.status))?.status ?? "";
+}
+
+export function ArrivalsPage({ intent }: { intent: ArrivalsIntent }) {
+  const overview = useDeskOverview();
+  if (overview.error && !overview.data) {
+    return (
+      <LoadError
+        error={overview.error}
+        onRetry={() => overview.refetch()}
+        retrying={overview.isFetching}
+      />
+    );
+  }
+  if (!overview.data) return <PageSpinner />;
   return (
     <ArrivalsView
-      key={`${data.type}`}
-      propertyId={propertyId}
-      today={today}
-      data={data}
+      today={overview.data.date}
+      readyRooms={overview.data.totals.readyRooms}
       intent={intent}
     />
   );
 }
 
 function ArrivalsView({
-  propertyId,
   today,
-  data,
+  readyRooms,
   intent,
 }: {
-  propertyId: string;
   today: string;
-  data: DeskData;
+  readyRooms: number;
   intent: ArrivalsIntent;
 }) {
-  const preview = useDeskPreview();
-  const hrefs = deskHrefs(propertyId);
+  const { routeKey, property, can } = useWorkspace();
+  const hrefs = deskHrefs(routeKey);
   const [date, setDate] = useState(today);
   const [search, setSearch] = useState("");
   const [filters, setFilters] = useState<Filters>({
     ...emptyFilters,
-    typeId: intent.typeId ?? "",
+    offer: intent.offer ?? "",
   });
   const [pendingOnly, setPendingOnly] = useState(Boolean(intent.pending));
   const [page, setPage] = useState(1);
   const [modal, setModal] = useState<DeskModal>(
-    intent.review
-      ? { kind: "unresolved" }
-      : intent.readiness
-        ? { kind: "readiness" }
-        : null,
+    intent.readiness ? { kind: "readiness" } : null,
   );
-  const [retrying, setRetrying] = useState(false);
+  const list = useDayList("arrivals", date);
+  const awaiting = useDayList("awaiting", today);
+  const [reviewOpened, setReviewOpened] = useState(false);
 
-  const shortlet = data.type === "shortlet";
-  const failed = preview.scenario === "load-error";
-  const counts = deskCounts(data);
+  const shortlet = property.propertyKind === "SHORTLET";
   const isToday = date === today;
-  const all = isToday ? activeArrivals(data) : [];
-  const unconfirmed = all.filter((item) => item.unconfirmed);
-  const readiness = readinessOf(data);
+  const failed = list.error;
+  const groups = list.data ? groupByReservation(list.data) : [];
+  const unresolved = awaiting.data ?? [];
+  if (
+    intent.review &&
+    !reviewOpened &&
+    unresolved.length > 0 &&
+    modal === null
+  ) {
+    setReviewOpened(true);
+    setModal({ kind: "unresolved", rows: unresolved });
+  }
+
+  const stays = list.data ?? [];
+  const checkedIn = stays.filter((row) => isDone(row.status)).length;
+  const statuses = [...new Set(groups.map(groupStatus))].filter(Boolean);
+  const offers = [...new Set(stays.map((row) => row.offerName))].sort();
+  const sources = [
+    ...new Map(
+      groups
+        .filter((group) => group.source)
+        .map((group) => [
+          group.source as string,
+          sourceLabel(group.source, group.sourceLabel),
+        ]),
+    ),
+  ]
+    .map(([value, label]) => ({ value, label }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+  const time = timeOptions.find((option) => option.value === filters.time);
 
   const query = search.trim().toLowerCase();
-  const time = timeOptions.find((option) => option.value === filters.time);
-  const rows = all.filter((arrival) => {
+  const rows = groups.filter((group) => {
     if (
       query &&
-      ![arrival.guest, arrival.reference, arrival.email, arrival.phone].some(
-        (value) => value.toLowerCase().includes(query),
+      ![group.guestName, group.reference].some((value) =>
+        value.toLowerCase().includes(query),
       )
     )
       return false;
-    if (filters.status && statusOf(arrival) !== filters.status) return false;
-    if (pendingOnly && pendingStays(arrival).length === 0) return false;
-    if (filters.typeId) {
-      const stays = pendingOnly ? pendingStays(arrival) : arrival.stays;
-      if (!stays.some((stay) => stay.typeId === filters.typeId)) return false;
+    if (filters.status && groupStatus(group) !== filters.status) return false;
+    const pending = group.rows.filter((row) => !isDone(row.status));
+    if (pendingOnly && pending.length === 0) return false;
+    if (filters.offer) {
+      const scope = pendingOnly ? pending : group.rows;
+      if (!scope.some((row) => row.offerName === filters.offer)) return false;
     }
-    if (filters.source && arrival.source !== filters.source) return false;
-    if (time && !time.test(arrival.minutes)) return false;
+    if (filters.source && group.source !== filters.source) return false;
+    if (time) {
+      const minutes = arrivalMinutes(group);
+      if (minutes === null || !time.test(minutes)) return false;
+    }
     return true;
   });
 
   const activeCount =
     Object.values(filters).filter(Boolean).length + (pendingOnly ? 1 : 0);
   const filtering = activeCount > 0 || query !== "";
-  const affectedView = Boolean(filters.typeId && pendingOnly);
   const pages = Math.max(1, Math.ceil(rows.length / pageSize));
   const currentPage = Math.min(page, pages);
-  const visible = affectedView
-    ? rows
-    : rows.slice((currentPage - 1) * pageSize, currentPage * pageSize);
-  const filterType = data.types.find((type) => type.id === filters.typeId);
-  const typeRisk = readiness.find((row) => row.type.id === filters.typeId);
+  const visible = rows.slice(
+    (currentPage - 1) * pageSize,
+    currentPage * pageSize,
+  );
 
   const clearAll = () => {
     setSearch("");
@@ -197,26 +216,20 @@ function ArrivalsView({
     setPage(1);
   };
 
-  const viewArrivals = (typeId?: string) => {
+  const viewArrivals = (offer?: string) => {
     setSearch("");
-    setFilters({ ...emptyFilters, typeId: typeId ?? "" });
-    setPendingOnly(Boolean(typeId));
+    setFilters({ ...emptyFilters, offer: offer ?? "" });
+    setPendingOnly(Boolean(offer));
     setPage(1);
     setDate(today);
   };
 
-  const typeChip = (id: string) => {
-    const type = data.types.find((item) => item.id === id);
-    if (!type) return id;
-    return shortlet && type.unit ? type.unit : type.name;
-  };
-
   const chips = [
-    filters.typeId
+    filters.offer
       ? {
-          key: "type",
-          label: typeChip(filters.typeId),
-          clear: () => setFilters({ ...filters, typeId: "" }),
+          key: "offer",
+          label: filters.offer,
+          clear: () => setFilters({ ...filters, offer: "" }),
         }
       : null,
     pendingOnly
@@ -229,14 +242,14 @@ function ArrivalsView({
     filters.status
       ? {
           key: "status",
-          label: `Status: ${statusOptions.find((o) => o.value === filters.status)?.label}`,
+          label: `Status: ${filters.status === "PARTIAL" ? "Partially checked in" : (rowStatusLabel(stays, filters.status) ?? humanize(filters.status))}`,
           clear: () => setFilters({ ...filters, status: "" }),
         }
       : null,
     filters.source
       ? {
           key: "source",
-          label: `Source: ${filters.source}`,
+          label: `Source: ${sources.find((item) => item.value === filters.source)?.label ?? sourceLabel(filters.source)}`,
           clear: () => setFilters({ ...filters, source: "" }),
         }
       : null,
@@ -249,39 +262,18 @@ function ArrivalsView({
       : null,
   ].filter((chip) => chip !== null);
 
-  const action = (arrival: Arrival) => {
-    const status = statusOf(arrival);
-    if (status === "checked-in")
+  const action = (group: ReservationGroup) => {
+    const status = groupStatus(group);
+    const pending = group.rows.filter((row) => !isDone(row.status));
+    if (pending.length === 0 || !can("frontdesk.write"))
       return (
-        <ArrowLink href={hrefs.reservation(arrival.reference)}>
-          View stay
-        </ArrowLink>
-      );
-    if (status === "unconfirmed")
-      return (
-        <ArrowButton
-          onClick={() =>
-            setModal({
-              kind: "check-in",
-              reference: arrival.reference,
-              mode: "status",
-            })
-          }
-        >
-          Check status
-        </ArrowButton>
+        <ArrowLink href={hrefs.stay(group.rows[0].stayId)}>View stay</ArrowLink>
       );
     return (
       <ArrowButton
-        onClick={() =>
-          setModal({
-            kind: "check-in",
-            reference: arrival.reference,
-            mode: "check-in",
-          })
-        }
+        onClick={() => setModal({ kind: "check-in", rows: group.rows })}
       >
-        {status === "partial" ? "Continue check-in" : "Check in"}
+        {status === "PARTIAL" ? "Continue check-in" : "Check in"}
       </ArrowButton>
     );
   };
@@ -289,8 +281,9 @@ function ArrivalsView({
   const head = [
     "Guest",
     "Reservation",
-    shortlet ? "Booked unit" : affectedView ? "Booked room type" : "Room type",
+    shortlet ? "Booked unit" : "Room type",
     "Expected arrival",
+    "Source",
     "Status",
     "Action",
     <span key="menu" className="sr-only">
@@ -298,35 +291,47 @@ function ArrivalsView({
     </span>,
   ];
 
-  const tableRows = visible.map((arrival) => {
-    const status = statusOf(arrival);
-    const done = arrival.stays.filter((stay) => stay.checkedIn).length;
+  const tableRows = visible.map((group) => {
+    const status = groupStatus(group);
+    const done = group.rows.filter((row) => isDone(row.status)).length;
     return {
-      key: arrival.reference,
+      key: group.reservationId,
       cells: [
         <span key="g" className="font-semibold">
-          {arrival.guest}
+          {group.guestName}
         </span>,
-        arrival.reference,
+        group.reference,
         <span key="t" className="block">
-          <span className="block">{bookedLabel(data, arrival)}</span>
+          <span className="block">{offerLabel(group.rows)}</span>
           <span className="block text-[11px] text-ink-subtle">
-            {stayRange(arrival.checkIn, arrival.checkOut)}
+            {stayRange(group.rows[0].checkInDate, group.rows[0].checkOutDate)}
           </span>
         </span>,
-        arrival.arrival,
-        <ArrivalPill
-          key="s"
-          status={status}
-          partial={`${done} of ${arrival.stays.length} checked in`}
-        />,
-        action(arrival),
+        <span key="a" className="whitespace-nowrap">
+          {clock(group.expectedArrivalTime)}
+        </span>,
+        <span key="src" className="whitespace-nowrap">
+          {sourceLabel(group.source, group.sourceLabel)}
+        </span>,
+        status === "PARTIAL" ? (
+          <Pill key="s" tone="blue">
+            {done} of {group.rows.length} checked in
+          </Pill>
+        ) : (
+          <StatusPill
+            key="s"
+            status={status}
+            label={rowStatusLabel(group.rows, status)}
+          />
+        ),
+        action(group),
         <RowMenu
           key="m"
-          arrival={arrival}
-          href={hrefs.reservation(arrival.reference)}
-          onLate={() => recordLateArrival(today, arrival.reference)}
-          onNoShow={() => markNoShow(today, arrival.reference)}
+          group={group}
+          href={hrefs.reservation(group.reservationId)}
+          canReserve={can("reservations.write")}
+          onLate={() => setModal({ kind: "late", row: group.rows[0] })}
+          onNoShow={() => setModal({ kind: "no-show", row: group.rows[0] })}
         />,
       ],
     };
@@ -364,51 +369,44 @@ function ArrivalsView({
           icon={ConciergeBell}
           tone="blue"
           label="Expected arrivals"
-          value={failed ? "—" : String(isToday ? counts.expected : 0)}
-          caption={
-            failed
-              ? undefined
-              : shortlet
-                ? "Reservations due today"
-                : "Reservations"
-          }
+          value={list.data ? String(groups.length) : "—"}
+          caption={list.data ? "Reservations" : undefined}
         />
         <Kpi
           icon={Clock}
           tone="blue"
           label="Checked in"
-          value={failed ? "—" : String(isToday ? counts.checkedIn : 0)}
-          caption={failed ? undefined : shortlet ? "Completed today" : "Today"}
+          value={list.data ? String(checkedIn) : "—"}
+          caption={
+            list.data ? `${shortlet ? "Unit" : "Room"} stays` : undefined
+          }
         />
         <Kpi
           icon={CalendarDays}
           tone="amber"
           label="Pending check-in"
-          value={failed ? "—" : String(isToday ? counts.pending : 0)}
-          caption={failed ? undefined : "Reservations still due"}
+          value={list.data ? String(stays.length - checkedIn) : "—"}
+          caption={
+            list.data
+              ? `${shortlet ? "Unit" : "Room"} stays still due`
+              : undefined
+          }
         />
         <Kpi
           icon={BedDouble}
           tone="green"
           label={shortlet ? "Units ready" : "Rooms ready"}
-          value={failed ? "—" : String(counts.ready)}
+          value={String(readyRooms)}
           action={
-            failed ? undefined : (
-              <ArrowButton
-                onClick={() => setModal({ kind: "readiness" })}
-                className="text-xs"
-              >
-                View arrival readiness
-              </ArrowButton>
-            )
+            <ArrowButton
+              onClick={() => setModal({ kind: "readiness" })}
+              className="text-xs"
+            >
+              View arrival readiness
+            </ArrowButton>
           }
         />
       </div>
-      {unconfirmed.length > 0 && data.activity[0] ? (
-        <p className="mt-2 text-xs text-ink-muted">
-          Last confirmed: {stampLabel(data.activity[0].at, "long")}
-        </p>
-      ) : null}
 
       <section className="mt-4 flex min-w-0 flex-col rounded-xl border border-line bg-surface px-4 py-4 sm:px-5">
         <h2 className="text-lg font-bold text-ink">
@@ -416,39 +414,27 @@ function ArrivalsView({
         </h2>
 
         <div className="mt-3 flex items-center gap-3">
-          <label className="relative block min-w-0 flex-1">
-            <span className="sr-only">Search guest, reference or contact</span>
-            <Search
-              className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-muted"
-              aria-hidden="true"
-            />
-            <input
-              value={search}
-              disabled={failed}
-              onChange={(event) => {
-                setSearch(event.target.value);
-                setPage(1);
-              }}
-              placeholder="Search guest, reference or contact"
-              className="h-10 w-full rounded-lg border border-line bg-surface pr-9 pl-9 text-[13px] text-ink outline-none placeholder:text-ink-placeholder hover:border-line-strong focus:border-brand-500 disabled:bg-[#f2f4f7]"
-            />
-            {search ? (
-              <button
-                type="button"
-                aria-label="Clear search"
-                onClick={() => setSearch("")}
-                className={cn(
-                  "absolute top-1/2 right-2 flex size-6 -translate-y-1/2 items-center justify-center rounded text-ink-muted hover:bg-canvas",
-                  focusRing,
-                )}
-              >
-                <X className="size-4" />
-              </button>
-            ) : null}
-          </label>
+          <SearchField
+            value={search}
+            disabled={Boolean(failed)}
+            onChange={(value) => {
+              setSearch(value);
+              setPage(1);
+            }}
+            placeholder="Search guest or reference"
+          />
           <FilterMenu
-            disabled={failed}
-            data={data}
+            disabled={Boolean(failed)}
+            shortlet={shortlet}
+            statuses={statuses.map((status) => ({
+              value: status,
+              label:
+                status === "PARTIAL"
+                  ? "Partially checked in"
+                  : (rowStatusLabel(stays, status) ?? humanize(status)),
+            }))}
+            offers={offers}
+            sources={sources}
             filters={filters}
             count={activeCount}
             onApply={(next) => {
@@ -487,103 +473,47 @@ function ArrivalsView({
                 </button>
               </span>
             ))}
-            {affectedView ? (
-              <ArrowButton onClick={clearAll} className="ml-auto text-xs">
-                Clear filters
-              </ArrowButton>
-            ) : null}
+            <ArrowButton onClick={clearAll} className="ml-auto text-xs">
+              Clear filters
+            </ArrowButton>
           </div>
         ) : null}
 
-        {!failed && isToday ? (
+        {!failed && isToday && unresolved.length > 0 ? (
           <div className="mt-3 flex flex-col gap-2">
-            {affectedView && typeRisk && typeRisk.atRisk > 0 && filterType ? (
-              <Callout
-                tone="warning"
-                title={
-                  shortlet && filterType.unit
-                    ? `Booked ${filterType.unit} is not Ready`
-                    : `${typeRisk.atRisk} ${filterType.name} room stay${
-                        typeRisk.atRisk === 1 ? "" : "s"
-                      } at risk`
-                }
-                action={
-                  <ArrowButton
-                    onClick={() =>
-                      setModal({
-                        kind: "type",
-                        typeId: filterType.id,
-                        fromReadiness: false,
-                      })
-                    }
-                    className="text-xs"
-                  >
-                    Review readiness
-                  </ArrowButton>
-                }
-              >
-                {shortlet && filterType.unit
-                  ? "The specific booked unit is still being cleaned."
-                  : "No eligible Ready room for their full stay right now."}
-              </Callout>
-            ) : null}
-            {data.unresolved && !affectedView ? (
-              <Callout
-                tone="info"
-                title="1 unresolved arrival from yesterday"
-                action={
-                  <ArrowButton
-                    onClick={() => setModal({ kind: "unresolved" })}
-                    className="text-xs underline"
-                  >
-                    Review overdue arrival
-                  </ArrowButton>
-                }
-              />
-            ) : null}
-            {unconfirmed.length > 0 && !affectedView ? (
-              <Callout tone="info">
-                <span className="text-xs text-ink">
-                  {unconfirmed.length} check-in
-                  {unconfirmed.length === 1 ? " requires" : "s require"}{" "}
-                  verification. Check its status before attempting again.
-                </span>
-              </Callout>
-            ) : null}
+            <Callout
+              tone="info"
+              title={`${unresolved.length} unresolved arrival${unresolved.length === 1 ? "" : "s"} from a previous day`}
+              action={
+                <ArrowButton
+                  onClick={() =>
+                    setModal({ kind: "unresolved", rows: unresolved })
+                  }
+                  className="text-xs underline"
+                >
+                  Review overdue arrival{unresolved.length === 1 ? "" : "s"}
+                </ArrowButton>
+              }
+            />
           </div>
         ) : null}
 
         <div className="mt-3">
           {failed ? (
             <>
-              <DataTable head={head.slice(0, 6)} rows={[]} />
-              <EmptyState
-                icon={TriangleAlert}
-                tone="red"
-                title="Unable to load arrivals"
-                description="We couldn't retrieve the arrival records. Please try again."
-                action={
-                  <button
-                    type="button"
-                    disabled={retrying}
-                    aria-busy={retrying || undefined}
-                    onClick={() => {
-                      setRetrying(true);
-                      setTimeout(() => {
-                        setRetrying(false);
-                        retryLoad();
-                      }, 900);
-                    }}
-                    className={cn(primaryAction, "min-w-[110px]")}
-                  >
-                    {retrying ? <Spinner /> : "Try again"}
-                  </button>
-                }
+              <DataTable head={head.slice(0, 7)} rows={[]} />
+              <LoadError
+                error={failed}
+                onRetry={() => list.refetch()}
+                retrying={list.isFetching}
+                className="py-12"
               />
             </>
-          ) : all.length === 0 ? (
+          ) : !list.data ? (
+            <PageSpinner />
+          ) : groups.length === 0 ? (
             <>
-              <DataTable head={head.slice(0, 6)} rows={[]} />
+              <DataTable head={head.slice(0, 7)} rows={[]} />
               <EmptyState
                 icon={CalendarCheck}
                 title={
@@ -596,7 +526,7 @@ function ArrivalsView({
             </>
           ) : rows.length === 0 ? (
             <>
-              <DataTable head={head.slice(0, 6)} rows={[]} />
+              <DataTable head={head.slice(0, 7)} rows={[]} />
               <EmptyState
                 icon={Search}
                 title="No matching arrivals"
@@ -613,23 +543,18 @@ function ArrivalsView({
               />
             </>
           ) : (
-            <DataTable head={head} rows={tableRows} minWidth={820} />
+            <DataTable head={head} rows={tableRows} minWidth={960} />
           )}
         </div>
 
         {!failed && rows.length > 0 ? (
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
             <p className="text-xs text-ink-muted">
-              {affectedView
-                ? rows.length === 1
-                  ? "Showing 1 affected reservation"
-                  : `Showing all ${rows.length} affected reservations`
-                : `Showing ${(currentPage - 1) * pageSize + 1}–${Math.min(
-                    currentPage * pageSize,
-                    rows.length,
-                  )} of ${rows.length} ${filtering ? "matching " : ""}reservations`}
+              Showing {(currentPage - 1) * pageSize + 1}–
+              {Math.min(currentPage * pageSize, rows.length)} of {rows.length}{" "}
+              {filtering ? "matching " : ""}reservations
             </p>
-            {!affectedView && pages > 1 ? (
+            {pages > 1 ? (
               <Pagination page={currentPage} pages={pages} onChange={setPage} />
             ) : null}
           </div>
@@ -642,87 +567,34 @@ function ArrivalsView({
       </Link>
 
       <DeskModalHost
-        propertyId={propertyId}
         today={today}
-        data={data}
         modal={modal}
         onChange={setModal}
         onViewArrivals={viewArrivals}
       />
-      <DeskPreviewBar page="arrivals" />
     </div>
   );
 }
 
-function Pagination({
-  page,
-  pages,
-  onChange,
-}: {
-  page: number;
-  pages: number;
-  onChange: (page: number) => void;
-}) {
-  const button = (active: boolean) =>
-    cn(
-      "flex size-8 items-center justify-center rounded-md border text-[13px] font-semibold transition-colors disabled:opacity-40",
-      active
-        ? "border-brand-500 bg-brand-500 text-white"
-        : "border-line bg-surface text-ink hover:bg-canvas",
-      focusRing,
-    );
-  return (
-    <nav aria-label="Pagination" className="flex items-center gap-1.5">
-      <button
-        type="button"
-        aria-label="Previous page"
-        disabled={page === 1}
-        onClick={() => onChange(page - 1)}
-        className={button(false)}
-      >
-        <ChevronLeft className="size-4" />
-      </button>
-      {Array.from({ length: pages }, (_, i) => i + 1).map((number) => (
-        <button
-          key={number}
-          type="button"
-          aria-current={number === page ? "page" : undefined}
-          onClick={() => onChange(number)}
-          className={button(number === page)}
-        >
-          {number}
-        </button>
-      ))}
-      <button
-        type="button"
-        aria-label="Next page"
-        disabled={page === pages}
-        onClick={() => onChange(page + 1)}
-        className={button(false)}
-      >
-        <ChevronRight className="size-4" />
-      </button>
-    </nav>
-  );
-}
-
 function RowMenu({
-  arrival,
+  group,
   href,
+  canReserve,
   onLate,
   onNoShow,
 }: {
-  arrival: Arrival;
+  group: ReservationGroup;
   href: string;
+  canReserve: boolean;
   onLate: () => void;
   onNoShow: () => void;
 }) {
-  const status = statusOf(arrival);
+  const pending = group.rows.every((row) => !isDone(row.status));
   return (
     <Menu
       align="end"
       floating
-      triggerLabel={`More actions for ${arrival.guest}`}
+      triggerLabel={`More actions for ${group.guestName}`}
       triggerClassName={cn(
         "flex size-8 items-center justify-center rounded-md text-ink hover:bg-canvas",
         focusRing,
@@ -740,31 +612,31 @@ function RowMenu({
           >
             View reservation
           </Link>
-          {status === "pending" ? (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                onLate();
-                close();
-              }}
-              className={menuItemClasses}
-            >
-              Record late arrival
-            </button>
-          ) : null}
-          {status === "pending" || status === "late" ? (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                onNoShow();
-                close();
-              }}
-              className={cn(menuItemClasses, "text-danger")}
-            >
-              Mark as no-show
-            </button>
+          {pending && canReserve ? (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onLate();
+                  close();
+                }}
+                className={menuItemClasses}
+              >
+                Record late arrival
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onNoShow();
+                  close();
+                }}
+                className={cn(menuItemClasses, "text-danger")}
+              >
+                Mark as no-show
+              </button>
+            </>
           ) : null}
         </>
       )}
@@ -774,14 +646,20 @@ function RowMenu({
 
 function FilterMenu({
   disabled,
-  data,
+  shortlet,
+  statuses,
+  offers,
+  sources,
   filters,
   count,
   onApply,
   onReset,
 }: {
   disabled: boolean;
-  data: DeskData;
+  shortlet: boolean;
+  statuses: { value: string; label: string }[];
+  offers: string[];
+  sources: { value: string; label: string }[];
   filters: Filters;
   count: number;
   onApply: (filters: Filters) => void;
@@ -870,22 +748,14 @@ function FilterMenu({
             </button>
           </div>
           <div className="mt-3 flex flex-col gap-3">
-            {select("status", "Check-in status", "All statuses", statusOptions)}
+            {select("status", "Check-in status", "All statuses", statuses)}
             {select(
-              "typeId",
-              data.type === "shortlet" ? "Booked unit" : "Room type",
-              data.type === "shortlet" ? "All units" : "All room types",
-              data.types.map((type) => ({ value: type.id, label: type.name })),
+              "offer",
+              shortlet ? "Booked unit" : "Room type",
+              shortlet ? "All units" : "All room types",
+              offers.map((offer) => ({ value: offer, label: offer })),
             )}
-            {select(
-              "source",
-              "Booking source",
-              "All sources",
-              bookingSources.map((source) => ({
-                value: source,
-                label: source,
-              })),
-            )}
+            {select("source", "Booking source", "All sources", sources)}
             {select("time", "Expected arrival time", "Any time", timeOptions)}
           </div>
           <div className="mt-4 flex justify-between gap-2">

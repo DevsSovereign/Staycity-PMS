@@ -1,6 +1,7 @@
 "use client";
 
-import { useId, useState, useTransition } from "react";
+import { useId, useState } from "react";
+import { useMutation } from "@tanstack/react-query";
 import {
   ArrowRight,
   BedDouble,
@@ -9,6 +10,7 @@ import {
   ChevronDown,
   TriangleAlert,
 } from "lucide-react";
+import { FormAlert } from "@/components/ui/form-alert";
 import {
   Modal,
   ModalButton,
@@ -17,43 +19,50 @@ import {
   modalFieldClasses,
   modalLabelClasses,
 } from "@/components/ui/modal";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
 import {
-  formatGuests,
-  priceStay,
-  type StayInfo,
-} from "@/lib/data/reservation-details";
-import type { Reservation } from "@/lib/data/reservations";
-import { nairaFormat, type RoomTypeAvailability } from "@/lib/data/room-types";
+  reservationsApi,
+  type AmendmentInput,
+  type AmendmentPreview,
+  type OfferOption,
+  type ReservationRecord,
+  type ReservationStay,
+} from "@/lib/api/reservations";
+import { useOperationReference } from "@/lib/api/use-operation";
+import { useOptionRange } from "@/lib/api/use-options";
 import { cn } from "@/lib/utils/cn";
 import {
   addDays,
-  daysBetween,
   formatDayDate,
   parseDateKey,
   toDateKey,
 } from "@/lib/utils/dates";
-import { wait } from "@/lib/utils/wait";
-import { isOnCalendar, occupiesNight } from "../calendar/stay-utils";
+import { formatMoney, nightsBetween, plural, stayOfferName } from "../format";
 import { DateField } from "../new/date-field";
 
 type ModifyReservationModalProps = {
   onClose: () => void;
-  reference: string;
-  guest: string;
+  reservation: ReservationRecord;
+  offers: OfferOption[];
   source: string;
-  stay: StayInfo;
-  checkInLocked: boolean;
-  room: string | null;
-  roomTypes: RoomTypeAvailability[];
-  otherReservations: Reservation[];
-  received: number;
-  receivedLabel: string;
-  onSave: (stay: StayInfo, reason: string) => void;
+  onSaved: (outcome: "amended" | "proposed") => void;
 };
 
-const money = (amount: number) => nairaFormat.format(amount);
-const plural = (count: number, word: string) =>
-  `${count} ${word}${count === 1 ? "" : "s"}`;
+type StayDraft = {
+  offerId: string;
+  checkInDate: string;
+  checkOutDate: string;
+  adults: number;
+  children: number;
+};
+
+const guestWord = (adults: number, children: number) =>
+  [
+    plural(adults, "adult", "adults"),
+    children ? plural(children, "child", "children") : null,
+  ]
+    .filter(Boolean)
+    .join(", ");
 
 function SelectField({
   id,
@@ -61,12 +70,14 @@ function SelectField({
   value,
   onChange,
   options,
+  disabled,
 }: {
   id: string;
   label: string;
   value: string;
   onChange: (value: string) => void;
   options: { value: string; label: string }[];
+  disabled?: boolean;
 }) {
   return (
     <div className="min-w-0">
@@ -77,10 +88,11 @@ function SelectField({
         <select
           id={id}
           value={value}
+          disabled={disabled}
           onChange={(e) => onChange(e.target.value)}
           className={cn(
             modalFieldClasses,
-            "cursor-pointer appearance-none pr-9",
+            "cursor-pointer appearance-none pr-9 disabled:cursor-not-allowed disabled:bg-field disabled:text-ink-muted",
           )}
         >
           {options.map((option) => (
@@ -102,13 +114,91 @@ function range(from: number, to: number) {
   });
 }
 
-export function ModifyReservationModal(props: ModifyReservationModalProps) {
-  const [step, setStep] = useState<"edit" | "review">("edit");
-  const [draft, setDraft] = useState(props.stay);
-  const [reason, setReason] = useState("");
-  const [pending, startTransition] = useTransition();
+function draftOf(stay: ReservationStay): StayDraft {
+  return {
+    offerId: stay.offerId ?? "",
+    checkInDate: stay.checkInDate ?? "",
+    checkOutDate: stay.checkOutDate ?? "",
+    adults: stay.adults,
+    children: stay.children,
+  };
+}
 
-  const review = step === "review";
+function amendmentFor(
+  stay: ReservationStay,
+  draft: StayDraft,
+  reason: string,
+): AmendmentInput {
+  const original = draftOf(stay);
+  return {
+    reason: reason || undefined,
+    stays: [
+      {
+        stayId: stay.stayId,
+        ...(draft.offerId !== original.offerId
+          ? { offerId: draft.offerId }
+          : {}),
+        ...(draft.checkInDate !== original.checkInDate
+          ? { checkInDate: draft.checkInDate }
+          : {}),
+        ...(draft.checkOutDate !== original.checkOutDate
+          ? { checkOutDate: draft.checkOutDate }
+          : {}),
+        ...(draft.adults !== original.adults ? { adults: draft.adults } : {}),
+        ...(draft.children !== original.children
+          ? { children: draft.children }
+          : {}),
+      },
+    ],
+  };
+}
+
+export function ModifyReservationModal(props: ModifyReservationModalProps) {
+  const { propertyId } = useWorkspace();
+  const operation = useOperationReference("OP-RES");
+  const editable = props.reservation.stays.filter(
+    (stay) =>
+      stay.stayId &&
+      (stay.status === null ||
+        stay.status === "PENDING" ||
+        stay.status === "CHECKED_IN"),
+  );
+  const [stayId, setStayId] = useState(editable[0]?.stayId ?? "");
+  const stay = editable.find((item) => item.stayId === stayId) ?? editable[0];
+  const [draft, setDraft] = useState<StayDraft>(() =>
+    stay ? draftOf(stay) : draftOf(props.reservation.stays[0]),
+  );
+  const [reason, setReason] = useState("");
+  const [step, setStep] = useState<"edit" | "review">("edit");
+
+  const body = stay ? amendmentFor(stay, draft, reason.trim()) : null;
+
+  const preview = useMutation({
+    mutationFn: (input: AmendmentInput) =>
+      reservationsApi.previewAmendment(propertyId, props.reservation.id, input),
+    onSuccess: () => setStep("review"),
+  });
+
+  const save = useMutation({
+    mutationFn: async (requiresGuestAcceptance: boolean) => {
+      if (!body) return "amended" as const;
+      const input = { ...body, operationReference: operation.current() };
+      if (requiresGuestAcceptance) {
+        await reservationsApi.propose(propertyId, props.reservation.id, input);
+        return "proposed" as const;
+      }
+      await reservationsApi.amend(propertyId, props.reservation.id, input);
+      return "amended" as const;
+    },
+    onSuccess: (outcome) => {
+      operation.settle();
+      props.onSaved(outcome);
+    },
+    onError: (error) => operation.settle(error),
+  });
+
+  const pending = preview.isPending || save.isPending;
+  const review = step === "review" && preview.data;
 
   return (
     <Modal
@@ -122,94 +212,156 @@ export function ModifyReservationModal(props: ModifyReservationModalProps) {
           : "Update the dates, room type, or guest count for this stay."
       }
     >
-      {review ? (
+      {review && stay ? (
         <ReviewStep
           {...props}
-          draft={draft}
-          pending={pending}
-          onBack={() => setStep("edit")}
-          onSave={() =>
-            startTransition(async () => {
-              await wait(900);
-              props.onSave(draft, reason.trim());
-            })
-          }
+          stay={stay}
+          preview={preview.data}
+          pending={save.isPending}
+          error={save.error}
+          onBack={() => {
+            save.reset();
+            setStep("edit");
+          }}
+          onSave={() => save.mutate(preview.data.requiresGuestAcceptance)}
         />
-      ) : (
+      ) : stay ? (
         <EditStep
           {...props}
+          editable={editable}
+          stay={stay}
+          onStayChange={(next) => {
+            const nextStay = editable.find((item) => item.stayId === next);
+            setStayId(next);
+            if (nextStay) setDraft(draftOf(nextStay));
+          }}
           draft={draft}
           onDraftChange={setDraft}
           reason={reason}
           onReasonChange={setReason}
-          onReview={() => setStep("review")}
+          pending={preview.isPending}
+          error={preview.error}
+          onReview={() => {
+            if (body) preview.mutate(body);
+          }}
         />
-      )}
+      ) : null}
     </Modal>
   );
 }
 
 type EditStepProps = ModifyReservationModalProps & {
-  draft: StayInfo;
-  onDraftChange: (stay: StayInfo) => void;
+  editable: ReservationStay[];
+  stay: ReservationStay;
+  onStayChange: (stayId: string) => void;
+  draft: StayDraft;
+  onDraftChange: (draft: StayDraft) => void;
   reason: string;
   onReasonChange: (reason: string) => void;
+  pending: boolean;
+  error: unknown;
   onReview: () => void;
 };
 
 function EditStep({
-  reference,
-  guest,
+  reservation,
+  offers,
   source,
+  editable,
   stay,
-  checkInLocked,
-  room,
-  roomTypes,
+  onStayChange,
   draft,
   onDraftChange,
   reason,
   onReasonChange,
+  pending,
+  error,
   onReview,
   onClose,
 }: EditStepProps) {
   const id = useId();
-  const roomType = roomTypes.find((item) => item.id === draft.roomType);
-  const maxRooms = Math.min(roomType?.totalRooms ?? 1, 5);
-  const maxAdults = (roomType?.maxGuests ?? 2) * draft.rooms;
-  const checkIn = parseDateKey(draft.checkIn);
-  const checkOut = parseDateKey(draft.checkOut);
-
-  const update = (patch: Partial<StayInfo>) => {
-    const next = { ...draft, ...patch };
-    const nextType = roomTypes.find((item) => item.id === next.roomType);
-    next.rooms = Math.min(next.rooms, Math.min(nextType?.totalRooms ?? 1, 5));
-    next.adults = Math.min(
-      next.adults,
-      (nextType?.maxGuests ?? 2) * next.rooms,
-    );
-    onDraftChange(next);
+  const checkInLocked = stay.status === "CHECKED_IN";
+  const offer = offers.find((item) => item.id === draft.offerId);
+  const adultLimits = useOptionRange("reservation.guestLimits", "adults") ?? {
+    min: 1,
+    max: 20,
   };
-
-  const changed = (Object.keys(draft) as (keyof StayInfo)[]).some(
-    (key) => draft[key] !== stay[key],
+  const childLimits = useOptionRange("reservation.guestLimits", "children") ?? {
+    min: 0,
+    max: 20,
+  };
+  const maxAdults = Math.min(
+    offer?.maxGuests ?? adultLimits.max,
+    adultLimits.max,
   );
-  const roomTypeChanged = draft.roomType !== stay.roomType;
+  const maxChildren = Math.min(
+    offer?.maxGuests ?? childLimits.max,
+    childLimits.max,
+  );
+  const checkIn = draft.checkInDate ? parseDateKey(draft.checkInDate) : null;
+  const checkOut = draft.checkOutDate ? parseDateKey(draft.checkOutDate) : null;
+
+  const update = (patch: Partial<StayDraft>) =>
+    onDraftChange({ ...draft, ...patch });
+
+  const original = draftOf(stay);
+  const changed = (Object.keys(draft) as (keyof StayDraft)[]).some(
+    (key) => draft[key] !== original[key],
+  );
+  const roomTypeChanged = draft.offerId !== original.offerId;
+  const offerOptions = offers.some((item) => item.id === draft.offerId)
+    ? offers
+    : [
+        {
+          id: draft.offerId,
+          name: stayOfferName(stay, offers) ?? draft.offerId,
+        },
+        ...offers,
+      ];
 
   return (
     <>
-      <ModalSummary title={`${reference} · ${guest}`} aside={source} />
+      <ModalSummary
+        title={`${reservation.reference} · ${reservation.leadGuestName}`}
+        aside={source}
+      />
+
+      <FormAlert error={error} className="mt-4" />
+
+      {editable.length > 1 ? (
+        <div className="mt-4">
+          <SelectField
+            id={`${id}-stay`}
+            label="Room"
+            value={stay.stayId}
+            onChange={onStayChange}
+            options={editable.map((item, index) => ({
+              value: item.stayId,
+              label: [
+                `Room ${index + 1}`,
+                stayOfferName(item, offers),
+                item.room?.identifier,
+              ]
+                .filter(Boolean)
+                .join(" · "),
+            }))}
+          />
+        </div>
+      ) : null}
 
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
-        {checkInLocked ? (
+        {checkInLocked || !checkIn ? (
           <div>
             <p className={modalLabelClasses}>Check-in</p>
             <div className="flex h-10 items-center gap-2 rounded-lg border border-line bg-field px-3 text-[13px] font-semibold text-ink-muted">
               <CalendarIcon className="size-4 shrink-0" strokeWidth={1.75} />
-              {formatDayDate(checkIn)}
+              {checkIn ? formatDayDate(checkIn) : "—"}
             </div>
-            <p className="mt-1 text-[11px] text-ink-subtle">
-              Guest has already checked in.
-            </p>
+            {checkInLocked ? (
+              <p className="mt-1 text-[11px] text-ink-subtle">
+                Guest has already checked in.
+              </p>
+            ) : null}
           </div>
         ) : (
           <DateField
@@ -218,11 +370,12 @@ function EditStep({
             value={checkIn}
             className="sm:w-full"
             onChange={(day) => {
-              const key = toDateKey(day);
               update({
-                checkIn: key,
-                checkOut:
-                  day >= checkOut ? toDateKey(addDays(day, 1)) : draft.checkOut,
+                checkInDate: toDateKey(day),
+                checkOutDate:
+                  checkOut && day >= checkOut
+                    ? toDateKey(addDays(day, 1))
+                    : draft.checkOutDate,
               });
             }}
           />
@@ -232,31 +385,23 @@ function EditStep({
           label="Check-out"
           value={checkOut}
           rangeStart={checkIn}
-          minDate={addDays(checkIn, 1)}
+          minDate={checkIn ? addDays(checkIn, 1) : null}
           className="sm:w-full"
-          onChange={(day) => update({ checkOut: toDateKey(day) })}
+          onChange={(day) => update({ checkOutDate: toDateKey(day) })}
         />
       </div>
 
-      <div className="mt-4 grid grid-cols-[minmax(0,1fr)_120px] gap-4 sm:grid-cols-[minmax(0,1fr)_150px]">
+      <div className="mt-4">
         <SelectField
           id={`${id}-room-type`}
           label="Room type"
-          value={draft.roomType}
-          onChange={(value) =>
-            update({ roomType: value as StayInfo["roomType"] })
-          }
-          options={roomTypes.map((item) => ({
+          value={draft.offerId}
+          disabled={checkInLocked}
+          onChange={(value) => update({ offerId: value })}
+          options={offerOptions.map((item) => ({
             value: item.id,
             label: item.name,
           }))}
-        />
-        <SelectField
-          id={`${id}-rooms`}
-          label="Number of rooms"
-          value={String(draft.rooms)}
-          onChange={(value) => update({ rooms: Number(value) })}
-          options={range(1, maxRooms)}
         />
       </div>
 
@@ -266,14 +411,17 @@ function EditStep({
           label="Adults"
           value={String(draft.adults)}
           onChange={(value) => update({ adults: Number(value) })}
-          options={range(1, maxAdults)}
+          options={range(adultLimits.min, Math.max(maxAdults, draft.adults))}
         />
         <SelectField
           id={`${id}-children`}
           label="Children"
           value={String(draft.children)}
           onChange={(value) => update({ children: Number(value) })}
-          options={range(0, 4)}
+          options={range(
+            childLimits.min,
+            Math.max(maxChildren, draft.children),
+          )}
         />
       </div>
 
@@ -298,23 +446,25 @@ function EditStep({
         />
         <div className="min-w-0">
           <p className="text-[13px] font-semibold text-ink">
-            {room ? `Current assignment · ${room}` : "No room assigned yet"}
+            {stay.room
+              ? `Current assignment · ${stay.room.identifier}`
+              : "No room assigned yet"}
           </p>
           <p className="mt-0.5 text-xs text-ink-muted">
-            {!room
-              ? "Assign a room from the reservation once the stay is final."
+            {!stay.room
+              ? "Rooms are assigned at check-in."
               : roomTypeChanged
                 ? "Changing the room type removes this assignment."
-                : "Provisional assignment · Kept if the room is free for the new dates."}
+                : "Kept if the room type does not change."}
           </p>
         </div>
       </div>
 
       <ModalFooter>
-        <ModalButton tone="secondary" onClick={onClose}>
+        <ModalButton tone="secondary" onClick={onClose} disabled={pending}>
           Cancel
         </ModalButton>
-        <ModalButton disabled={!changed} onClick={onReview}>
+        <ModalButton pending={pending} disabled={!changed} onClick={onReview}>
           Review changes
         </ModalButton>
       </ModalFooter>
@@ -323,113 +473,118 @@ function EditStep({
 }
 
 type ReviewStepProps = ModifyReservationModalProps & {
-  draft: StayInfo;
+  stay: ReservationStay;
+  preview: AmendmentPreview;
   pending: boolean;
+  error: unknown;
   onBack: () => void;
   onSave: () => void;
 };
 
-function findShortfall(
-  draft: StayInfo,
-  roomType: RoomTypeAvailability | undefined,
-  reservations: Reservation[],
-) {
-  const total = roomType?.totalRooms ?? 0;
-  const start = parseDateKey(draft.checkIn);
-  const nights = daysBetween(start, parseDateKey(draft.checkOut));
-  for (let index = 0; index < nights; index++) {
-    const night = addDays(start, index);
-    const booked = reservations
-      .filter(
-        (item) =>
-          isOnCalendar(item) &&
-          item.roomType === draft.roomType &&
-          occupiesNight(item, night),
-      )
-      .reduce((sum, item) => sum + item.rooms, 0);
-    const free = Math.max(total - booked, 0);
-    if (free < draft.rooms) return { night, free };
-  }
-  return null;
+type Side = {
+  offerId?: string;
+  offerName?: string;
+  checkInDate?: string;
+  checkOutDate?: string;
+  adults?: number;
+  children?: number;
+  nights?: number;
+};
+
+function blockerText(blocker: AmendmentPreview["blockers"][number]) {
+  return typeof blocker === "string"
+    ? blocker
+    : (blocker.message ?? blocker.code ?? "");
 }
 
 function ReviewStep({
-  reference,
-  guest,
+  reservation,
+  offers,
   source,
   stay,
-  draft,
-  roomTypes,
-  otherReservations,
-  received,
-  receivedLabel,
+  preview,
   pending,
+  error,
   onBack,
   onSave,
 }: ReviewStepProps) {
-  const currentType = roomTypes.find((item) => item.id === stay.roomType);
-  const nextType = roomTypes.find((item) => item.id === draft.roomType);
-  const nightsOf = (value: StayInfo) =>
-    daysBetween(parseDateKey(value.checkIn), parseDateKey(value.checkOut));
-  const currentNights = nightsOf(stay);
-  const nextNights = nightsOf(draft);
-  const current = priceStay(
-    currentType?.nightlyRate ?? 0,
-    currentNights,
-    stay.rooms,
-  );
-  const next = priceStay(nextType?.nightlyRate ?? 0, nextNights, draft.rooms);
-  const delta = next.total - current.total;
+  const currency = preview.reservation?.currency ?? reservation.currency;
+  const money = (value: unknown) =>
+    formatMoney(
+      value === null || value === undefined ? null : Number(value),
+      currency,
+    );
+  const change =
+    preview.stays.find((item) => item.stayId === stay.stayId) ??
+    preview.stays[0];
+  const from = (change?.from ?? {}) as Side;
+  const to = (change?.to ?? {}) as Side;
+  const nameOf = (side: Side) =>
+    side.offerName ??
+    offers.find((item) => item.id === side.offerId)?.name ??
+    stayOfferName(stay, offers) ??
+    "—";
+  const dateOf = (key?: string) =>
+    key ? formatDayDate(parseDateKey(key.slice(0, 10))) : "—";
+  const nightsOf = (side: Side) =>
+    side.nights ??
+    (side.checkInDate && side.checkOutDate
+      ? nightsBetween(
+          side.checkInDate.slice(0, 10),
+          side.checkOutDate.slice(0, 10),
+        )
+      : 0);
+  const currentNights = nightsOf(from);
+  const nextNights = nightsOf(to);
   const nightsDiff = nextNights - currentNights;
-  const onlyNights =
-    draft.roomType === stay.roomType && draft.rooms === stay.rooms;
-  const shortfall = findShortfall(draft, nextType, otherReservations);
-  const roomName = nextType?.name ?? "This room type";
-
-  const deltaLabel =
-    delta === 0
-      ? "No change in price"
-      : onlyNights && nightsDiff !== 0
-        ? `${nightsDiff > 0 ? "Increase" : "Decrease"} for ${plural(Math.abs(nightsDiff), "night")}, including taxes & fees`
-        : `${delta > 0 ? "Increase" : "Decrease"}, including taxes & fees`;
+  const delta = Number(preview.difference ?? 0);
+  const blockers = (preview.blockers ?? []).map(blockerText).filter(Boolean);
+  const roomName = nameOf(to);
 
   const rows = [
     {
       label: "Check-in date",
-      from: formatDayDate(parseDateKey(stay.checkIn)),
-      to: formatDayDate(parseDateKey(draft.checkIn)),
+      from: dateOf(from.checkInDate),
+      to: dateOf(to.checkInDate),
     },
     {
       label: "Check-out date",
-      from: formatDayDate(parseDateKey(stay.checkOut)),
-      to: formatDayDate(parseDateKey(draft.checkOut)),
+      from: dateOf(from.checkOutDate),
+      to: dateOf(to.checkOutDate),
     },
-    {
-      label: "Room type",
-      from:
-        stay.rooms > 1
-          ? `${stay.rooms} × ${currentType?.name}`
-          : (currentType?.name ?? ""),
-      to:
-        draft.rooms > 1
-          ? `${draft.rooms} × ${nextType?.name}`
-          : (nextType?.name ?? ""),
-    },
+    { label: "Room type", from: nameOf(from), to: roomName },
     {
       label: "Length of stay",
-      from: plural(currentNights, "night"),
-      to: plural(nextNights, "night"),
+      from: plural(currentNights, "night", "nights"),
+      to: plural(nextNights, "night", "nights"),
     },
     {
       label: "Number of guests",
-      from: formatGuests(stay.adults, stay.children),
-      to: formatGuests(draft.adults, draft.children),
+      from: guestWord(Number(from.adults ?? 0), Number(from.children ?? 0)),
+      to: guestWord(Number(to.adults ?? 0), Number(to.children ?? 0)),
     },
   ];
 
+  const deltaLabel =
+    delta === 0
+      ? "No change in price"
+      : nightsDiff !== 0 && nameOf(from) === roomName
+        ? `${delta > 0 ? "Increase" : "Decrease"} for ${plural(Math.abs(nightsDiff), "night", "nights")}`
+        : delta > 0
+          ? "Increase"
+          : "Decrease";
+
+  const refund = Number(preview.refundAmount ?? 0);
+  const additional = Number(preview.additionalAmount ?? 0);
+
   return (
     <>
-      <ModalSummary title={`${reference} · ${guest}`} aside={source} />
+      <ModalSummary
+        title={`${reservation.reference} · ${reservation.leadGuestName}`}
+        aside={source}
+      />
+
+      <FormAlert error={error} className="mt-4" />
 
       <div className="mt-4 rounded-xl border border-line">
         <div className="grid grid-cols-[minmax(0,1fr)_28px_minmax(0,1fr)] border-b border-line px-3.5 py-2.5 text-[13px] font-bold text-ink">
@@ -484,7 +639,7 @@ function ReviewStep({
       <dl className="mt-2 flex flex-col gap-2 text-[13px]">
         <div className="flex justify-between gap-4">
           <dt className="text-ink-muted">Previous total</dt>
-          <dd className="text-ink">{money(current.total)}</dd>
+          <dd className="text-ink">{money(preview.currentTotal)}</dd>
         </div>
         <div className="flex justify-between gap-4">
           <dt className="text-ink-muted">{deltaLabel}</dt>
@@ -494,23 +649,23 @@ function ReviewStep({
         </div>
         <div className="flex justify-between gap-4 border-t border-line pt-2">
           <dt className="font-semibold text-ink">New total</dt>
-          <dd className="font-semibold text-ink">{money(next.total)}</dd>
+          <dd className="font-semibold text-ink">{money(preview.newTotal)}</dd>
         </div>
         <div className="flex justify-between gap-4">
-          <dt className="text-ink-muted">{receivedLabel}</dt>
-          <dd className="text-ink">{money(received)}</dd>
+          <dt className="text-ink-muted">Amount already received</dt>
+          <dd className="text-ink">{money(preview.paid)}</dd>
         </div>
         <div className="flex justify-between gap-4 border-t border-line pt-2">
           <dt className="font-semibold text-ink">
-            {received > next.total ? "Refund due" : "Due on arrival"}
+            {refund > 0 ? "Refund due" : "Balance due"}
           </dt>
           <dd className="font-semibold text-ink">
-            {money(Math.abs(next.total - received))}
+            {money(refund > 0 ? refund : additional)}
           </dd>
         </div>
       </dl>
 
-      {shortfall ? (
+      {!preview.applicable ? (
         <div
           role="alert"
           className="mt-4 flex items-start gap-2.5 rounded-lg border border-[#f7d9a4] bg-[#fef6e7] px-3.5 py-3"
@@ -519,16 +674,16 @@ function ReviewStep({
             className="mt-0.5 size-4 shrink-0 text-[#b45309]"
             strokeWidth={1.75}
           />
-          <div>
-            <p className="text-[13px] font-semibold text-[#92400e]">
-              {roomName} is not available for these dates.
-            </p>
-            <p className="mt-0.5 text-xs text-[#92400e]/80">
-              Only {plural(shortfall.free, "room")} free on{" "}
-              {formatDayDate(shortfall.night)}. Go back to choose other dates or
-              another room type.
-            </p>
-          </div>
+          <ul className="flex flex-col gap-1">
+            {blockers.map((blocker) => (
+              <li
+                key={blocker}
+                className="text-[13px] font-semibold text-[#92400e]"
+              >
+                {blocker}
+              </li>
+            ))}
+          </ul>
         </div>
       ) : (
         <div className="mt-4 flex items-start gap-2.5 rounded-lg bg-brand-50/60 px-3.5 py-3">
@@ -542,7 +697,9 @@ function ReviewStep({
               {nightsDiff > 0 ? "extended" : "updated"} stay.
             </p>
             <p className="mt-0.5 text-xs text-ink-muted">
-              PMS checks availability again when you save.
+              {preview.requiresGuestAcceptance
+                ? "This is a Marketplace booking, so the change is offered to the guest to accept."
+                : "PMS checks availability again when you save."}
             </p>
           </div>
         </div>
@@ -554,10 +711,12 @@ function ReviewStep({
         </ModalButton>
         <ModalButton
           pending={pending}
-          disabled={Boolean(shortfall)}
+          disabled={!preview.applicable}
           onClick={onSave}
         >
-          Save changes
+          {preview.requiresGuestAcceptance
+            ? "Send proposal to guest"
+            : "Save changes"}
         </ModalButton>
       </ModalFooter>
     </>

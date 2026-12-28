@@ -3,21 +3,14 @@ import type { Metadata } from "next";
 import { ReportsOverview } from "@/components/reports/reports-overview";
 import { PageSpinner } from "@/components/ui/page-spinner";
 
-type Props = PageProps<"/properties/[propertyId]/reports">;
-
 export const metadata: Metadata = {
   title: "Reports",
 };
 
-export default function ReportsPage({ params }: Props) {
+export default function ReportsPage() {
   return (
     <Suspense fallback={<PageSpinner />}>
-      <Reports params={params} />
+      <ReportsOverview />
     </Suspense>
   );
-}
-
-async function Reports({ params }: { params: Props["params"] }) {
-  const { propertyId } = await params;
-  return <ReportsOverview key={propertyId} propertyId={propertyId} />;
 }

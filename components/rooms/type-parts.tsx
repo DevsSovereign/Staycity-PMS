@@ -8,7 +8,9 @@ import {
   ChevronRight,
   CircleAlert,
   Image as ImageIcon,
+  FileText,
   Info,
+  LoaderCircle,
   Pencil,
   Plus,
   BedDouble,
@@ -17,14 +19,16 @@ import {
 } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
-import {
-  activityStamp,
-  photoLabels,
-  type ActivityKind,
-  type RoomTypeActivity,
-  type RoomTypePhoto,
-} from "@/lib/data/room-type-details";
+import { useMutation } from "@tanstack/react-query";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import type { Activity } from "@/lib/api/inventory";
+import { humanize } from "@/lib/api/labels";
+import { UPLOAD_LIMITS, uploadPropertyAssets } from "@/lib/api/upload";
+import { useOptionRange } from "@/lib/api/use-options";
+import { stamp } from "@/lib/front-desk/format";
+import { longStamp } from "@/lib/rooms/format";
 import { cn } from "@/lib/utils/cn";
+import { FormAlert } from "../ui/form-alert";
 import { Modal, ModalButton, ModalFooter } from "../ui/modal";
 import { focusRing } from "../maintenance/maintenance-parts";
 
@@ -48,10 +52,8 @@ export const fieldInput =
 
 export function Breadcrumb({
   items,
-  separator = "chevron",
 }: {
   items: { label: string; href?: string }[];
-  separator?: "chevron" | "slash";
 }) {
   return (
     <nav
@@ -61,16 +63,9 @@ export function Breadcrumb({
       {items.map((item, index) => (
         <Fragment key={item.label}>
           {index > 0 ? (
-            separator === "chevron" ? (
-              <ChevronRight
-                className="size-3.5 text-ink-muted"
-                aria-hidden="true"
-              />
-            ) : (
-              <span aria-hidden="true" className="px-0.5 text-ink-muted">
-                /
-              </span>
-            )
+            <span aria-hidden="true" className="px-0.5 text-ink-muted">
+              /
+            </span>
           ) : null}
           {item.href ? (
             <Link
@@ -236,26 +231,28 @@ export function SummaryRows({
 }
 
 export function TypePhoto({
-  photo,
+  url,
+  alt,
   sizes,
   className,
   priority,
 }: {
-  photo: RoomTypePhoto | undefined;
+  url: string | undefined;
+  alt: string;
   sizes: string;
   className?: string;
   priority?: boolean;
 }) {
   return (
     <span className={cn("relative block overflow-hidden bg-canvas", className)}>
-      {photo ? (
+      {url ? (
         <Image
-          src={photo.src}
-          alt={photo.label}
+          src={url}
+          alt={alt}
           fill
           sizes={sizes}
           priority={priority}
-          unoptimized={typeof photo.src === "string"}
+          unoptimized
           className="object-cover"
         />
       ) : null}
@@ -264,19 +261,19 @@ export function TypePhoto({
 }
 
 export function PhotoCard({
-  photo,
+  url,
+  label,
   onOpen,
   onRemove,
 }: {
-  photo: RoomTypePhoto;
+  url: string;
+  label: string;
   onOpen?: () => void;
   onRemove?: () => void;
 }) {
   const footer = (
     <span className="flex items-center justify-between gap-2 px-2.5 py-2">
-      <span className="truncate text-xs font-semibold text-ink">
-        {photo.label}
-      </span>
+      <span className="truncate text-xs font-semibold text-ink">{label}</span>
       {onOpen ? (
         <ChevronRight
           className="size-4 shrink-0 text-ink-muted"
@@ -290,14 +287,15 @@ export function PhotoCard({
       <button
         type="button"
         onClick={onOpen}
-        aria-label={`Open ${photo.label} photo`}
+        aria-label={`Open ${label}`}
         className={cn(
           "block w-full overflow-hidden rounded-lg border border-line bg-surface text-left transition-colors hover:border-brand-500/40",
           focusRing,
         )}
       >
         <TypePhoto
-          photo={photo}
+          url={url}
+          alt={label}
           sizes="(min-width: 1024px) 22vw, 45vw"
           className="aspect-[16/10] w-full"
         />
@@ -308,19 +306,18 @@ export function PhotoCard({
   return (
     <div className="overflow-hidden rounded-lg border border-line bg-surface">
       <TypePhoto
-        photo={photo}
+        url={url}
+        alt={label}
         sizes="(min-width: 1024px) 18vw, 45vw"
         className="aspect-[16/10] w-full"
       />
       <div className="flex items-center justify-between gap-2 px-2.5 py-2">
-        <span className="truncate text-xs font-semibold text-ink">
-          {photo.label}
-        </span>
+        <span className="truncate text-xs font-semibold text-ink">{label}</span>
         {onRemove ? (
           <button
             type="button"
             onClick={onRemove}
-            aria-label={`Remove ${photo.label} photo`}
+            aria-label={`Remove ${label}`}
             className={cn(
               "flex size-5 shrink-0 items-center justify-center rounded bg-[#f2f4f7] text-ink-muted transition-colors hover:bg-[#fdecec] hover:text-danger",
               focusRing,
@@ -334,147 +331,113 @@ export function PhotoCard({
   );
 }
 
+export function usePhotoSlots(count: number) {
+  const limits = useOptionRange("inventory.photoLimits");
+  const open = limits
+    ? Math.max(limits.max - count, 0)
+    : UPLOAD_LIMITS.maxFiles;
+  return { limits, open: Math.min(open, UPLOAD_LIMITS.maxFiles) };
+}
+
 export function AddPhotoTile({
+  count,
   onAdd,
 }: {
-  onAdd: (photo: RoomTypePhoto) => void;
+  count: number;
+  onAdd: (urls: string[]) => void;
 }) {
-  const inputRef = useRef<HTMLInputElement>(null);
-  const [pending, setPending] = useState<{ src: string; name: string } | null>(
-    null,
-  );
-  const [label, setLabel] = useState(photoLabels[0]);
+  const { propertyId } = useWorkspace();
+  const input = useRef<HTMLInputElement>(null);
+  const { open } = usePhotoSlots(count);
+  const upload = useMutation({
+    mutationFn: (files: File[]) => uploadPropertyAssets(propertyId, files),
+    onSuccess: (files) => onAdd(files.map((file) => file.url)),
+  });
 
   return (
     <>
       <button
         type="button"
-        onClick={() => inputRef.current?.click()}
+        disabled={open === 0 || upload.isPending}
+        aria-busy={upload.isPending || undefined}
+        onClick={() => input.current?.click()}
         className={cn(
-          "flex min-h-[132px] w-full flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-brand-500/40 bg-brand-50/40 text-[13px] font-semibold text-brand-600 transition-colors hover:bg-brand-50",
+          "flex min-h-[132px] w-full flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-brand-500/40 bg-brand-50/40 text-[13px] font-semibold text-brand-600 transition-colors hover:bg-brand-50 disabled:pointer-events-none disabled:opacity-60",
           focusRing,
         )}
       >
-        <Plus className="size-5" aria-hidden="true" />
-        Add photos
+        {upload.isPending ? (
+          <LoaderCircle className="size-5 animate-spin" aria-label="Loading" />
+        ) : (
+          <>
+            <Plus className="size-5" aria-hidden="true" />
+            Add photos
+          </>
+        )}
       </button>
       <input
-        ref={inputRef}
+        ref={input}
         type="file"
         accept="image/*"
-        className="sr-only"
-        tabIndex={-1}
-        aria-label="Choose a photo"
+        multiple
+        hidden
         onChange={(event) => {
-          const file = event.target.files?.[0];
+          const files = Array.from(event.target.files ?? []).slice(0, open);
           event.target.value = "";
-          if (!file) return;
-          setLabel(photoLabels[0]);
-          setPending({ src: URL.createObjectURL(file), name: file.name });
+          if (files.length) upload.mutate(files);
         }}
       />
-      {pending ? (
-        <Modal
-          onClose={() => setPending(null)}
-          title="Add photo"
-          description="Choose how this photo is labelled in the gallery."
-        >
-          <TypePhoto
-            photo={{ id: "preview", label: pending.name, src: pending.src }}
-            sizes="420px"
-            className="aspect-[16/10] w-full rounded-lg"
-          />
-          <p id="photo-label" className={cn(fieldLabel, "mt-4")}>
-            Photo label
-          </p>
-          <div
-            role="radiogroup"
-            aria-labelledby="photo-label"
-            className="flex flex-wrap gap-2"
-          >
-            {photoLabels.map((item) => (
-              <button
-                key={item}
-                type="button"
-                role="radio"
-                aria-checked={label === item}
-                onClick={() => setLabel(item)}
-                className={cn(
-                  "h-8 rounded-full border px-3 text-xs font-semibold transition-colors",
-                  label === item
-                    ? "border-brand-500 bg-brand-50 text-brand-700"
-                    : "border-line text-ink-muted hover:border-line-strong hover:text-ink",
-                  focusRing,
-                )}
-              >
-                {item}
-              </button>
-            ))}
-          </div>
-          <ModalFooter>
-            <ModalButton tone="secondary" onClick={() => setPending(null)}>
-              Cancel
-            </ModalButton>
-            <ModalButton
-              onClick={() => {
-                onAdd({
-                  id: `upload-${Date.now()}`,
-                  label,
-                  src: pending.src,
-                });
-                setPending(null);
-              }}
-            >
-              Add photo
-            </ModalButton>
-          </ModalFooter>
-        </Modal>
-      ) : null}
+      <FormAlert error={upload.error} className="mt-2" />
     </>
   );
 }
 
+export function photoLabel(index: number) {
+  return `Photo ${index + 1}`;
+}
+
 export function GalleryModal({
   name,
-  photos,
+  images,
   start,
   onClose,
 }: {
   name: string;
-  photos: RoomTypePhoto[];
+  images: string[];
   start: number;
   onClose: () => void;
 }) {
   const [index, setIndex] = useState(start);
-  const current = photos[index];
+  const current = images[index];
   const windowStart = Math.min(
     Math.max(index - 1, 0),
-    Math.max(photos.length - 4, 0),
+    Math.max(images.length - 4, 0),
   );
-  const visible = photos.slice(windowStart, windowStart + 4);
+  const visible = images.slice(windowStart, windowStart + 4);
 
   return (
     <Modal
       onClose={onClose}
       title={`${name} photos`}
-      description={`${current?.label ?? ""} · ${index + 1} of ${photos.length}`}
+      description={`${photoLabel(index)} · ${index + 1} of ${images.length}`}
       size="xl"
     >
       <TypePhoto
-        photo={current}
+        url={current}
+        alt={photoLabel(index)}
         sizes="680px"
         className="aspect-[16/9] w-full rounded-lg"
         priority
       />
       <ul className="mt-3 grid grid-cols-4 gap-2.5">
-        {visible.map((photo, offset) => {
+        {visible.map((url, offset) => {
           const position = windowStart + offset;
           return (
-            <li key={photo.id}>
+            <li key={`${url}-${position}`}>
               <button
                 type="button"
                 onClick={() => setIndex(position)}
-                aria-label={`Show ${photo.label} photo`}
+                aria-label={`Show ${photoLabel(position)}`}
                 aria-current={position === index || undefined}
                 className={cn(
                   "block w-full overflow-hidden rounded-lg border text-left transition-colors",
@@ -485,13 +448,14 @@ export function GalleryModal({
                 )}
               >
                 <TypePhoto
-                  photo={photo}
+                  url={url}
+                  alt={photoLabel(position)}
                   sizes="160px"
                   className="aspect-[16/10] w-full"
                 />
                 <span className="flex items-center justify-between gap-1 px-2 py-1.5">
                   <span className="truncate text-[11px] font-semibold text-ink">
-                    {photo.label}
+                    {photoLabel(position)}
                   </span>
                   <ChevronRight
                     className="size-3.5 shrink-0 text-ink-muted"
@@ -513,7 +477,7 @@ export function GalleryModal({
           Previous
         </ModalButton>
         <ModalButton
-          disabled={index === photos.length - 1}
+          disabled={index === images.length - 1}
           onClick={() => setIndex(index + 1)}
         >
           Next
@@ -524,21 +488,27 @@ export function GalleryModal({
   );
 }
 
-const activityIcons: Record<ActivityKind, LucideIcon> = {
-  photos: ImageIcon,
-  details: Pencil,
-  rooms: BedDouble,
-  registered: Building2,
+const activityIcons: Record<string, LucideIcon> = {
+  OFFER: Pencil,
+  SPACE: BedDouble,
+  RATE: Pencil,
+  SETUP: Building2,
+  IMPORT: Building2,
+  MEDIA: ImageIcon,
 };
+
+export function activityActor(activity: Activity) {
+  return activity.actorName ?? humanize(activity.actorType);
+}
 
 export function ActivityRow({
   activity,
   onOpen,
 }: {
-  activity: RoomTypeActivity;
+  activity: Activity;
   onOpen: () => void;
 }) {
-  const Icon = activityIcons[activity.kind];
+  const Icon = activityIcons[activity.category] ?? Pencil;
   return (
     <li className="flex items-center gap-3 py-3.5">
       <span className="flex size-9 shrink-0 items-center justify-center text-ink-muted">
@@ -546,9 +516,13 @@ export function ActivityRow({
       </span>
       <div className="min-w-0 flex-1">
         <p className="text-[13px] font-semibold text-ink">{activity.title}</p>
-        <p className="mt-0.5 text-xs text-ink-muted">{activity.summary}</p>
+        {activity.description ? (
+          <p className="mt-0.5 text-xs text-ink-muted">
+            {activity.description}
+          </p>
+        ) : null}
         <p className="mt-0.5 text-xs text-ink-muted">
-          {activityStamp(activity.at)} · {activity.by}
+          {longStamp(activity.occurredAt)} · {activityActor(activity)}
         </p>
       </div>
       <button type="button" onClick={onOpen} className={linkClasses}>
@@ -559,22 +533,111 @@ export function ActivityRow({
   );
 }
 
+const activityColumns = ["Date & time", "Activity", "Performed by", "Action"];
+
+export function ActivityTable({
+  items,
+  onOpen,
+}: {
+  items: Activity[];
+  onOpen: (activity: Activity) => void;
+}) {
+  return (
+    <div className="mt-3 overflow-x-auto">
+      <table className="w-full min-w-[720px] border-collapse text-left text-[13px]">
+        <thead>
+          <tr className="bg-[#eef1f5] text-xs text-ink-muted">
+            {activityColumns.map((label, index) => (
+              <th
+                key={label}
+                scope="col"
+                className={cn(
+                  "px-3 py-2.5 font-medium whitespace-nowrap",
+                  index === 0 && "rounded-l-md",
+                  index === activityColumns.length - 1 && "rounded-r-md",
+                )}
+              >
+                {label}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((activity) => (
+            <tr key={activity.id} className="border-b border-line">
+              <td className="px-3 py-2.5 whitespace-nowrap text-ink">
+                {stamp(activity.occurredAt)}
+              </td>
+              <td className="px-3 py-2.5">
+                <div className="flex items-center gap-2.5">
+                  <FileText
+                    className="size-5 shrink-0 text-brand-500"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0">
+                    <p className="font-semibold text-ink">{activity.title}</p>
+                    {activity.description ? (
+                      <p className="text-[11px] text-ink-muted">
+                        {activity.description}
+                      </p>
+                    ) : null}
+                  </div>
+                </div>
+              </td>
+              <td className="px-3 py-2.5 whitespace-nowrap text-ink">
+                {activityActor(activity)}
+              </td>
+              <td className="px-3 py-2.5">
+                <button
+                  type="button"
+                  onClick={() => onOpen(activity)}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded text-xs font-semibold whitespace-nowrap text-brand-500 hover:text-brand-700 hover:underline",
+                    focusRing,
+                  )}
+                >
+                  View details
+                  <ChevronRight
+                    className="size-3.5"
+                    strokeWidth={2}
+                    aria-hidden="true"
+                  />
+                </button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function contextValue(value: unknown) {
+  if (value === null || value === undefined || value === "") return "—";
+  if (typeof value === "object") return JSON.stringify(value);
+  return String(value);
+}
+
 export function ActivityDetailsModal({
   activity,
   onClose,
 }: {
-  activity: RoomTypeActivity;
+  activity: Activity;
   onClose: () => void;
 }) {
+  const entries = Object.entries(activity.context ?? {});
   return (
     <Modal
       onClose={onClose}
       title={activity.title}
-      description={`${activityStamp(activity.at)} · ${activity.by}`}
+      description={`${longStamp(activity.occurredAt)} · ${activityActor(activity)}`}
       size="lg"
     >
-      <p className="text-[13px] text-ink">{activity.summary}</p>
-      {activity.changes.length ? (
+      {activity.description ? (
+        <p className="text-[13px] text-ink">{activity.description}</p>
+      ) : null}
+      {entries.length ? (
         <div className="mt-4 overflow-x-auto rounded-lg border border-line">
           <table className="w-full text-left text-xs">
             <thead>
@@ -583,26 +646,19 @@ export function ActivityDetailsModal({
                   Field
                 </th>
                 <th scope="col" className="px-3 py-2 font-semibold">
-                  Before
-                </th>
-                <th scope="col" className="px-3 py-2 font-semibold">
-                  After
+                  Value
                 </th>
               </tr>
             </thead>
             <tbody>
-              {activity.changes.map((change) => (
-                <tr
-                  key={change.field}
-                  className="border-t border-line align-top"
-                >
+              {entries.map(([key, value]) => (
+                <tr key={key} className="border-t border-line align-top">
                   <td className="px-3 py-2.5 font-semibold text-ink">
-                    {change.field}
+                    {humanize(key)}
                   </td>
-                  <td className="px-3 py-2.5 text-ink-muted">
-                    {change.before}
+                  <td className="px-3 py-2.5 text-ink">
+                    {contextValue(value)}
                   </td>
-                  <td className="px-3 py-2.5 text-ink">{change.after}</td>
                 </tr>
               ))}
             </tbody>

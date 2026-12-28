@@ -2,93 +2,93 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { ArrowLeft, CheckCircle2 } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
+import { ArrowLeft, LoaderCircle } from "lucide-react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { buttonClasses } from "@/components/ui/button";
+import { FieldError } from "@/components/ui/field-error";
+import { FormAlert } from "@/components/ui/form-alert";
+import { LoadError } from "@/components/ui/load-error";
+import { PageSpinner } from "@/components/ui/page-spinner";
 import { StaffPageFrame } from "@/components/staff/staff-page-frame";
-import {
-  RoleOptionCard,
-  StaffDialogShell,
-  StaffRoleBadge,
-} from "@/components/staff/staff-ui";
-import { useStaff } from "@/components/staff/use-staff";
-import {
-  createStaffInvite,
-  saveStaff,
-  staffRoles,
-  type StaffRoleId,
-} from "@/lib/data/staff";
-import { getProperty } from "@/lib/data/properties";
+import { InvitationSentDialog } from "@/components/staff/staff-actions";
+import { RoleOptionCard, StaffRoleBadge } from "@/components/staff/staff-ui";
+import { useStaffRoles } from "@/components/staff/use-staff";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { fieldError } from "@/lib/api/errors";
+import { staffApi, staffKeys, type AssignableRole } from "@/lib/api/staff";
 
-export function InviteStaff({ propertyId }: { propertyId: string }) {
+export function InviteStaff() {
   const router = useRouter();
-  const staff = useStaff(propertyId);
-  const property = getProperty(propertyId);
-  const propertyName = property?.name ?? "this property";
-  const listHref = `/properties/${propertyId}/staff`;
+  const queryClient = useQueryClient();
+  const { propertyId, routeKey, property } = useWorkspace();
+  const rolesQuery = useStaffRoles();
+  const roles = rolesQuery.data?.items ?? [];
+  const listHref = `/properties/${routeKey}/staff`;
 
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
-  const [selectedRoles, setSelectedRoles] = useState<StaffRoleId[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [successOpen, setSuccessOpen] = useState(false);
-  const [invitedName, setInvitedName] = useState("");
-  const [invitedEmail, setInvitedEmail] = useState("");
+  const [selectedRoles, setSelectedRoles] = useState<AssignableRole[]>([]);
+  const [invited, setInvited] = useState<{
+    name: string;
+    email: string;
+  } | null>(null);
 
-  const summaryRoles = useMemo(
-    () => staffRoles.filter((role) => selectedRoles.includes(role.id)),
-    [selectedRoles],
-  );
+  const summaryRoles = roles.filter((role) => selectedRoles.includes(role.id));
+
+  const invite = useMutation({
+    mutationFn: (body: {
+      fullName: string;
+      email: string;
+      roles: AssignableRole[];
+    }) => staffApi.invite(propertyId, body),
+    onSuccess: (_, body) => {
+      setInvited({ name: body.fullName, email: body.email });
+      void queryClient.invalidateQueries({
+        queryKey: staffKeys.all(propertyId),
+      });
+    },
+  });
+
+  const closeSuccess = () => {
+    setInvited(null);
+    router.push(listHref);
+  };
 
   useEffect(() => {
-    if (!successOpen) return;
+    if (!invited) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        setSuccessOpen(false);
+        setInvited(null);
         router.push(listHref);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [listHref, router, successOpen]);
+  }, [listHref, router, invited]);
 
-  const toggleRole = (roleId: StaffRoleId) => {
+  const toggleRole = (roleId: AssignableRole) => {
     setSelectedRoles((current) =>
       current.includes(roleId)
         ? current.filter((id) => id !== roleId)
         : [...current, roleId],
     );
-    setError(null);
   };
+
+  const canSubmit =
+    fullName.trim().length > 0 &&
+    email.trim().length > 0 &&
+    selectedRoles.length > 0 &&
+    !invite.isPending;
 
   const onSubmit = (event: FormEvent) => {
     event.preventDefault();
-    const trimmedName = fullName.trim();
-    const trimmedEmail = email.trim().toLowerCase();
-
-    if (!trimmedName) return setError("Enter the staff member's full name.");
-    if (!trimmedEmail) return setError("Enter a work email address.");
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
-      return setError("Enter a valid email address.");
-    }
-    if (!selectedRoles.length) {
-      return setError("Choose at least one role for this invitation.");
-    }
-    if (
-      staff.some((member) => member.email.toLowerCase() === trimmedEmail)
-    ) {
-      return setError("A staff member with this email already exists.");
-    }
-
-    const invite = createStaffInvite({
-      fullName: trimmedName,
-      email: trimmedEmail,
+    if (!canSubmit) return;
+    invite.mutate({
+      fullName: fullName.trim(),
+      email: email.trim(),
       roles: selectedRoles,
     });
-    saveStaff(propertyId, [invite, ...staff]);
-    setInvitedName(trimmedName);
-    setInvitedEmail(trimmedEmail);
-    setSuccessOpen(true);
   };
 
   return (
@@ -105,7 +105,10 @@ export function InviteStaff({ propertyId }: { propertyId: string }) {
         </Link>
       }
     >
-      <form onSubmit={onSubmit} className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_320px]">
+      <form
+        onSubmit={onSubmit}
+        className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_320px]"
+      >
         <div className="space-y-5">
           <section className="rounded-xl border border-line bg-surface p-4 sm:p-5">
             <h2 className="text-sm font-bold text-ink">
@@ -117,27 +120,33 @@ export function InviteStaff({ propertyId }: { propertyId: string }) {
                 <input
                   type="text"
                   value={fullName}
-                  onChange={(event) => {
-                    setFullName(event.target.value);
-                    setError(null);
-                  }}
+                  required
+                  aria-describedby="invite-full-name-error"
+                  onChange={(event) => setFullName(event.target.value)}
                   placeholder="Enter staff member's full name"
                   className="mt-1.5 h-11 w-full rounded-lg border border-line bg-surface px-3 text-sm text-ink outline-none placeholder:text-ink-subtle focus:border-brand-500 focus:ring-2 focus:ring-brand-500/15"
                 />
               </label>
+              <FieldError
+                id="invite-full-name-error"
+                message={fieldError(invite.error, "fullName")}
+              />
               <label className="block text-xs font-semibold text-ink">
                 Email address <span className="text-danger">*</span>
                 <input
                   type="email"
                   value={email}
-                  onChange={(event) => {
-                    setEmail(event.target.value);
-                    setError(null);
-                  }}
+                  required
+                  aria-describedby="invite-email-error"
+                  onChange={(event) => setEmail(event.target.value)}
                   placeholder="Enter their work email address"
                   className="mt-1.5 h-11 w-full rounded-lg border border-line bg-surface px-3 text-sm text-ink outline-none placeholder:text-ink-subtle focus:border-brand-500 focus:ring-2 focus:ring-brand-500/15"
                 />
               </label>
+              <FieldError
+                id="invite-email-error"
+                message={fieldError(invite.error, "email")}
+              />
             </div>
           </section>
 
@@ -149,25 +158,36 @@ export function InviteStaff({ propertyId }: { propertyId: string }) {
               Choose the responsibilities this person needs. You can assign more
               than one compatible role.
             </p>
-            <div className="mt-4 space-y-2">
-              {staffRoles.map((role) => (
-                <RoleOptionCard
-                  key={role.id}
-                  multi
-                  selected={selectedRoles.includes(role.id)}
-                  label={role.label}
-                  description={role.description}
-                  onSelect={() => toggleRole(role.id)}
-                />
-              ))}
-            </div>
+            {rolesQuery.isPending ? (
+              <PageSpinner />
+            ) : rolesQuery.isError ? (
+              <LoadError
+                error={rolesQuery.error}
+                onRetry={() => rolesQuery.refetch()}
+                retrying={rolesQuery.isFetching}
+                className="py-10"
+              />
+            ) : (
+              <div className="mt-4 space-y-2">
+                {roles.map((role) => (
+                  <RoleOptionCard
+                    key={role.id}
+                    multi
+                    selected={selectedRoles.includes(role.id)}
+                    label={role.label}
+                    description={role.description}
+                    onSelect={() => toggleRole(role.id)}
+                  />
+                ))}
+              </div>
+            )}
+            <FieldError
+              id="invite-roles-error"
+              message={fieldError(invite.error, "roles")}
+            />
           </section>
 
-          {error ? (
-            <p role="alert" className="text-xs font-medium text-danger">
-              {error}
-            </p>
-          ) : null}
+          <FormAlert error={invite.error} />
 
           <div className="flex items-center justify-between gap-3">
             <Link
@@ -178,11 +198,19 @@ export function InviteStaff({ propertyId }: { propertyId: string }) {
             </Link>
             <button
               type="submit"
+              disabled={!canSubmit}
               className={buttonClasses({
                 size: "sm",
-                className: "h-10 rounded-lg px-4 text-[13px] font-semibold",
+                className:
+                  "h-10 rounded-lg px-4 text-[13px] font-semibold disabled:opacity-40",
               })}
             >
+              {invite.isPending ? (
+                <LoaderCircle
+                  className="size-4 animate-spin"
+                  aria-label="Loading"
+                />
+              ) : null}
               Send Invitation
             </button>
           </div>
@@ -202,7 +230,7 @@ export function InviteStaff({ propertyId }: { propertyId: string }) {
             </div>
             <div>
               <dt className="text-ink-muted">Property access</dt>
-              <dd className="mt-1 font-semibold text-ink">{propertyName}</dd>
+              <dd className="mt-1 font-semibold text-ink">{property.name}</dd>
             </div>
             <div>
               <dt className="text-ink-muted">Selected roles</dt>
@@ -224,34 +252,11 @@ export function InviteStaff({ propertyId }: { propertyId: string }) {
         </aside>
       </form>
 
-      {successOpen ? (
-        <StaffDialogShell
-          title="Invitation sent"
-          onClose={() => {
-            setSuccessOpen(false);
-            router.push(listHref);
-          }}
-        >
-          <div className="mt-2 flex flex-col items-center text-center">
-            <span className="flex size-12 items-center justify-center rounded-full bg-brand-50 text-brand-600">
-              <CheckCircle2 className="size-6" aria-hidden="true" />
-            </span>
-            <p className="mt-3 text-sm font-bold text-ink">Invitation sent</p>
-            <p className="mt-1 text-xs leading-5 text-ink-muted">
-              An invitation has been emailed to {invitedName} at {invitedEmail}
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                setSuccessOpen(false);
-                router.push(listHref);
-              }}
-              className="mt-5 h-10 w-full rounded-lg bg-brand-500 text-sm font-semibold text-white hover:bg-brand-600"
-            >
-              Close
-            </button>
-          </div>
-        </StaffDialogShell>
+      {invited ? (
+        <InvitationSentDialog
+          message={`An invitation has been emailed to ${invited.name} at ${invited.email}`}
+          onClose={closeSuccess}
+        />
       ) : null}
     </StaffPageFrame>
   );

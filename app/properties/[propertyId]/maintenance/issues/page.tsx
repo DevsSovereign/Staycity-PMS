@@ -4,10 +4,9 @@ import { IssuesView } from "@/components/maintenance/issues/issues-view";
 import { PageSpinner } from "@/components/ui/page-spinner";
 import {
   emptyIssueFilters,
-  getMaintenanceIssues,
   issueFilterGroups,
   type IssueFilters,
-} from "@/lib/data/maintenance-issues";
+} from "@/lib/maintenance/model";
 
 type Props = PageProps<"/properties/[propertyId]/maintenance/issues">;
 
@@ -15,38 +14,32 @@ export const metadata: Metadata = {
   title: "All Issues",
 };
 
-export default function MaintenanceIssuesPage({ params, searchParams }: Props) {
+export default function MaintenanceIssuesPage({ searchParams }: Props) {
   return (
     <div className="flex flex-1 flex-col px-4 pt-6 pb-10 sm:px-6">
       <Suspense fallback={<PageSpinner />}>
-        <PropertyIssues params={params} searchParams={searchParams} />
+        <PropertyIssues searchParams={searchParams} />
       </Suspense>
     </div>
   );
 }
 
-async function PropertyIssues({
-  params,
-  searchParams,
-}: Pick<Props, "params" | "searchParams">) {
-  const [{ propertyId }, query] = await Promise.all([params, searchParams]);
+async function PropertyIssues({ searchParams }: Pick<Props, "searchParams">) {
+  const query = await searchParams;
   const filters: IssueFilters = { ...emptyIssueFilters };
-  for (const group of issueFilterGroups) {
+  for (const group of issueFilterGroups([])) {
     const value = query[group.key];
     if (
       typeof value === "string" &&
-      group.options.some((option) => option.value === value)
+      (group.key === "technician" ||
+        group.options.some((option) => option.value === value))
     ) {
       filters[group.key] = value;
     }
   }
+  if (typeof query.blockId === "string" && query.blockId) {
+    filters.blockId = query.blockId;
+  }
 
-  return (
-    <IssuesView
-      key={JSON.stringify(filters)}
-      propertyId={propertyId}
-      issues={getMaintenanceIssues(propertyId)}
-      initialFilters={filters}
-    />
-  );
+  return <IssuesView key={JSON.stringify(filters)} initialFilters={filters} />;
 }

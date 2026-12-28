@@ -1,24 +1,36 @@
 "use client";
 
-import { useId, useState, useTransition, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { LoaderCircle, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useMutation } from "@tanstack/react-query";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
 import {
-  expandRange,
+  inventoryApi,
+  type Offer,
+  type RegistrationPreview,
+  type SpaceRegistration,
+} from "@/lib/api/inventory";
+import { useOperationReference } from "@/lib/api/use-operation";
+import { useOptionValue } from "@/lib/api/use-options";
+import {
   formatRoomRanges,
-  maxRoomsPerBatch,
   nextRoomNumber,
   parseRoomList,
-  pluralRoomType,
-  type ApprovedRoomType,
-} from "@/lib/data/room-registration";
+} from "@/lib/rooms/format";
 import {
-  registerRooms,
-  useRegisteredRooms,
-} from "@/lib/rooms/registration-store";
+  isRetiredSpace,
+  offerImages,
+  offerName,
+  useAllSpaces,
+  useInventoryRefresh,
+  useOffer,
+} from "@/lib/rooms/inventory";
 import { cn } from "@/lib/utils/cn";
-import { wait } from "@/lib/utils/wait";
+import { FormAlert } from "../ui/form-alert";
+import { LoadError } from "../ui/load-error";
+import { PageSpinner } from "../ui/page-spinner";
 import { ChoiceCard } from "../maintenance/choice-card";
 import { focusRing } from "../maintenance/maintenance-parts";
 import {
@@ -27,6 +39,45 @@ import {
   outlineButton,
   primaryButton,
 } from "./room-parts";
+
+const rangeLimit = 1000;
+
+export function useBatchLimit() {
+  return (
+    useOptionValue("inventory.registrationLimits", "maxPerBatch") ?? rangeLimit
+  );
+}
+
+export function expandRange(first: string, last: string, limit = rangeLimit) {
+  const from = first.trim();
+  const to = last.trim();
+  if (!/^\d+$/.test(from) || !/^\d+$/.test(to)) return [];
+  const start = Number(from);
+  const end = Number(to);
+  if (end < start || end - start >= limit) return [];
+  const width = from.length === to.length ? from.length : 0;
+  return Array.from({ length: end - start + 1 }, (_, index) =>
+    String(start + index).padStart(width, "0"),
+  );
+}
+
+export function pluralRoomType(name: string) {
+  return name.endsWith("s") ? name : `${name}s`;
+}
+
+export function readPreview(preview: RegistrationPreview, requested: string[]) {
+  const taken =
+    preview.alreadyTaken ?? preview.taken ?? preview.conflicts ?? [];
+  const created =
+    preview.wouldCreate ??
+    preview.identifiers ??
+    requested.filter((name) => !taken.includes(name));
+  return {
+    created,
+    taken,
+    overLimit: Boolean(preview.exceedsApproved ?? preview.overLimit),
+  };
+}
 
 type Mode = "one" | "range" | "list";
 
@@ -75,35 +126,52 @@ function Pill({
 
 type RegisterRoomsProps = {
   propertyId: string;
-  roomType: ApprovedRoomType;
+  roomTypeId: string;
 };
 
-export function RegisterRooms(props: RegisterRoomsProps) {
-  const [formKey, setFormKey] = useState(0);
+export function RegisterRooms({ propertyId, roomTypeId }: RegisterRoomsProps) {
+  const offer = useOffer(roomTypeId);
+  const spaces = useAllSpaces({ offerId: roomTypeId });
+  const failed = offer.error ?? spaces.error;
+  if (failed)
+    return (
+      <LoadError
+        error={failed}
+        onRetry={() => (offer.error ? offer.refetch() : spaces.refetch())}
+        retrying={offer.isFetching || spaces.isFetching}
+      />
+    );
+  if (!offer.data || !spaces.data) return <PageSpinner />;
   return (
     <RegisterRoomsForm
-      key={formKey}
-      {...props}
-      onDone={() => setFormKey((key) => key + 1)}
+      propertyId={propertyId}
+      offer={offer.data}
+      existing={spaces.data
+        .filter((space) => !isRetiredSpace(space))
+        .map((space) => space.identifier)}
     />
   );
 }
 
 function RegisterRoomsForm({
   propertyId,
-  roomType,
-  onDone,
-}: RegisterRoomsProps & { onDone: () => void }) {
+  offer,
+  existing,
+}: {
+  propertyId: string;
+  offer: Offer;
+  existing: string[];
+}) {
   const id = useId();
   const router = useRouter();
-  const rooms = useRegisteredRooms(propertyId);
-  const existing = rooms
-    .filter((room) => room.roomTypeId === roomType.id)
-    .map((room) => room.name);
-  const taken = new Set(rooms.map((room) => room.name.toLowerCase()));
-  const registered = existing.length;
-  const remaining = Math.max(roomType.approved - registered, 0);
-  const plural = pluralRoomType(roomType.name);
+  const workspace = useWorkspace();
+  const refresh = useInventoryRefresh();
+  const op = useOperationReference("OP-SPACE");
+  const name = offerName(offer);
+  const approved = offer.approvedQuantity ?? 0;
+  const registered = offer.registered;
+  const remaining = Math.max(offer.remaining ?? approved - registered, 0);
+  const plural = pluralRoomType(name);
   const roomsHref = `/properties/${propertyId}/rooms`;
 
   const suggestedFirst = nextRoomNumber(existing);
@@ -124,7 +192,8 @@ function RegisterRoomsForm({
   const [notes, setNotes] = useState("");
   const [preview, setPreview] = useState<string[] | null>(null);
   const [skipped, setSkipped] = useState<string[]>([]);
-  const [pending, startTransition] = useTransition();
+  const [overLimit, setOverLimit] = useState(false);
+  const batchLimit = useBatchLimit();
 
   const candidates =
     mode === "one"
@@ -132,61 +201,75 @@ function RegisterRoomsForm({
         ? [single.trim()]
         : []
       : mode === "range"
-        ? expandRange(first, last)
+        ? expandRange(first, last, batchLimit)
         : parseRoomList(list);
 
-  const rangeError =
-    mode === "range" && first.trim() && last.trim() && !candidates.length
-      ? !/^\d+$/.test(first.trim()) || !/^\d+$/.test(last.trim())
-        ? "Use numbers only to generate a range."
-        : Number(last) < Number(first)
-          ? "The last room number must be after the first."
-          : `You can generate up to ${maxRoomsPerBatch} rooms at a time.`
-      : null;
+  const details = (): Omit<SpaceRegistration, "identifiers" | "range"> =>
+    mode === "one"
+      ? {
+          floor: floor.trim() || undefined,
+          building: building.trim() || undefined,
+          internalNotes: notes.trim() || undefined,
+        }
+      : {};
+
+  const check = useMutation({
+    mutationFn: (identifiers: string[]) =>
+      inventoryApi.previewSpaces(workspace.propertyId, offer.id, {
+        identifiers,
+        ...details(),
+      }),
+    onSuccess: (result, identifiers) => {
+      const read = readPreview(result, identifiers);
+      setPreview(read.created);
+      setSkipped(read.taken);
+      setOverLimit(read.overLimit);
+    },
+  });
+
+  const save = useMutation({
+    mutationFn: (identifiers: string[]) =>
+      inventoryApi.registerSpaces(workspace.propertyId, offer.id, {
+        identifiers,
+        ...details(),
+        operationReference: op.current(),
+      }),
+    onSuccess: async (_, identifiers) => {
+      op.settle();
+      await refresh();
+      router.push(
+        `${roomsHref}/physical?type=${offer.id}&registered=${encodeURIComponent(identifiers.join(","))}`,
+      );
+    },
+    onError: (error) => op.settle(error),
+  });
+  const pending = save.isPending;
 
   const edit = (apply: () => void) => {
     apply();
     setPreview(null);
     setSkipped([]);
+    setOverLimit(false);
+    check.reset();
   };
 
-  const buildPreview = () => {
-    setSkipped(candidates.filter((name) => taken.has(name.toLowerCase())));
-    setPreview(candidates.filter((name) => !taken.has(name.toLowerCase())));
-  };
+  const buildPreview = () => check.mutate(candidates);
 
-  const overLimit = preview ? preview.length > remaining : false;
-  const canRegister = Boolean(preview?.length) && !overLimit && !pending;
+  const canRegister =
+    Boolean(preview?.length) &&
+    !overLimit &&
+    !pending &&
+    workspace.can("inventory.write");
 
   const singleName = single.trim();
-  const singleTaken =
-    Boolean(singleName) && taken.has(singleName.toLowerCase());
 
-  const register = () =>
-    startTransition(async () => {
-      const names = mode === "one" ? [singleName] : (preview ?? []);
-      if (!names.length || !names[0]) return;
-      await wait(800);
-      const batch = registerRooms(
-        propertyId,
-        roomType.id,
-        names,
-        mode === "one"
-          ? {
-              floor: floor.trim() || undefined,
-              building: building.trim() || undefined,
-              notes: notes.trim() || undefined,
-            }
-          : {},
-      );
-      router.push(`${roomsHref}/physical?type=${roomType.id}&batch=${batch}`);
-      onDone();
-    });
-
-  const cancel = () => {
-    router.push(roomsHref);
-    onDone();
+  const register = () => {
+    const names = mode === "one" ? [singleName] : (preview ?? []);
+    if (!names.length || !names[0]) return;
+    save.mutate(names);
   };
+
+  const cancel = () => router.push(roomsHref);
 
   return (
     <div className="flex flex-1 flex-col px-4 pt-5 pb-10 sm:px-6">
@@ -194,7 +277,7 @@ function RegisterRoomsForm({
       <header className="mt-2">
         <h1 className="text-heading font-bold text-ink">Register {plural}</h1>
         <p className="mt-1 text-sm text-ink-muted">
-          Add physical rooms to the approved {roomType.name} type.
+          Add physical rooms to the approved {name} type.
         </p>
       </header>
 
@@ -209,7 +292,7 @@ function RegisterRoomsForm({
             <div className="mt-4 rounded-lg bg-success-50 px-4 py-3 text-[13px] text-ink">
               All approved {plural} are registered.{" "}
               <Link
-                href={`${roomsHref}/physical?type=${roomType.id}`}
+                href={`${roomsHref}/physical?type=${offer.id}`}
                 className={cn(
                   "rounded font-semibold text-brand-600 hover:text-brand-700",
                   focusRing,
@@ -251,21 +334,10 @@ function RegisterRoomsForm({
                         value={single}
                         onChange={(e) => setSingle(e.target.value)}
                         placeholder={`e.g. ${suggestedFirst || "101"}`}
-                        aria-invalid={singleTaken || undefined}
-                        className={cn(
-                          fieldClasses,
-                          singleTaken && "border-danger hover:border-danger",
-                        )}
+                        className={fieldClasses}
                       />
-                      <p
-                        className={cn(
-                          "mt-2 text-xs",
-                          singleTaken ? "text-danger" : "text-ink-muted",
-                        )}
-                      >
-                        {singleTaken
-                          ? `Room ${singleName} is already registered.`
-                          : "Use the identifier your staff use to find this room."}
+                      <p className="mt-2 text-xs text-ink-muted">
+                        Use the identifier your staff use to find this room.
                       </p>
                     </div>
                     <div className="mt-5 border-t border-line pt-5">
@@ -355,14 +427,8 @@ function RegisterRoomsForm({
                         />
                       </div>
                     </div>
-                    <p
-                      className={cn(
-                        "mt-2 text-xs",
-                        rangeError ? "text-danger" : "text-ink-muted",
-                      )}
-                    >
-                      {rangeError ??
-                        "The range includes the first and last numbers."}
+                    <p className="mt-2 text-xs text-ink-muted">
+                      The range includes the first and last numbers.
                     </p>
                   </>
                 ) : null}
@@ -454,8 +520,6 @@ function RegisterRoomsForm({
                   {overLimit ? (
                     <p className="mt-3 text-xs text-[#b25e09]">
                       Only {roomsLabel(remaining)} remain for this room type.
-                      Remove {roomsLabel(preview.length - remaining)} to
-                      continue.
                     </p>
                   ) : null}
                   {preview.length && !overLimit ? (
@@ -464,8 +528,8 @@ function RegisterRoomsForm({
                         After saving
                       </p>
                       <p className="mt-1 text-[13px] font-bold text-ink">
-                        {registered + preview.length} of {roomType.approved}{" "}
-                        {plural} registered
+                        {registered + preview.length} of {approved} {plural}{" "}
+                        registered
                       </p>
                       <p className="mt-1.5 text-xs text-ink-muted">
                         Housekeeping can assess the newly registered rooms.
@@ -474,6 +538,8 @@ function RegisterRoomsForm({
                   ) : null}
                 </div>
               ) : null}
+
+              <FormAlert error={check.error ?? save.error} className="mt-5" />
 
               <div className="mt-5 flex flex-wrap justify-end gap-3 border-t border-line pt-5">
                 <button
@@ -491,7 +557,11 @@ function RegisterRoomsForm({
                   <button
                     type="button"
                     onClick={register}
-                    disabled={!singleName || singleTaken || pending}
+                    disabled={
+                      !singleName ||
+                      pending ||
+                      !workspace.can("inventory.write")
+                    }
                     aria-busy={pending || undefined}
                     className={cn(
                       primaryButton,
@@ -533,13 +603,26 @@ function RegisterRoomsForm({
                   <button
                     type="button"
                     onClick={buildPreview}
-                    disabled={!candidates.length}
+                    disabled={
+                      !candidates.length ||
+                      candidates.length > batchLimit ||
+                      check.isPending
+                    }
+                    aria-busy={check.isPending || undefined}
                     className={cn(
                       primaryButton,
                       "h-10 min-w-[148px] px-5 text-[13px]",
+                      check.isPending && "disabled:bg-brand-500",
                     )}
                   >
-                    Preview {roomsLabel(candidates.length)}
+                    {check.isPending ? (
+                      <LoaderCircle
+                        className="size-4 animate-spin"
+                        aria-label="Loading"
+                      />
+                    ) : (
+                      `Preview ${roomsLabel(candidates.length)}`
+                    )}
                   </button>
                 )}
               </div>
@@ -552,16 +635,17 @@ function RegisterRoomsForm({
             Selected room type
           </h2>
           <RoomTypePhoto
-            name={roomType.name}
+            name={name}
+            src={offerImages(offer)[0]?.url}
             sizes="(min-width: 1024px) 360px, 100vw"
             className="mt-3 aspect-[2.3/1] w-full rounded-lg"
           />
           <div className="mt-3 flex items-center justify-between gap-3">
-            <p className="text-lg font-bold text-ink">{roomType.name}</p>
+            <p className="text-lg font-bold text-ink">{name}</p>
             <Pill tone="success">Approved type</Pill>
           </div>
           <dl className="mt-3 grid grid-cols-3 gap-3 border-t border-line pt-3">
-            <Stat value={roomType.approved} label="Approved" />
+            <Stat value={approved} label="Approved" />
             <Stat value={registered} label="Registered" />
             <Stat value={remaining} label="Remaining" />
           </dl>
@@ -569,21 +653,23 @@ function RegisterRoomsForm({
             role="progressbar"
             aria-label="Registration progress"
             aria-valuemin={0}
-            aria-valuemax={roomType.approved}
-            aria-valuenow={Math.min(registered, roomType.approved)}
+            aria-valuemax={approved}
+            aria-valuenow={Math.min(registered, approved)}
             className="mt-3 h-1.5 overflow-hidden rounded-full bg-brand-50"
           >
             <div
               className="h-full rounded-full bg-brand-500 transition-[width] duration-500"
               style={{
-                width: `${roomType.approved ? Math.min((registered / roomType.approved) * 100, 100) : 0}%`,
+                width: `${approved ? Math.min((registered / approved) * 100, 100) : 0}%`,
               }}
             />
           </div>
           <div className="mt-4 border-t border-line pt-3">
             <p className="text-xs font-semibold text-ink">Already registered</p>
             <p className="mt-1 text-xs text-ink-muted">
-              {registered ? `Rooms ${formatRoomRanges(existing)}` : "None yet"}
+              {existing.length
+                ? `Rooms ${formatRoomRanges(existing)}`
+                : "None yet"}
             </p>
           </div>
         </aside>

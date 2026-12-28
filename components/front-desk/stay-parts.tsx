@@ -2,32 +2,25 @@
 
 import type { ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
-import type { Departure, GuestRequest } from "@/lib/data/front-desk-departures";
+import { humanize } from "@/lib/api/labels";
 import { cn } from "@/lib/utils/cn";
 import { Callout } from "./front-desk-parts";
 
-export function stayBoxLine(stay: Departure) {
-  const types = [...new Set(stay.rooms.map((room) => room.typeName))];
-  const numbers = stay.rooms.map((room) => room.number).join(", ");
-  if (stay.rooms.length === 1) {
-    return `Room ${numbers} · ${types[0]} · ${stay.source}`;
-  }
-  return `Room ${numbers} · ${
-    types.length === 1
-      ? `${stay.rooms.length} ${types[0]} rooms`
-      : `${stay.rooms.length} rooms · Mixed room types`
-  } · ${stay.source}`;
-}
-
-export function StayBox({ stay, line }: { stay: Departure; line?: string }) {
+export function StayBox({
+  guest,
+  reference,
+  line,
+}: {
+  guest: string;
+  reference: string;
+  line?: string;
+}) {
   return (
     <div className="rounded-lg bg-[#eaf2fb] px-3.5 py-2.5">
       <p className="text-[13px] font-semibold text-ink">
-        {stay.stayingGuest} · {stay.reference}
+        {guest} · {reference}
       </p>
-      <p className="mt-0.5 text-xs text-ink-muted">
-        {line ?? stayBoxLine(stay)}
-      </p>
+      {line ? <p className="mt-0.5 text-xs text-ink-muted">{line}</p> : null}
     </div>
   );
 }
@@ -112,16 +105,21 @@ export function TinyPill({
   );
 }
 
-export function RequestPill({ status }: { status: GuestRequest["status"] }) {
-  if (status === "completed")
-    return <TinyPill tone="green">Completed</TinyPill>;
-  if (status === "confirmed")
-    return <TinyPill tone="green">Confirmed</TinyPill>;
-  if (status === "awaiting")
-    return <TinyPill tone="blue">Awaiting guest</TinyPill>;
-  if (status === "declined")
-    return <TinyPill tone="amber">Not accepted</TinyPill>;
-  return <TinyPill tone="blue">Pending</TinyPill>;
+const requestTones: Record<string, "green" | "amber" | "blue" | "gray"> = {
+  NEW: "blue",
+  IN_PROGRESS: "blue",
+  AWAITING_GUEST: "amber",
+  WAITING_FOR_SUPPORT: "amber",
+  RESOLVED: "green",
+  CLOSED: "gray",
+};
+
+export function RequestPill({ status }: { status: string }) {
+  return (
+    <TinyPill tone={requestTones[status] ?? "gray"}>
+      {humanize(status) || "—"}
+    </TinyPill>
+  );
 }
 
 export function Highlight({

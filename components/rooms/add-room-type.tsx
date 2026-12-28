@@ -4,59 +4,56 @@ import { useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import {
-  emptyRoomType,
-  plural,
-  validateDetails,
-  type DetailErrors,
-  type RoomTypeDetails,
-} from "@/lib/data/room-type-details";
-import { createRoomType } from "@/lib/rooms/room-type-store";
-import { useAccount } from "@/lib/settings/settings-store";
+import { useMutation } from "@tanstack/react-query";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { inventoryApi } from "@/lib/api/inventory";
+import { useOperationReference } from "@/lib/api/use-operation";
+import { plural } from "@/lib/rooms/format";
+import { useInventoryRefresh } from "@/lib/rooms/inventory";
+import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
-import { wait } from "@/lib/utils/wait";
+import { FormAlert } from "../ui/form-alert";
 import { outlineButton, primaryButton } from "./room-parts";
 import {
   AccommodationSummary,
   ManagePhotosModal,
   RoomTypeFormFields,
+  createBody,
+  emptyOfferForm,
+  formReady,
   wideButton,
+  type OfferForm,
 } from "./room-type-form";
 import { Breadcrumb, Note } from "./type-parts";
 
 export function AddRoomType({ propertyId }: { propertyId: string }) {
   const router = useRouter();
-  const account = useAccount();
-  const [details, setDetails] = useState<RoomTypeDetails>(emptyRoomType);
-  const [errors, setErrors] = useState<DetailErrors>({});
+  const workspace = useWorkspace();
+  const refresh = useInventoryRefresh();
+  const op = useOperationReference("OP-OFFER");
+  const [form, setForm] = useState<OfferForm>(emptyOfferForm);
   const [managing, setManaging] = useState(false);
-  const [pending, setPending] = useState(false);
   const roomsHref = `/properties/${propertyId}/rooms`;
 
-  const change = (patch: Partial<RoomTypeDetails>) =>
-    setDetails((value) => ({ ...value, ...patch }));
+  const change = (patch: Partial<OfferForm>) =>
+    setForm((value) => ({ ...value, ...patch }));
 
-  const save = async () => {
-    const next = validateDetails(details, { rate: true });
-    setErrors(next);
-    if (Object.keys(next).length) {
-      document.querySelector<HTMLElement>("[aria-invalid='true']")?.focus();
-      return;
-    }
-    setPending(true);
-    await wait(900);
-    const id = createRoomType(
-      propertyId,
-      {
-        ...details,
-        name: details.name.trim(),
-        internalLabel: details.internalLabel.trim() || details.name.trim(),
-        description: details.description.trim(),
-      },
-      account.name,
-    );
-    router.push(`${roomsHref}/types/${id}`);
-  };
+  const create = useMutation({
+    mutationFn: () =>
+      inventoryApi.createOffer(workspace.propertyId, {
+        ...createBody(form, "HOTEL_ROOM_TYPE"),
+        operationReference: op.current(),
+      }),
+    onSuccess: async (offer) => {
+      op.settle();
+      await refresh();
+      toast({ title: "Room type created", description: form.name.trim() });
+      router.push(`${roomsHref}/types/${offer.id}`);
+    },
+    onError: (error) => op.settle(error),
+  });
+  const pending = create.isPending;
+  const ready = formReady(form, "add") && workspace.can("inventory.write");
 
   const actions = (
     <div className="flex items-center gap-3">
@@ -72,12 +69,13 @@ export function AddRoomType({ propertyId }: { propertyId: string }) {
       </Link>
       <button
         type="button"
-        onClick={save}
-        disabled={pending}
+        onClick={() => create.mutate()}
+        disabled={pending || !ready}
         aria-busy={pending || undefined}
         className={cn(
           primaryButton,
-          "h-10 min-w-[104px] px-4 text-[13px] disabled:bg-brand-500",
+          "h-10 min-w-[104px] px-4 text-[13px]",
+          pending && "disabled:bg-brand-500",
         )}
       >
         {pending ? (
@@ -113,33 +111,28 @@ export function AddRoomType({ propertyId }: { propertyId: string }) {
       </header>
 
       <div className="mt-5 grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
-        <RoomTypeFormFields
-          propertyId={propertyId}
-          mode="add"
-          value={details}
-          basePhotos={[]}
-          errors={errors}
-          photoError={false}
-          minStay={1}
-          onChange={change}
-          onClearError={(key) =>
-            key === "photos"
-              ? undefined
-              : setErrors((value) => ({ ...value, [key]: undefined }))
-          }
-          managePhotos={
-            <button
-              type="button"
-              onClick={() => setManaging(true)}
-              className={wideButton}
-            >
-              Manage all {plural(details.photos.length, "photo")}
-            </button>
-          }
-        />
+        <div className="flex flex-col gap-4">
+          <FormAlert error={create.error} />
+          <RoomTypeFormFields
+            propertyId={propertyId}
+            mode="add"
+            value={form}
+            error={create.error}
+            onChange={change}
+            managePhotos={
+              <button
+                type="button"
+                onClick={() => setManaging(true)}
+                className={wideButton}
+              >
+                Manage all {plural(form.images.length, "photo")}
+              </button>
+            }
+          />
+        </div>
         <aside className="flex flex-col gap-4 lg:sticky lg:top-5">
           <AccommodationSummary
-            details={details}
+            value={form}
             registered={0}
             fallbackName="New room type"
           />
@@ -154,9 +147,9 @@ export function AddRoomType({ propertyId }: { propertyId: string }) {
 
       {managing ? (
         <ManagePhotosModal
-          name={details.name.trim()}
-          photos={details.photos}
-          onChange={(photos) => change({ photos })}
+          name={form.name.trim()}
+          images={form.images}
+          onChange={(images) => change({ images })}
           onClose={() => setManaging(false)}
         />
       ) : null}

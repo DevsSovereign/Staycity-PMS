@@ -1,131 +1,94 @@
 "use client";
 
-import type { SalesChannel } from "@/lib/data/availability-records";
-import type { ApprovedRoomType } from "@/lib/data/room-registration";
-import { useInventoryModel } from "@/lib/rooms/unit-store";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { LoadError } from "@/components/ui/load-error";
+import { PageSpinner } from "@/components/ui/page-spinner";
+import { isUnitKind, useOffer } from "@/lib/rooms/inventory";
 import { AddRoomType } from "./add-room-type";
-import { AvailabilityBreakdown } from "./nightly-availability";
+import {
+  AvailabilityBreakdown,
+  type SalesChannel,
+} from "./nightly-availability";
 import { PhysicalRoomRoute } from "./physical-route";
 import { RoomTypeRoute, type RoomTypeView } from "./room-type-route";
 import { RoomTypes } from "./room-types";
 import { UnitBreakdown } from "./unit-calendar";
 import { UnitForm } from "./unit-form";
 import { UnitOfferDetail } from "./unit-offer-detail";
-import { PreviewBar } from "./unit-parts";
 import { UnitRecord } from "./unit-record";
 import { UnitRegister } from "./unit-register";
 import { UnitOffers } from "./unit-offers";
 
-type PropertyProps = { propertyId: string; roomTypes: ApprovedRoomType[] };
+type PropertyProps = { propertyId: string };
 
-export function TypesRoute({ propertyId, roomTypes }: PropertyProps) {
-  const model = useInventoryModel();
-  return (
-    <>
-      {model === "hotel" ? (
-        <RoomTypes propertyId={propertyId} roomTypes={roomTypes} />
-      ) : (
-        <UnitOffers key={model} propertyId={propertyId} model={model} />
-      )}
-      <PreviewBar />
-    </>
+function useShortlet() {
+  return useWorkspace().property.propertyKind === "SHORTLET";
+}
+
+export function TypesRoute({ propertyId }: PropertyProps) {
+  return useShortlet() ? (
+    <UnitOffers propertyId={propertyId} />
+  ) : (
+    <RoomTypes propertyId={propertyId} />
   );
 }
 
-export function NewTypeRoute({ propertyId }: { propertyId: string }) {
-  const model = useInventoryModel();
-  return (
-    <>
-      {model === "hotel" ? (
-        <AddRoomType propertyId={propertyId} />
-      ) : (
-        <UnitForm key={model} propertyId={propertyId} model={model} />
-      )}
-      <PreviewBar />
-    </>
+export function NewTypeRoute({ propertyId }: PropertyProps) {
+  return useShortlet() ? (
+    <UnitForm propertyId={propertyId} />
+  ) : (
+    <AddRoomType propertyId={propertyId} />
   );
 }
 
 export function TypeRoute({
   propertyId,
   roomTypeId,
-  roomTypes,
   view,
 }: PropertyProps & { roomTypeId: string; view: RoomTypeView }) {
-  const model = useInventoryModel();
-  if (model === "hotel")
+  const offer = useOffer(roomTypeId);
+  if (offer.isPending) return <PageSpinner />;
+  if (offer.error)
     return (
-      <>
-        <RoomTypeRoute
-          propertyId={propertyId}
-          roomTypeId={roomTypeId}
-          roomTypes={roomTypes}
-          view={view}
-        />
-        <PreviewBar />
-      </>
+      <LoadError
+        error={offer.error}
+        onRetry={() => offer.refetch()}
+        retrying={offer.isFetching}
+      />
     );
-  const key = `${model}-${roomTypeId}`;
+  if (!isUnitKind(offer.data.kind))
+    return (
+      <RoomTypeRoute
+        propertyId={propertyId}
+        roomTypeId={roomTypeId}
+        view={view}
+      />
+    );
+  const key = `${roomTypeId}-${view}`;
+  if (view === "edit")
+    return <UnitForm key={key} propertyId={propertyId} offerId={roomTypeId} />;
+  if (view === "register")
+    return (
+      <UnitRegister key={key} propertyId={propertyId} offerId={roomTypeId} />
+    );
   return (
-    <>
-      {view === "edit" ? (
-        <UnitForm
-          key={key}
-          propertyId={propertyId}
-          model={model}
-          offerId={roomTypeId}
-        />
-      ) : view === "register" ? (
-        <UnitRegister
-          key={key}
-          propertyId={propertyId}
-          model={model}
-          offerId={roomTypeId}
-        />
-      ) : (
-        <UnitOfferDetail
-          key={key}
-          propertyId={propertyId}
-          model={model}
-          offerId={roomTypeId}
-        />
-      )}
-      <PreviewBar />
-    </>
+    <UnitOfferDetail key={key} propertyId={propertyId} offerId={roomTypeId} />
   );
 }
 
 export function PhysicalUnitRoute({
   propertyId,
   roomId,
-  roomTypes,
 }: PropertyProps & { roomId: string }) {
-  const model = useInventoryModel();
-  return (
-    <>
-      {model === "hotel" ? (
-        <PhysicalRoomRoute
-          propertyId={propertyId}
-          roomId={roomId}
-          roomTypes={roomTypes}
-          view="detail"
-        />
-      ) : (
-        <UnitRecord
-          key={`${model}-${roomId}`}
-          propertyId={propertyId}
-          model={model}
-          unitId={roomId}
-        />
-      )}
-      <PreviewBar />
-    </>
+  return useShortlet() ? (
+    <UnitRecord key={roomId} propertyId={propertyId} unitId={roomId} />
+  ) : (
+    <PhysicalRoomRoute propertyId={propertyId} roomId={roomId} view="detail" />
   );
 }
 
 export function BreakdownRoute({
   propertyId,
-  roomTypes,
   roomTypeId,
   night,
   channel,
@@ -134,28 +97,20 @@ export function BreakdownRoute({
   night: string;
   channel: SalesChannel;
 }) {
-  const model = useInventoryModel();
-  return (
-    <>
-      {model === "hotel" ? (
-        <AvailabilityBreakdown
-          propertyId={propertyId}
-          roomTypes={roomTypes}
-          roomTypeId={roomTypeId}
-          night={night}
-          channel={channel}
-        />
-      ) : (
-        <UnitBreakdown
-          key={`${model}-${roomTypeId}-${night}`}
-          propertyId={propertyId}
-          model={model}
-          offerId={roomTypeId}
-          night={night}
-          channel={channel}
-        />
-      )}
-      <PreviewBar />
-    </>
+  return useShortlet() ? (
+    <UnitBreakdown
+      key={`${roomTypeId}-${night}`}
+      propertyId={propertyId}
+      offerId={roomTypeId}
+      night={night}
+      channel={channel}
+    />
+  ) : (
+    <AvailabilityBreakdown
+      propertyId={propertyId}
+      roomTypeId={roomTypeId}
+      night={night}
+      channel={channel}
+    />
   );
 }

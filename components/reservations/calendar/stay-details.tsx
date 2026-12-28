@@ -2,39 +2,33 @@
 
 import { ArrowRight } from "lucide-react";
 import Link from "next/link";
-import { getOptionLabel, type Reservation } from "@/lib/data/reservations";
-import { daysBetween, formatDateRange, parseDateKey } from "@/lib/utils/dates";
+import type { CalendarStay } from "@/lib/api/reservations";
 import { useReservationHref } from "@/lib/hooks/use-reservation-href";
+import { formatDateRange, parseDateKey } from "@/lib/utils/dates";
+import { sourceLabel } from "../format";
 import { StatusBadge } from "../status-badge";
+import { stayStatusLabel } from "./stay-utils";
 
-export function stayNights(reservation: Reservation) {
-  return daysBetween(
-    parseDateKey(reservation.checkIn),
-    parseDateKey(reservation.checkOut),
-  );
-}
-
-export function stayRange(reservation: Reservation) {
-  const nights = stayNights(reservation);
+export function stayRange(stay: CalendarStay) {
   return `${formatDateRange(
-    parseDateKey(reservation.checkIn),
-    parseDateKey(reservation.checkOut),
-  )} · ${nights} ${nights === 1 ? "night" : "nights"}`;
+    parseDateKey(stay.from),
+    parseDateKey(stay.until),
+  )} · ${stay.nights} ${stay.nights === 1 ? "night" : "nights"}`;
 }
 
-export function StayDetails({ reservation }: { reservation: Reservation }) {
+export function StayDetails({
+  stay,
+  roomType,
+}: {
+  stay: CalendarStay;
+  roomType: string;
+}) {
   const reservationHref = useReservationHref();
   const rows = [
-    { label: "Stay", value: stayRange(reservation) },
-    {
-      label: "Room type",
-      value: `${reservation.rooms} × ${getOptionLabel("roomType", reservation.roomType)}`,
-    },
-    {
-      label: "Source",
-      value: getOptionLabel("bookingSource", reservation.bookingSource),
-    },
-    { label: "Payment", value: getOptionLabel("payment", reservation.payment) },
+    { label: "Stay", value: stayRange(stay) },
+    { label: "Room type", value: roomType },
+    { label: "Source", value: sourceLabel(stay.source, stay.sourceLabel) },
+    { label: "Room", value: stay.room?.identifier ?? "Assigned at check-in" },
   ];
 
   return (
@@ -42,13 +36,13 @@ export function StayDetails({ reservation }: { reservation: Reservation }) {
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="truncate text-sm font-bold text-ink">
-            {reservation.guest}
+            {stay.guestName}
           </p>
           <p className="text-xs font-semibold text-brand-600">
-            {reservation.reference}
+            {stay.reference}
           </p>
         </div>
-        <StatusBadge status={reservation.status} />
+        <StatusBadge status={stayStatusLabel(stay)} />
       </div>
       <dl className="mt-3 flex flex-col gap-1.5 border-t border-line pt-3 text-xs">
         {rows.map((row) => (
@@ -59,7 +53,7 @@ export function StayDetails({ reservation }: { reservation: Reservation }) {
         ))}
       </dl>
       <Link
-        href={reservationHref(reservation.reference)}
+        href={reservationHref(stay.reservationId)}
         className="mt-3 flex items-center justify-center gap-1.5 rounded-lg border border-line py-2 text-xs font-semibold text-brand-600 transition-colors hover:bg-brand-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30"
       >
         View reservation

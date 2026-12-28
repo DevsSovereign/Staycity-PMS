@@ -5,8 +5,6 @@ import {
   CircleAlert,
   CircleCheck,
   Info,
-  MoreHorizontal,
-  Plus,
   Search,
   Users,
   Wrench,
@@ -14,49 +12,17 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { Menu, menuItemClasses } from "@/components/ui/menu";
+import { LoadError } from "@/components/ui/load-error";
+import { PageSpinner } from "@/components/ui/page-spinner";
 import { SelectMenu } from "@/components/ui/select-menu";
-import {
-  isOpenIssue,
-  type MaintenanceIssue,
-  type Technician,
-} from "@/lib/data/maintenance-issues";
-import { formatPhone } from "@/lib/data/reservation-details";
-import { useIssues } from "@/lib/maintenance/issue-store";
-import { toast } from "@/lib/toast/toast-store";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { humanize } from "@/lib/api/labels";
 import { cn } from "@/lib/utils/cn";
 import { focusRing } from "../maintenance-parts";
+import { useIssueList, useTechnicians } from "../use-maintenance";
 import { TechnicianAvatar, TechnicianStatusPill } from "./team-parts";
-import {
-  DeactivateTechnicianModal,
-  ReactivateTechnicianModal,
-  TechnicianFormModal,
-  UnableToDeactivateModal,
-  emptyTechnicianDraft,
-  technicianDraftOf,
-  type TechnicianDraft,
-} from "./technician-modals";
 
-type ModalState =
-  | { kind: "add" }
-  | { kind: "edit" | "deactivate" | "reactivate" | "unable"; id: string }
-  | null;
-
-const columns = [
-  "Technician",
-  "Specialty",
-  "Phone number",
-  "Open issues",
-  "Status",
-  "Action",
-];
-
-const statusOptions = [
-  { value: "all", label: "All statuses" },
-  { value: "active", label: "Active" },
-  { value: "inactive", label: "Inactive" },
-];
+const columns = ["Technician", "Roles", "Open issues", "Status", "Action"];
 
 const primaryButton = cn(
   "inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-brand-500 px-5 text-[13px] font-semibold whitespace-nowrap text-white transition-colors hover:bg-brand-600",
@@ -96,114 +62,61 @@ function Stat({
   );
 }
 
-type TeamViewProps = {
-  propertyId: string;
-  technicians: Technician[];
-  issues: MaintenanceIssue[];
-};
-
-export function TeamView({
-  propertyId,
-  technicians: initialTechnicians,
-  issues: initialIssues,
-}: TeamViewProps) {
-  const issues = useIssues(propertyId, initialIssues);
-  const router = useRouter();
-  const [technicians, setTechnicians] = useState(initialTechnicians);
+export function TeamView() {
+  const { routeKey } = useWorkspace();
+  const roster = useTechnicians();
+  const issueList = useIssueList();
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
-  const [modal, setModal] = useState<ModalState>(null);
 
-  const issuesHref = `/properties/${propertyId}/maintenance/issues`;
-  const openIssues = issues.filter(isOpenIssue);
+  if (roster.isPending || issueList.isPending) return <PageSpinner />;
+  if (roster.isError || issueList.isError) {
+    return (
+      <LoadError
+        error={roster.error ?? issueList.error}
+        onRetry={() => {
+          roster.refetch();
+          issueList.refetch();
+        }}
+        retrying={roster.isFetching || issueList.isFetching}
+      />
+    );
+  }
+
+  const unavailable = !roster.data.available;
+  const technicians = roster.data.technicians ?? [];
+  const issuesHref = `/properties/${routeKey}/maintenance/issues`;
+  const staffHref = `/properties/${routeKey}/staff`;
+  const openIssues = issueList.data.items.filter(
+    (issue) => issue.status !== "RESOLVED",
+  );
   const openFor = (id: string) =>
-    openIssues.filter((issue) => issue.technician === id).length;
-  const known = new Set(technicians.map((item) => item.value));
-  const assigned = openIssues.filter(
-    (issue) => issue.technician && known.has(issue.technician),
-  ).length;
+    openIssues.filter((issue) => issue.technicianId === id).length;
+  const assigned = openIssues.filter((issue) => issue.technicianId).length;
+  const statusOptions = [
+    { value: "all", label: "All statuses" },
+    ...[...new Set(technicians.map((item) => item.status))].map((value) => ({
+      value,
+      label: humanize(value),
+    })),
+  ];
+  const rolesOf = (roles: string[]) =>
+    roles.map((role) => humanize(role)).join(", ");
 
   const term = search.trim().toLowerCase();
   const visible = technicians.filter(
     (item) =>
       (status === "all" || item.status === status) &&
       (!term ||
-        item.label.toLowerCase().includes(term) ||
-        item.specialty.toLowerCase().includes(term)),
+        item.fullName.toLowerCase().includes(term) ||
+        rolesOf(item.roles).toLowerCase().includes(term)),
   );
 
-  const selected =
-    modal && modal.kind !== "add"
-      ? technicians.find((item) => item.value === modal.id)
-      : undefined;
-  const selectedIndex = selected ? technicians.indexOf(selected) : 0;
-  const closeModal = () => setModal(null);
-
-  const patchTechnician = (id: string, patch: Partial<Technician>) =>
-    setTechnicians((current) =>
-      current.map((item) => (item.value === id ? { ...item, ...patch } : item)),
-    );
-
-  const addTechnician = (draft: TechnicianDraft) => {
-    setTechnicians((current) => [
-      ...current,
-      {
-        ...draft,
-        value: `tech-${Date.now()}`,
-        short: draft.label.split(" ")[0],
-        status: "active",
-      },
-    ]);
-    closeModal();
-    toast({
-      title: "Technician added",
-      description: `${draft.label} can now be assigned maintenance issues.`,
-    });
-  };
-
-  const saveTechnician = (id: string, draft: TechnicianDraft) => {
-    patchTechnician(id, { ...draft, short: draft.label.split(" ")[0] });
-    closeModal();
-    toast({
-      title: "Technician updated",
-      description: `Changes to ${draft.label} were saved.`,
-    });
-  };
-
-  const setTechnicianStatus = (
-    technician: Technician,
-    next: Technician["status"],
-  ) => {
-    patchTechnician(technician.value, { status: next });
-    closeModal();
-    toast(
-      next === "active"
-        ? {
-            title: "Technician reactivated",
-            description: `${technician.label} is available for new maintenance assignments.`,
-          }
-        : {
-            title: "Technician deactivated",
-            description: `${technician.label} is no longer available for new maintenance assignments.`,
-          },
-    );
-  };
-
-  const requestDeactivate = (technician: Technician) =>
-    setModal({
-      kind: openFor(technician.value) ? "unable" : "deactivate",
-      id: technician.value,
-    });
-
   const addButton = (
-    <button
-      type="button"
-      onClick={() => setModal({ kind: "add" })}
-      className={primaryButton}
-    >
-      <Plus className="size-4" />
-      Add technician
-    </button>
+    <Link href={staffHref} className={primaryButton}>
+      <Users className="size-4" />
+      Manage in Staff
+    </Link>
   );
 
   return (
@@ -212,7 +125,7 @@ export function TeamView({
         <ol className="flex items-center gap-1.5">
           <li>
             <Link
-              href={`/properties/${propertyId}/maintenance`}
+              href={`/properties/${routeKey}/maintenance`}
               className={cn(
                 "rounded font-semibold text-brand-600 hover:text-brand-700",
                 focusRing,
@@ -234,7 +147,7 @@ export function TeamView({
         <div>
           <h1 className="text-heading font-bold text-ink">Maintenance team</h1>
           <p className="mt-1 text-sm text-ink-muted">
-            Manage technicians and track their outstanding maintenance
+            View technicians and track their outstanding maintenance
             assignments.
           </p>
         </div>
@@ -250,7 +163,7 @@ export function TeamView({
         />
         <Stat
           label="Active technicians"
-          value={technicians.filter((item) => item.status === "active").length}
+          value={technicians.filter((item) => item.status === "ACTIVE").length}
           icon={CircleCheck}
           tone="bg-success-50 text-success"
         />
@@ -285,7 +198,7 @@ export function TeamView({
                   type="search"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search by name or specialty"
+                  placeholder="Search by name or role"
                   aria-label="Search technicians"
                   className="w-full bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-placeholder [&::-webkit-search-cancel-button]:hidden"
                 />
@@ -316,7 +229,14 @@ export function TeamView({
           ) : null}
         </div>
 
-        {technicians.length ? (
+        {unavailable ? (
+          <LoadError
+            error={null}
+            onRetry={() => roster.refetch()}
+            retrying={roster.isFetching}
+            className="py-12"
+          />
+        ) : technicians.length ? (
           <div className="mt-4 overflow-x-auto">
             <table className="w-full min-w-[760px] text-left text-[13px]">
               <thead className="bg-brand-50/70">
@@ -336,32 +256,27 @@ export function TeamView({
                 {visible.length ? (
                   visible.map((technician) => {
                     const index = technicians.indexOf(technician);
-                    const open = openFor(technician.value);
-                    const phone = formatPhone(
-                      technician.countryCode,
-                      technician.phone,
-                    );
+                    const open = openFor(technician.staffIdentityId);
                     return (
-                      <tr key={technician.value}>
+                      <tr key={technician.staffIdentityId}>
                         <td className={cell}>
                           <span className="flex items-center gap-3">
                             <TechnicianAvatar
-                              name={technician.label}
+                              name={technician.fullName}
                               index={index}
                             />
                             <span className="font-bold text-ink">
-                              {technician.label}
+                              {technician.fullName}
                             </span>
                           </span>
                         </td>
                         <td className={cn(cell, "text-ink")}>
-                          {technician.specialty || "—"}
+                          {rolesOf(technician.roles) || "—"}
                         </td>
-                        <td className={cn(cell, "text-ink")}>{phone || "—"}</td>
                         <td className={cell}>
                           {open ? (
                             <Link
-                              href={`${issuesHref}?technician=${technician.value}&status=open`}
+                              href={`${issuesHref}?technician=${technician.staffIdentityId}&status=open`}
                               className={cn(
                                 "rounded font-semibold text-brand-600 underline underline-offset-2 hover:text-brand-700",
                                 focusRing,
@@ -377,70 +292,15 @@ export function TeamView({
                           <TechnicianStatusPill status={technician.status} />
                         </td>
                         <td className={cn(cell, "text-right")}>
-                          <Menu
-                            floating
-                            align="end"
-                            className="inline-block"
-                            triggerLabel={`Actions for ${technician.label}`}
-                            triggerClassName={cn(
-                              "flex size-8 items-center justify-center rounded-md text-ink transition-colors hover:bg-canvas",
+                          <Link
+                            href={staffHref}
+                            className={cn(
+                              "rounded text-[13px] font-semibold text-brand-600 hover:text-brand-700",
                               focusRing,
                             )}
-                            trigger={<MoreHorizontal className="size-5" />}
                           >
-                            {(close) => (
-                              <>
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  onClick={() => {
-                                    close();
-                                    setModal({
-                                      kind: "edit",
-                                      id: technician.value,
-                                    });
-                                  }}
-                                  className={cn(menuItemClasses, "text-[13px]")}
-                                >
-                                  Edit technician
-                                </button>
-                                {technician.status === "active" ? (
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    onClick={() => {
-                                      close();
-                                      requestDeactivate(technician);
-                                    }}
-                                    className={cn(
-                                      menuItemClasses,
-                                      "text-[13px] text-danger",
-                                    )}
-                                  >
-                                    Deactivate technician
-                                  </button>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    onClick={() => {
-                                      close();
-                                      setModal({
-                                        kind: "reactivate",
-                                        id: technician.value,
-                                      });
-                                    }}
-                                    className={cn(
-                                      menuItemClasses,
-                                      "text-[13px]",
-                                    )}
-                                  >
-                                    Reactivate technician
-                                  </button>
-                                )}
-                              </>
-                            )}
-                          </Menu>
+                            Manage in Staff
+                          </Link>
                         </td>
                       </tr>
                     );
@@ -484,8 +344,8 @@ export function TeamView({
               No technicians added yet
             </p>
             <p className="mt-1.5 text-sm text-ink-muted">
-              Add your technicians to assign maintenance issues and track their
-              workload.
+              Give staff the Maintenance role in Staff to assign them
+              maintenance issues.
             </p>
             <div className="mt-5">{addButton}</div>
           </div>
@@ -493,55 +353,10 @@ export function TeamView({
 
         <p className="mt-4 flex items-center gap-2 text-xs text-ink-muted">
           <Info className="size-4 shrink-0" strokeWidth={1.75} />
-          Technicians can be assigned issues without a PMS account.
+          Technicians are staff members with maintenance access. Manage them in
+          Staff.
         </p>
       </section>
-
-      {modal?.kind === "add" ? (
-        <TechnicianFormModal
-          mode="add"
-          initial={emptyTechnicianDraft}
-          onClose={closeModal}
-          onSave={addTechnician}
-        />
-      ) : null}
-      {modal?.kind === "edit" && selected ? (
-        <TechnicianFormModal
-          mode="edit"
-          initial={technicianDraftOf(selected)}
-          onClose={closeModal}
-          onSave={(draft) => saveTechnician(selected.value, draft)}
-        />
-      ) : null}
-      {modal?.kind === "deactivate" && selected ? (
-        <DeactivateTechnicianModal
-          technician={selected}
-          index={selectedIndex}
-          onClose={closeModal}
-          onConfirm={() => setTechnicianStatus(selected, "inactive")}
-        />
-      ) : null}
-      {modal?.kind === "reactivate" && selected ? (
-        <ReactivateTechnicianModal
-          technician={selected}
-          index={selectedIndex}
-          onClose={closeModal}
-          onConfirm={() => setTechnicianStatus(selected, "active")}
-        />
-      ) : null}
-      {modal?.kind === "unable" && selected ? (
-        <UnableToDeactivateModal
-          technician={selected}
-          index={selectedIndex}
-          openIssues={openFor(selected.value)}
-          onClose={closeModal}
-          onViewIssues={() =>
-            router.push(
-              `${issuesHref}?technician=${selected.value}&status=open`,
-            )
-          }
-        />
-      ) : null}
     </>
   );
 }

@@ -3,23 +3,24 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { ChevronLeft } from "lucide-react";
+import { usePeriodQuery } from "@/components/finance/finance-data";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
 
 export function FinanceShell({
-  propertyId,
   title,
   description,
   actions,
   children,
   showBack = true,
 }: {
-  propertyId: string;
   title: string;
   description: string;
   actions?: ReactNode;
   children: ReactNode;
   showBack?: boolean;
 }) {
-  const base = `/properties/${propertyId}/finance`;
+  const { routeKey } = useWorkspace();
+  const base = `/properties/${routeKey}/finance${usePeriodQuery()}`;
 
   return (
     <div className="flex flex-1 flex-col gap-5 px-4 pt-7 pb-10 sm:px-6">

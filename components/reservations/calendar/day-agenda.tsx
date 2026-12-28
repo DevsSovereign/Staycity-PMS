@@ -2,103 +2,110 @@
 
 import Link from "next/link";
 import { BedDouble, LogIn, LogOut, type LucideIcon } from "lucide-react";
-import { getOptionLabel, type Reservation } from "@/lib/data/reservations";
-import type { RoomTypeAvailability } from "@/lib/data/room-types";
+import type { CalendarStay, ReservationCalendar } from "@/lib/api/reservations";
 import { useReservationHref } from "@/lib/hooks/use-reservation-href";
 import { cn } from "@/lib/utils/cn";
 import { formatDayHeader, isSameDay, parseDateKey } from "@/lib/utils/dates";
 import { StatusBadge } from "../status-badge";
-import { stayNights } from "./stay-details";
-import { occupiesNight } from "./stay-utils";
+import {
+  freeOn,
+  occupiesNight,
+  stayStatusLabel,
+  type AvailabilityIndex,
+} from "./stay-utils";
 
 type DayAgendaProps = {
   day: Date;
-  roomTypes: RoomTypeAvailability[];
-  reservations: Reservation[];
+  rows: ReservationCalendar["rows"];
+  availability: AvailabilityIndex | null;
 };
+
+type AgendaStay = CalendarStay & { roomType: string };
 
 type Lane = {
   title: string;
   icon: LucideIcon;
   empty: string;
-  stays: Reservation[];
-  detail: (reservation: Reservation) => string;
+  stays: AgendaStay[];
+  detail: (stay: AgendaStay) => string;
 };
 
 const plural = (count: number, one: string, many: string) =>
   `${count} ${count === 1 ? one : many}`;
 
-export function DayAgenda({ day, roomTypes, reservations }: DayAgendaProps) {
+export function DayAgenda({ day, rows, availability }: DayAgendaProps) {
   const reservationHref = useReservationHref();
-  const isArrival = (reservation: Reservation) =>
-    isSameDay(parseDateKey(reservation.checkIn), day);
-  const isDeparture = (reservation: Reservation) =>
-    isSameDay(parseDateKey(reservation.checkOut), day);
+  const stays: AgendaStay[] = rows.flatMap((row) =>
+    row.stays.map((stay) => ({ ...stay, roomType: row.name })),
+  );
+  const isArrival = (stay: AgendaStay) =>
+    isSameDay(parseDateKey(stay.from), day);
+  const isDeparture = (stay: AgendaStay) =>
+    isSameDay(parseDateKey(stay.until), day);
 
   const lanes: Lane[] = [
     {
       title: "Arriving",
       icon: LogIn,
       empty: "No arrivals",
-      stays: reservations.filter(isArrival),
-      detail: (reservation) =>
-        `Check-in · ${plural(stayNights(reservation), "night", "nights")}`,
+      stays: stays.filter(isArrival),
+      detail: (stay) => `Check-in · ${plural(stay.nights, "night", "nights")}`,
     },
     {
       title: "In house",
       icon: BedDouble,
       empty: "No guests staying over",
-      stays: reservations.filter(
-        (reservation) =>
-          occupiesNight(reservation, day) && !isArrival(reservation),
+      stays: stays.filter(
+        (stay) => occupiesNight(stay, day) && !isArrival(stay),
       ),
-      detail: (reservation) =>
-        `Checks out ${formatDayHeader(parseDateKey(reservation.checkOut))}`,
+      detail: (stay) =>
+        `Checks out ${formatDayHeader(parseDateKey(stay.until))}`,
     },
     {
       title: "Departing",
       icon: LogOut,
       empty: "No departures",
-      stays: reservations.filter(isDeparture),
-      detail: (reservation) =>
-        `Check-out · arrived ${formatDayHeader(parseDateKey(reservation.checkIn))}`,
+      stays: stays.filter(isDeparture),
+      detail: (stay) =>
+        `Check-out · arrived ${formatDayHeader(parseDateKey(stay.from))}`,
     },
   ];
 
   return (
     <div className="flex flex-col gap-4">
       <div className="grid gap-3 sm:grid-cols-3">
-        {roomTypes.map((roomType) => {
-          const booked = reservations
-            .filter(
-              (reservation) =>
-                reservation.roomType === roomType.id &&
-                occupiesNight(reservation, day),
-            )
-            .reduce((sum, reservation) => sum + reservation.rooms, 0);
-          const free = Math.max(roomType.totalRooms - booked, 0);
+        {rows.map((roomType) => {
+          const summary = freeOn(availability, roomType.offerId, day);
           return (
             <div
-              key={roomType.id}
+              key={roomType.offerId}
               className="rounded-xl border border-line bg-surface px-4 py-3"
             >
               <p className="text-xs text-ink-muted">{roomType.name}</p>
-              <p className="mt-0.5 text-sm font-bold text-ink">
-                <span className={free > 0 ? "text-success" : "text-ink-subtle"}>
-                  {free > 0 ? `${free} free` : "Full"}
-                </span>
-                <span className="font-normal text-ink-muted">
-                  {" "}
-                  of {roomType.totalRooms} tonight
-                </span>
-              </p>
+              {summary ? (
+                <p className="mt-0.5 text-sm font-bold text-ink">
+                  <span
+                    className={
+                      summary.sellable > 0 ? "text-success" : "text-ink-subtle"
+                    }
+                  >
+                    {summary.sellable > 0 ? `${summary.sellable} free` : "Full"}
+                  </span>
+                  <span className="font-normal text-ink-muted">
+                    {" "}
+                    of {summary.registered} tonight
+                  </span>
+                </p>
+              ) : (
+                <p className="mt-0.5 text-sm font-bold text-ink-subtle">—</p>
+              )}
             </div>
           );
         })}
       </div>
 
       <div className="grid gap-4 lg:grid-cols-3">
-        {lanes.map(({ title, icon: Icon, empty, stays, detail }) => (
+        {lanes.map(({ title, icon: Icon, empty, stays: laneStays, detail }) => (
           <section
             key={title}
             aria-label={title}
@@ -110,33 +117,33 @@ export function DayAgenda({ day, roomTypes, reservations }: DayAgendaProps) {
                 {title}
               </h3>
               <span className="rounded-full bg-[#f2f4f7] px-2 py-0.5 text-xs font-semibold text-ink-muted">
-                {stays.length}
+                {laneStays.length}
               </span>
             </header>
-            {stays.length ? (
+            {laneStays.length ? (
               <ul className="divide-y divide-line">
-                {stays.map((reservation) => (
-                  <li key={reservation.reference} className="px-4 py-3">
+                {laneStays.map((stay) => (
+                  <li key={stay.stayId} className="px-4 py-3">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <p className="truncate text-[13px] font-bold text-ink">
-                          {reservation.guest}
+                          {stay.guestName}
                         </p>
                         <p className="text-xs text-ink-muted">
                           <Link
-                            href={reservationHref(reservation.reference)}
+                            href={reservationHref(stay.reservationId)}
                             className="rounded font-semibold text-brand-600 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30"
                           >
-                            {reservation.reference}
+                            {stay.reference}
                           </Link>{" "}
-                          · {reservation.rooms} ×{" "}
-                          {getOptionLabel("roomType", reservation.roomType)}
+                          · {stay.roomType}
+                          {stay.room ? ` · ${stay.room.identifier}` : ""}
                         </p>
                       </div>
-                      <StatusBadge status={reservation.status} />
+                      <StatusBadge status={stayStatusLabel(stay)} />
                     </div>
                     <p className="mt-1.5 text-xs text-ink-subtle">
-                      {detail(reservation)}
+                      {detail(stay)}
                     </p>
                   </li>
                 ))}

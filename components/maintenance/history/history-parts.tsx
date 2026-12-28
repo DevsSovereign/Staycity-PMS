@@ -15,8 +15,6 @@ import {
   SlidersHorizontal,
   TriangleAlert,
   User,
-  UserMinus,
-  UserPlus,
   Wrench,
   type LucideIcon,
 } from "lucide-react";
@@ -26,7 +24,7 @@ import {
   emptyHistoryFilters,
   type HistoryFilters,
   type HistoryKind,
-} from "@/lib/data/maintenance-history";
+} from "@/lib/maintenance/model";
 import { cn } from "@/lib/utils/cn";
 import {
   PanelFooter,
@@ -54,12 +52,9 @@ export const historyIcons: Record<
   "work-started": { icon: Wrench, className: "text-brand-500" },
   "progress-note": { icon: MessageSquare, className: "text-brand-500" },
   "evidence-added": { icon: Paperclip, className: "text-brand-500" },
-  "conflict-flagged": { icon: TriangleAlert, className: "text-[#dd900d]" },
   "issue-resolved": { icon: CircleCheck, className: "text-success" },
   "housekeeping-handoff": { icon: BrushCleaning, className: "text-brand-500" },
-  "technician-added": { icon: UserPlus, className: "text-brand-500" },
-  "technician-deactivated": { icon: UserMinus, className: "text-ink-muted" },
-  "technician-reactivated": { icon: UserPlus, className: "text-success" },
+  other: { icon: TriangleAlert, className: "text-ink-muted" },
 };
 
 export function countHistoryFilters(filters: HistoryFilters) {

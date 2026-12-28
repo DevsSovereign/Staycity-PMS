@@ -11,18 +11,19 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import Link from "next/link";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import type { SetupProgress } from "@/lib/api/setup";
+import { formatRoomRanges } from "@/lib/rooms/format";
 import {
-  formatRoomRanges,
-  type ApprovedRoomType,
-} from "@/lib/data/room-registration";
-import {
-  completeRegistration,
-  resetRegistration,
-  useRegisteredRooms,
-  useSetupComplete,
-} from "@/lib/rooms/registration-store";
-import { useInventoryModel } from "@/lib/rooms/unit-store";
+  isRetiredSpace,
+  offerImages,
+  useAllSpaces,
+  useOffers,
+  useSetupProgress,
+} from "@/lib/rooms/inventory";
 import { cn } from "@/lib/utils/cn";
+import { LoadError } from "../ui/load-error";
+import { PageSpinner } from "../ui/page-spinner";
 import { StatCard, focusRing } from "../maintenance/maintenance-parts";
 import {
   ProgressRing,
@@ -31,12 +32,10 @@ import {
   primaryButton,
 } from "./room-parts";
 import { RoomsOperations } from "./rooms-operations";
-import { PreviewBar } from "./unit-parts";
 import { UnitsOverview } from "./units-overview";
 
 type RoomsOverviewProps = {
   propertyId: string;
-  roomTypes: ApprovedRoomType[];
 };
 
 const tileClasses = cn(
@@ -81,62 +80,54 @@ function ManageTile({
   );
 }
 
-export function RoomsOverview({ propertyId, roomTypes }: RoomsOverviewProps) {
-  const done = useSetupComplete(propertyId, roomTypes);
-  const model = useInventoryModel();
-  return (
-    <>
-      {done ? (
-        model === "hotel" ? (
-          <RoomsOperations propertyId={propertyId} roomTypes={roomTypes} />
-        ) : (
-          <UnitsOverview key={model} propertyId={propertyId} model={model} />
-        )
-      ) : (
-        <RoomsSetup propertyId={propertyId} roomTypes={roomTypes} />
-      )}
-      <SetupToggle
-        complete={done}
-        onSetup={() => resetRegistration(propertyId)}
-        onComplete={() => completeRegistration(propertyId, roomTypes)}
+export function RoomsOverview({ propertyId }: RoomsOverviewProps) {
+  const { property } = useWorkspace();
+  const progress = useSetupProgress();
+  if (progress.isPending) return <PageSpinner />;
+  if (progress.error)
+    return (
+      <LoadError
+        error={progress.error}
+        onRetry={() => progress.refetch()}
+        retrying={progress.isFetching}
       />
-    </>
+    );
+  if (progress.data.inventory.remaining > 0)
+    return <RoomsSetup propertyId={propertyId} progress={progress.data} />;
+  return property.propertyKind === "SHORTLET" ? (
+    <UnitsOverview propertyId={propertyId} />
+  ) : (
+    <RoomsOperations propertyId={propertyId} />
   );
 }
 
-export function SetupToggle({
-  complete,
-  onSetup,
-  onComplete,
-}: {
-  complete: boolean;
-  onSetup: () => void;
-  onComplete: () => void;
-}) {
-  return <PreviewBar setup={{ complete, onSetup, onComplete }} />;
-}
-
-function RoomsSetup({ propertyId, roomTypes }: RoomsOverviewProps) {
-  const rooms = useRegisteredRooms(propertyId);
+function RoomsSetup({
+  propertyId,
+  progress,
+}: RoomsOverviewProps & { progress: SetupProgress }) {
+  const spaces = useAllSpaces();
+  const offers = useOffers();
   const roomsHref = `/properties/${propertyId}/rooms`;
+  const names = (offerId: string) =>
+    (spaces.data ?? [])
+      .filter((space) => space.offerId === offerId && !isRetiredSpace(space))
+      .map((space) => space.identifier);
+  const photo = (offerId: string) => {
+    const offer = offers.data?.find((item) => item.id === offerId);
+    return offer ? offerImages(offer)[0]?.url : undefined;
+  };
 
-  const rows = roomTypes.map((type) => {
-    const names = rooms
-      .filter((room) => room.roomTypeId === type.id)
-      .map((room) => room.name);
-    return {
-      ...type,
-      names,
-      registered: names.length,
-      remaining: Math.max(type.approved - names.length, 0),
-    };
-  });
-  const approved = rows.reduce((total, row) => total + row.approved, 0);
-  const registered = rows.reduce(
-    (total, row) => total + Math.min(row.registered, row.approved),
-    0,
-  );
-  const remaining = approved - registered;
+  const rows = progress.inventory.byOffer.map((row) => ({
+    id: row.offerId,
+    name: row.name,
+    approved: row.approvedQuantity,
+    registered: row.registered,
+    remaining: row.remaining,
+    names: names(row.offerId),
+  }));
+  const approved = progress.inventory.approved;
+  const registered = progress.inventory.registered;
+  const remaining = progress.inventory.remaining;
   const percent = approved ? Math.round((registered / approved) * 100) : 0;
   const started = rows.filter((row) => row.registered > 0);
 
@@ -153,7 +144,7 @@ function RoomsSetup({ propertyId, roomTypes }: RoomsOverviewProps) {
         <StatCard
           label="Approved rooms"
           value={approved}
-          hint={`Across ${roomTypes.length} approved room ${roomTypes.length === 1 ? "type" : "types"}`}
+          hint={`Across ${rows.length} approved room ${rows.length === 1 ? "type" : "types"}`}
           icon={BedDouble}
           tone="bg-brand-50 text-brand-500"
         />
@@ -186,7 +177,11 @@ function RoomsSetup({ propertyId, roomTypes }: RoomsOverviewProps) {
                 Already registered
               </span>
               {started
-                .map((row) => `${row.name} ${formatRoomRanges(row.names)}`)
+                .map((row) =>
+                  row.names.length
+                    ? `${row.name} ${formatRoomRanges(row.names)}`
+                    : `${row.name} ${row.registered}`,
+                )
                 .join(" · ")}
             </p>
             <Link
@@ -241,6 +236,7 @@ function RoomsSetup({ propertyId, roomTypes }: RoomsOverviewProps) {
                         <span className="flex items-center gap-3">
                           <RoomTypePhoto
                             name={row.name}
+                            src={photo(row.id)}
                             sizes="64px"
                             className="h-10 w-14 shrink-0 rounded-md"
                           />

@@ -1,7 +1,9 @@
 "use client";
 
-import { useId, useState, useTransition } from "react";
+import { useId, useState } from "react";
 import { Search } from "lucide-react";
+import { useMutation } from "@tanstack/react-query";
+import { FormAlert } from "@/components/ui/form-alert";
 import {
   Modal,
   ModalButton,
@@ -9,20 +11,26 @@ import {
   modalFieldClasses,
   modalLabelClasses,
 } from "@/components/ui/modal";
-import { issueSubtitle, type IssueDetail } from "@/lib/data/issue-details";
-import { statusLabels } from "@/lib/data/maintenance";
-import type { Technician } from "@/lib/data/maintenance-issues";
+import { humanize } from "@/lib/api/labels";
+import type { IssueRecord, RosterMember } from "@/lib/api/operations";
+import { statusLabels } from "@/lib/maintenance/model";
 import { cn } from "@/lib/utils/cn";
-import { wait } from "@/lib/utils/wait";
 import { ChoiceCard } from "../choice-card";
+import { issueSubtitle } from "./issue-modals";
 
 type AssignModalProps = {
-  detail: IssueDetail;
-  technicians: Technician[];
+  detail: IssueRecord;
+  technicians: RosterMember[];
   openCounts: Record<string, number>;
   onClose: () => void;
-  onConfirm: (value: { technician: string; reason: string }) => void;
+  onConfirm: (value: {
+    technician: string;
+    reason: string;
+  }) => Promise<unknown>;
 };
+
+const rolesOf = (member: RosterMember) =>
+  member.roles.map((role) => humanize(role)).join(", ");
 
 const issuesLabel = (count: number) =>
   `${count} open ${count === 1 ? "issue" : "issues"}`;
@@ -35,21 +43,24 @@ export function AssignModal({
   onConfirm,
 }: AssignModalProps) {
   const id = useId();
-  const current = technicians.find((item) => item.value === detail.technician);
-  const reassign = Boolean(detail.technician);
+  const current = technicians.find(
+    (item) => item.staffIdentityId === detail.technicianId,
+  );
+  const reassign = Boolean(detail.technicianId);
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState("");
   const [reason, setReason] = useState("");
-  const [pending, startTransition] = useTransition();
+  const action = useMutation({ mutationFn: onConfirm });
+  const pending = action.isPending;
 
   const term = search.trim().toLowerCase();
   const options = technicians.filter(
     (item) =>
-      item.status === "active" &&
-      item.value !== detail.technician &&
+      item.assignable &&
+      item.staffIdentityId !== detail.technicianId &&
       (!term ||
-        item.label.toLowerCase().includes(term) ||
-        item.specialty.toLowerCase().includes(term)),
+        item.fullName.toLowerCase().includes(term) ||
+        rolesOf(item).toLowerCase().includes(term)),
   );
 
   return (
@@ -65,9 +76,9 @@ export function AssignModal({
             <span className="text-xs text-ink-muted">Current technician</span>
             <span>
               <span className="font-bold">
-                {current?.label ?? detail.technician}
+                {current?.fullName ?? detail.technicianName}
               </span>
-              {current?.specialty ? ` · ${current.specialty}` : null}
+              {current ? ` · ${rolesOf(current)}` : null}
             </span>
           </p>
         ) : null}
@@ -98,29 +109,27 @@ export function AssignModal({
           {options.length ? (
             options.map((item) => (
               <ChoiceCard
-                key={item.value}
+                key={item.staffIdentityId}
                 name={`${id}-technician`}
-                checked={selected === item.value}
-                onChange={() => setSelected(item.value)}
+                checked={selected === item.staffIdentityId}
+                onChange={() => setSelected(item.staffIdentityId)}
                 title={
                   reassign ? (
                     <>
-                      {item.label}
-                      {item.specialty ? (
-                        <span className="font-normal text-ink-muted">
-                          {" "}
-                          · {item.specialty}
-                        </span>
-                      ) : null}
+                      {item.fullName}
+                      <span className="font-normal text-ink-muted">
+                        {" "}
+                        · {rolesOf(item)}
+                      </span>
                     </>
                   ) : (
-                    item.label
+                    item.fullName
                   )
                 }
-                description={reassign ? undefined : item.specialty || undefined}
+                description={reassign ? undefined : rolesOf(item) || undefined}
                 aside={
                   <span className="shrink-0 text-xs text-ink-muted">
-                    {issuesLabel(openCounts[item.value] ?? 0)}
+                    {issuesLabel(openCounts[item.staffIdentityId] ?? 0)}
                   </span>
                 }
                 className={reassign ? "h-11" : undefined}
@@ -151,7 +160,7 @@ export function AssignModal({
             <p className="mt-1.5 text-xs text-ink-muted">
               The issue status will remain{" "}
               <span className="font-bold text-ink">
-                {statusLabels[detail.status]}
+                {detail.statusLabel || statusLabels[detail.status]}
               </span>
               .
             </p>
@@ -161,6 +170,7 @@ export function AssignModal({
             Open issues include Reported and In Progress assignments.
           </p>
         )}
+        <FormAlert error={action.error} />
       </div>
       <ModalFooter>
         <ModalButton tone="secondary" onClick={onClose} disabled={pending}>
@@ -171,10 +181,7 @@ export function AssignModal({
           disabled={!selected}
           className="sm:min-w-[140px]"
           onClick={() =>
-            startTransition(async () => {
-              await wait(800);
-              onConfirm({ technician: selected, reason: reason.trim() });
-            })
+            action.mutate({ technician: selected, reason: reason.trim() })
           }
         >
           Save assignment

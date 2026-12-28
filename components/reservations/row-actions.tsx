@@ -3,25 +3,48 @@
 import { MoreVertical } from "lucide-react";
 import Link from "next/link";
 import { Menu, menuItemClasses } from "@/components/ui/menu";
-import type { Reservation } from "@/lib/data/reservations";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import type { ReservationRecord } from "@/lib/api/reservations";
 import { useReservationHref } from "@/lib/hooks/use-reservation-href";
 import { cn } from "@/lib/utils/cn";
 
-const actionsByStatus: Record<Reservation["status"], string[]> = {
-  confirmed: [
-    "View reservation",
-    "Edit reservation",
-    "Check in",
-    "Cancel reservation",
-  ],
-  "checked-in": ["View reservation", "Edit reservation", "Check out"],
-  "checked-out": ["View reservation", "Print invoice"],
-  cancelled: ["View reservation"],
-  "no-show": ["View reservation"],
-};
+export function stayAction(
+  reservation: Pick<ReservationRecord, "status" | "stays" | "noShow">,
+) {
+  if (reservation.status !== "CONFIRMED" || reservation.noShow) return null;
+  const inHouse = reservation.stays.find(
+    (stay) => stay.status === "CHECKED_IN" && stay.stayId,
+  );
+  if (inHouse) return { label: "Check out", stayId: inHouse.stayId };
+  const arriving = reservation.stays.find(
+    (stay) => stay.status === "PENDING" && stay.stayId,
+  );
+  if (arriving) return { label: "Check in", stayId: arriving.stayId };
+  return null;
+}
 
-export function RowActions({ reservation }: { reservation: Reservation }) {
+export function RowActions({
+  reservation,
+}: {
+  reservation: ReservationRecord;
+}) {
+  const { routeKey, can } = useWorkspace();
   const reservationHref = useReservationHref();
+  const stay = can("frontdesk.write") ? stayAction(reservation) : null;
+
+  if (!reservation.id) return null;
+
+  const actions = [
+    { label: "View reservation", href: reservationHref(reservation.id) },
+    ...(stay
+      ? [
+          {
+            label: stay.label,
+            href: `/properties/${routeKey}/front-desk/stays/${encodeURIComponent(stay.stayId)}`,
+          },
+        ]
+      : []),
+  ];
 
   return (
     <Menu
@@ -32,33 +55,17 @@ export function RowActions({ reservation }: { reservation: Reservation }) {
       trigger={<MoreVertical className="size-4" />}
     >
       {(close) =>
-        actionsByStatus[reservation.status].map((action) =>
-          action === "View reservation" ? (
-            <Link
-              key={action}
-              href={reservationHref(reservation.reference)}
-              role="menuitem"
-              onClick={close}
-              className={cn(menuItemClasses, "text-[13px]")}
-            >
-              {action}
-            </Link>
-          ) : (
-            <button
-              key={action}
-              type="button"
-              role="menuitem"
-              onClick={close}
-              className={cn(
-                menuItemClasses,
-                "text-[13px]",
-                action === "Cancel reservation" && "text-danger",
-              )}
-            >
-              {action}
-            </button>
-          ),
-        )
+        actions.map((action) => (
+          <Link
+            key={action.label}
+            href={action.href}
+            role="menuitem"
+            onClick={close}
+            className={cn(menuItemClasses, "text-[13px]")}
+          >
+            {action.label}
+          </Link>
+        ))
       }
     </Menu>
   );

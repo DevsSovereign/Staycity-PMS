@@ -3,8 +3,7 @@
 import { useState, type ReactNode } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { Menu } from "@/components/ui/menu";
-import type { Reservation } from "@/lib/data/reservations";
-import type { RoomTypeAvailability } from "@/lib/data/room-types";
+import type { CalendarStay, ReservationCalendar } from "@/lib/api/reservations";
 import { cn } from "@/lib/utils/cn";
 import {
   addDays,
@@ -14,13 +13,13 @@ import {
   parseDateKey,
 } from "@/lib/utils/dates";
 import { StayDetails, stayRange } from "./stay-details";
-import { barTones, occupiesNight } from "./stay-utils";
+import { barTone, freeOn, type AvailabilityIndex } from "./stay-utils";
 
 type WeekGridProps = {
   weekStart: Date;
   today: Date;
-  roomTypes: RoomTypeAvailability[];
-  reservations: Reservation[];
+  rows: ReservationCalendar["rows"];
+  availability: AvailabilityIndex | null;
   onOpenDay: (day: Date) => void;
 };
 
@@ -33,8 +32,8 @@ const labelCell =
 export function WeekGrid({
   weekStart,
   today,
-  roomTypes,
-  reservations,
+  rows,
+  availability,
   onOpenDay,
 }: WeekGridProps) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -102,19 +101,18 @@ export function WeekGrid({
             ))}
           </div>
 
-          {roomTypes.map((roomType) => {
-            const isCollapsed = collapsed[roomType.id];
-            const stays = reservations
+          {rows.map((roomType) => {
+            const isCollapsed = collapsed[roomType.offerId];
+            const stays = roomType.stays
               .filter(
-                (reservation) =>
-                  reservation.roomType === roomType.id &&
-                  parseDateKey(reservation.checkIn) < weekEnd &&
-                  parseDateKey(reservation.checkOut) > weekStart,
+                (stay) =>
+                  parseDateKey(stay.from) < weekEnd &&
+                  parseDateKey(stay.until) > weekStart,
               )
-              .sort((a, b) => a.checkIn.localeCompare(b.checkIn));
+              .sort((a, b) => a.from.localeCompare(b.from));
 
             return (
-              <div key={roomType.id} role="rowgroup">
+              <div key={roomType.offerId} role="rowgroup">
                 <div
                   role="row"
                   className={cn(columns, "h-10 border-b border-line bg-canvas")}
@@ -129,7 +127,7 @@ export function WeekGrid({
                       onClick={() =>
                         setCollapsed((current) => ({
                           ...current,
-                          [roomType.id]: !current[roomType.id],
+                          [roomType.offerId]: !current[roomType.offerId],
                         }))
                       }
                       className="flex min-w-0 items-center gap-1.5 rounded px-2 py-1 text-[13px] font-bold text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30"
@@ -144,14 +142,18 @@ export function WeekGrid({
                     </button>
                   </div>
                   {dayCells((day) => {
-                    const booked = reservations
-                      .filter(
-                        (reservation) =>
-                          reservation.roomType === roomType.id &&
-                          occupiesNight(reservation, day),
-                      )
-                      .reduce((sum, reservation) => sum + reservation.rooms, 0);
-                    const free = Math.max(roomType.totalRooms - booked, 0);
+                    const summary = freeOn(availability, roomType.offerId, day);
+                    if (!summary) {
+                      return (
+                        <span
+                          role="cell"
+                          className="text-xs font-semibold text-ink-subtle"
+                        >
+                          —
+                        </span>
+                      );
+                    }
+                    const free = Number(summary.sellable);
                     return (
                       <span
                         role="cell"
@@ -167,10 +169,11 @@ export function WeekGrid({
                 </div>
 
                 {isCollapsed ? null : stays.length ? (
-                  stays.map((reservation) => (
+                  stays.map((stay) => (
                     <StayRow
-                      key={reservation.reference}
-                      reservation={reservation}
+                      key={stay.stayId}
+                      stay={stay}
+                      roomType={roomType.name}
                       weekStart={weekStart}
                       todayIndex={todayIndex}
                     />
@@ -201,14 +204,15 @@ export function WeekGrid({
 }
 
 type StayRowProps = {
-  reservation: Reservation;
+  stay: CalendarStay;
+  roomType: string;
   weekStart: Date;
   todayIndex: number;
 };
 
-function StayRow({ reservation, weekStart, todayIndex }: StayRowProps) {
-  const startOffset = daysBetween(weekStart, parseDateKey(reservation.checkIn));
-  const endOffset = daysBetween(weekStart, parseDateKey(reservation.checkOut));
+function StayRow({ stay, roomType, weekStart, todayIndex }: StayRowProps) {
+  const startOffset = daysBetween(weekStart, parseDateKey(stay.from));
+  const endOffset = daysBetween(weekStart, parseDateKey(stay.until));
   const start = Math.max(startOffset, 0);
   const end = Math.min(endOffset, 7);
   const continuesBefore = startOffset < 0;
@@ -221,11 +225,13 @@ function StayRow({ reservation, weekStart, todayIndex }: StayRowProps) {
     >
       <div role="rowheader" className={cn(labelCell, "justify-between gap-2")}>
         <span className="truncate text-xs font-semibold text-brand-600">
-          {reservation.reference}
+          {stay.reference}
         </span>
-        <span className="shrink-0 text-[11px] text-ink-subtle max-sm:hidden">
-          {reservation.rooms} {reservation.rooms === 1 ? "room" : "rooms"}
-        </span>
+        {stay.room ? (
+          <span className="shrink-0 text-[11px] text-ink-subtle max-sm:hidden">
+            {stay.room.identifier}
+          </span>
+        ) : null}
       </div>
       {Array.from({ length: 7 }, (_, index) => (
         <div
@@ -251,10 +257,10 @@ function StayRow({ reservation, weekStart, todayIndex }: StayRowProps) {
           panelRole="dialog"
           className="w-full min-w-0"
           panelClassName="w-72 p-0"
-          triggerLabel={`${reservation.guest}, ${reservation.reference}, ${stayRange(reservation)}`}
+          triggerLabel={`${stay.guestName}, ${stay.reference}, ${stayRange(stay)}`}
           triggerClassName={cn(
             "flex h-8 w-full min-w-0 items-center gap-1 rounded-md border-l-[3px] px-2 text-left text-xs font-semibold text-ink transition-[filter] hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40",
-            barTones[reservation.status],
+            barTone(stay),
             continuesBefore && "rounded-l-none border-l-0",
             continuesAfter && "rounded-r-none",
           )}
@@ -263,14 +269,14 @@ function StayRow({ reservation, weekStart, todayIndex }: StayRowProps) {
               {continuesBefore ? (
                 <ChevronLeft className="size-3.5 shrink-0 text-ink-muted" />
               ) : null}
-              <span className="flex-1 truncate">{reservation.guest}</span>
+              <span className="flex-1 truncate">{stay.guestName}</span>
               {continuesAfter ? (
                 <ChevronRight className="size-3.5 shrink-0 text-ink-muted" />
               ) : null}
             </>
           }
         >
-          {() => <StayDetails reservation={reservation} />}
+          {() => <StayDetails stay={stay} roomType={roomType} />}
         </Menu>
       </div>
     </div>

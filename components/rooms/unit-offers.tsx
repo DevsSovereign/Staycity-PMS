@@ -11,22 +11,34 @@ import {
   Search,
 } from "lucide-react";
 import Link from "next/link";
-import { formatNaira } from "@/lib/data/room-rates";
-import { bedConfiguration, guestCapacity } from "@/lib/data/room-type-details";
-import type { UnitModel } from "@/lib/data/unit-records";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import type { Offer } from "@/lib/api/inventory";
+import {
+  formatMoney,
+  isUnitKind,
+  offerName,
+  useOffers,
+} from "@/lib/rooms/inventory";
 import { cn } from "@/lib/utils/cn";
+import { LoadError } from "../ui/load-error";
 import { PageSpinner } from "../ui/page-spinner";
 import { SelectMenu } from "../ui/select-menu";
 import { primaryButton } from "./room-parts";
-import { Breadcrumb, Note, Pill, cardClasses, linkClasses } from "./type-parts";
+import {
+  bedSummary,
+  guestCapacity,
+  offerStatus,
+  offerToForm,
+} from "./room-type-form";
+import { Breadcrumb, Pill, cardClasses, linkClasses } from "./type-parts";
 import {
   PageHeader,
   PageShell,
+  isPoolOffers,
   offerWords,
   plural,
   unitHrefs,
-  useUnitContext,
-  type UnitContext,
+  wordsFor,
 } from "./unit-parts";
 import { UnitStat } from "./units-overview";
 
@@ -34,71 +46,69 @@ const statusOptions = [
   { value: "all", label: "All statuses" },
   { value: "active", label: "Active" },
   { value: "inactive", label: "Inactive" },
-  { value: "draft", label: "Draft" },
 ];
 
-const statusLabels = { active: "Active", inactive: "Inactive", draft: "Draft" };
+function isActive(offer: Offer) {
+  return offer.isActive ?? offer.status === "ACTIVE";
+}
 
-export function UnitOffers({
-  propertyId,
-  model,
-}: {
-  propertyId: string;
-  model: UnitModel;
-}) {
-  const context = useUnitContext(model);
-  if (!context) return <PageSpinner />;
-  return <OffersView propertyId={propertyId} model={model} {...context} />;
+export function UnitOffers({ propertyId }: { propertyId: string }) {
+  const offers = useOffers();
+  if (offers.error)
+    return (
+      <LoadError
+        error={offers.error}
+        onRetry={() => offers.refetch()}
+        retrying={offers.isFetching}
+      />
+    );
+  if (!offers.data) return <PageSpinner />;
+  return (
+    <OffersView
+      propertyId={propertyId}
+      offers={offers.data.filter((offer) => isUnitKind(offer.kind))}
+    />
+  );
 }
 
 function OffersView({
   propertyId,
-  model,
-  data,
-}: { propertyId: string; model: UnitModel } & UnitContext) {
+  offers,
+}: {
+  propertyId: string;
+  offers: Offer[];
+}) {
+  const { can } = useWorkspace();
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
   const hrefs = unitHrefs(propertyId);
-  const words = offerWords[model];
-  const distinct = model === "distinct";
+  const words = wordsFor(offers);
+  const distinct = !isPoolOffers(offers);
 
-  const rows = data.offers.map((offer) => ({
-    offer,
-    registered: data.units.filter((unit) => unit.offerId === offer.id).length,
-  }));
-  const active = rows.filter((row) => row.offer.status === "active").length;
+  const registeredTotal = offers.reduce(
+    (sum, offer) => sum + Number(offer.registered ?? 0),
+    0,
+  );
+  const active = offers.filter(isActive).length;
   const query = search.trim().toLowerCase();
-  const visible = rows.filter(
-    (row) =>
-      (status === "all" || row.offer.status === status) &&
+  const visible = offers.filter(
+    (offer) =>
+      (status === "all" ||
+        (status === "active" ? isActive(offer) : !isActive(offer))) &&
       (!query ||
-        row.offer.name.toLowerCase().includes(query) ||
-        row.offer.reference.toLowerCase().includes(query)),
+        offerName(offer).toLowerCase().includes(query) ||
+        (offer.internalName ?? "").toLowerCase().includes(query)),
   );
-  const columns = distinct
-    ? [
-        "Unit offer",
-        "Internal ID",
-        "Guest capacity",
-        "Bed configuration",
-        "Registered",
-        "Base rate",
-        "Sales channels",
-        "Status",
-        "Action",
-      ]
-    : [
-        "Unit type",
-        "Category",
-        "Guest capacity",
-        "Bed configuration",
-        "Physical units",
-        "Status",
-        "Action",
-      ];
-  const linkedUnit = data.units.find((unit) =>
-    data.stays.some((stay) => stay.unitId === unit.id),
-  );
+  const columns = [
+    distinct ? "Unit offer" : "Unit type",
+    "Kind",
+    "Guest capacity",
+    "Bed configuration",
+    "Registered",
+    "Base rate",
+    "Status",
+    "Action",
+  ];
 
   return (
     <PageShell>
@@ -116,13 +126,15 @@ function OffersView({
             : "Manage shared accommodation details and the physical units registered under each type."
         }
         action={
-          <Link
-            href={hrefs.add}
-            className={cn(primaryButton, "h-10 px-4 text-[13px]")}
-          >
-            <Plus className="size-4" aria-hidden="true" />
-            {distinct ? "Add unit" : "Add unit type"}
-          </Link>
+          can("inventory.write") ? (
+            <Link
+              href={hrefs.add}
+              className={cn(primaryButton, "h-10 px-4 text-[13px]")}
+            >
+              <Plus className="size-4" aria-hidden="true" />
+              {distinct ? "Add unit" : "Add unit type"}
+            </Link>
+          ) : null
         }
       />
 
@@ -130,7 +142,7 @@ function OffersView({
         <UnitStat
           icon={LayoutGrid}
           label={words.many}
-          value={rows.length}
+          value={offers.length}
           hint={
             distinct ? "Configured public offers" : "Configured shared offers"
           }
@@ -138,7 +150,7 @@ function OffersView({
         <UnitStat
           icon={Building2}
           label="Physical units"
-          value={data.units.length}
+          value={registeredTotal}
           hint={
             distinct ? "Exact registered units" : "Registered compatible units"
           }
@@ -153,10 +165,8 @@ function OffersView({
         <UnitStat
           icon={Lock}
           label={distinct ? "Inactive offers" : "Inactive types"}
-          value={rows.length - active}
-          hint={
-            distinct ? "Currently inactive offers" : "Currently inactive offers"
-          }
+          value={offers.length - active}
+          hint="Currently inactive offers"
         />
       </dl>
 
@@ -211,64 +221,56 @@ function OffersView({
               </tr>
             </thead>
             <tbody>
-              {visible.map(({ offer, registered }) => (
-                <tr
-                  key={offer.id}
-                  className="border-b border-line last:border-b-0"
-                >
-                  <td className="px-3 py-3.5 font-semibold text-ink">
-                    {offer.name}
-                  </td>
-                  <td className="px-3 py-3.5 text-ink">
-                    {distinct ? offer.reference : offer.unitType}
-                  </td>
-                  <td className="px-3 py-3.5 whitespace-nowrap text-ink">
-                    {guestCapacity(offer)}
-                  </td>
-                  <td className="px-3 py-3.5 text-ink">
-                    {bedConfiguration(offer)}
-                  </td>
-                  <td className="px-3 py-3.5 text-ink">{registered}</td>
-                  {distinct ? (
-                    <>
-                      <td className="px-3 py-3.5 text-ink">
-                        {formatNaira(offer.nightlyRate)}
-                      </td>
-                      <td className="px-3 py-3.5 whitespace-nowrap text-ink">
-                        {offer.status === "active"
-                          ? "Direct + Marketplace"
-                          : "Not on sale"}
-                      </td>
-                    </>
-                  ) : null}
-                  <td className="px-3 py-3.5">
-                    <Pill
-                      tone={
-                        offer.status === "active"
-                          ? "green"
-                          : offer.status === "draft"
-                            ? "amber"
-                            : "gray"
-                      }
-                    >
-                      {statusLabels[offer.status]}
-                    </Pill>
-                  </td>
-                  <td className="px-3 py-3.5">
-                    <Link href={hrefs.offer(offer.id)} className={linkClasses}>
-                      View details
-                      <ChevronRight className="size-3.5" aria-hidden="true" />
-                    </Link>
-                  </td>
-                </tr>
-              ))}
+              {visible.map((offer) => {
+                const form = offerToForm(offer);
+                const state = offerStatus(offer);
+                return (
+                  <tr
+                    key={offer.id}
+                    className="border-b border-line last:border-b-0"
+                  >
+                    <td className="px-3 py-3.5 font-semibold text-ink">
+                      {offerName(offer)}
+                    </td>
+                    <td className="px-3 py-3.5 text-ink">
+                      {offerWords[offer.kind].one}
+                    </td>
+                    <td className="px-3 py-3.5 whitespace-nowrap text-ink">
+                      {guestCapacity(form)}
+                    </td>
+                    <td className="px-3 py-3.5 text-ink">{bedSummary(form)}</td>
+                    <td className="px-3 py-3.5 text-ink">{offer.registered}</td>
+                    <td className="px-3 py-3.5 text-ink">
+                      {formatMoney(offer.nightlyRate, offer.currency) ?? "—"}
+                    </td>
+                    <td className="px-3 py-3.5">
+                      {state ? (
+                        <Pill tone={state.tone}>{state.label}</Pill>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                    <td className="px-3 py-3.5">
+                      <Link
+                        href={hrefs.offer(offer.id)}
+                        className={linkClasses}
+                      >
+                        View details
+                        <ChevronRight className="size-3.5" aria-hidden="true" />
+                      </Link>
+                    </td>
+                  </tr>
+                );
+              })}
               {visible.length === 0 ? (
                 <tr>
                   <td
                     colSpan={columns.length}
                     className="px-3 py-10 text-center text-[13px] text-ink-muted"
                   >
-                    No {words.many.toLowerCase()} match your search or filter.
+                    {offers.length === 0
+                      ? `No ${words.many.toLowerCase()} are set up yet.`
+                      : `No ${words.many.toLowerCase()} match your search or filter.`}
                   </td>
                 </tr>
               ) : null}
@@ -282,12 +284,6 @@ function OffersView({
             : plural(visible.length, "unit type")}
         </p>
       </section>
-
-      {distinct && linkedUnit ? (
-        <Note tone="info" title="Exact physical unit" className="mt-4">
-          A reservation for {linkedUnit.id} stays linked to {linkedUnit.id}.
-        </Note>
-      ) : null}
     </PageShell>
   );
 }

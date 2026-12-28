@@ -1,7 +1,9 @@
 "use client";
 
-import { useId, useState, useTransition } from "react";
-import { ChevronDown } from "lucide-react";
+import { useId, useState } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { FieldError } from "@/components/ui/field-error";
+import { FormAlert } from "@/components/ui/form-alert";
 import {
   Modal,
   ModalButton,
@@ -10,82 +12,81 @@ import {
   modalFieldClasses,
   modalLabelClasses,
 } from "@/components/ui/modal";
-import type { GuestInfo } from "@/lib/data/reservation-details";
-import { wait } from "@/lib/utils/wait";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { fieldError } from "@/lib/api/errors";
+import { reservationsApi, type ContactUpdate } from "@/lib/api/reservations";
+import { joinPhone, splitPhone } from "../format";
+import { PhoneField, usePhoneCodes } from "../phone-field";
 
-const countryCodes = ["+234", "+233", "+254", "+27", "+44", "+1"];
+export type GuestInfo = {
+  name: string;
+  email: string;
+  phone: string;
+  expectedArrivalTime: string;
+};
 
 type EditGuestModalProps = {
   onClose: () => void;
+  reservationId: string;
   reference: string;
   source: string;
   guest: GuestInfo;
-  onSave: (guest: GuestInfo) => void;
+  onSaved: (guest: GuestInfo) => void;
 };
 
 export function EditGuestModal({
   onClose,
+  reservationId,
   reference,
   source,
   guest,
-  onSave,
+  onSaved,
 }: EditGuestModalProps) {
-  const [pending, startTransition] = useTransition();
+  const id = useId();
+  const { propertyId } = useWorkspace();
+  const codes = usePhoneCodes();
+  const [name, setName] = useState(guest.name);
+  const [email, setEmail] = useState(guest.email);
+  const [phone, setPhone] = useState(() => splitPhone(guest.phone, codes));
+  const [arrivalTime, setArrivalTime] = useState(guest.expectedArrivalTime);
+
+  const nextPhone = joinPhone(phone.countryCode, phone.phone);
+  const changes: ContactUpdate = {
+    ...(name.trim() !== guest.name.trim()
+      ? { leadGuestName: name.trim() }
+      : {}),
+    ...(email.trim() !== guest.email.trim()
+      ? { leadGuestEmail: email.trim() }
+      : {}),
+    ...(nextPhone !== guest.phone ? { leadGuestPhone: nextPhone } : {}),
+    ...(arrivalTime !== guest.expectedArrivalTime
+      ? { expectedArrivalTime: arrivalTime || null }
+      : {}),
+  };
+  const ready = Object.keys(changes).length > 0 && name.trim().length > 0;
+
+  const save = useMutation({
+    mutationFn: () =>
+      reservationsApi.updateContact(propertyId, reservationId, changes),
+    onSuccess: () =>
+      onSaved({
+        name: name.trim(),
+        email: email.trim(),
+        phone: nextPhone,
+        expectedArrivalTime: arrivalTime,
+      }),
+  });
 
   return (
     <Modal
       onClose={onClose}
-      busy={pending}
+      busy={save.isPending}
       title="Edit guest details"
       description="Update the lead guest's details for this reservation."
     >
-      <EditGuestForm
-        reference={reference}
-        source={source}
-        guest={guest}
-        pending={pending}
-        onCancel={onClose}
-        onSave={(next) =>
-          startTransition(async () => {
-            await wait(800);
-            onSave(next);
-          })
-        }
-      />
-    </Modal>
-  );
-}
-
-type EditGuestFormProps = {
-  reference: string;
-  source: string;
-  guest: GuestInfo;
-  pending: boolean;
-  onCancel: () => void;
-  onSave: (guest: GuestInfo) => void;
-};
-
-function EditGuestForm({
-  reference,
-  source,
-  guest,
-  pending,
-  onCancel,
-  onSave,
-}: EditGuestFormProps) {
-  const id = useId();
-  const [draft, setDraft] = useState(guest);
-  const update = (patch: Partial<GuestInfo>) =>
-    setDraft((current) => ({ ...current, ...patch }));
-
-  const changed = (Object.keys(draft) as (keyof GuestInfo)[]).some(
-    (key) => draft[key].trim() !== guest[key].trim(),
-  );
-  const ready = changed && draft.name.trim().length > 0;
-
-  return (
-    <>
       <ModalSummary title={reference} aside={source} />
+
+      <FormAlert error={save.error} className="mt-4" />
 
       <div className="mt-4 flex flex-col gap-4">
         <div>
@@ -95,11 +96,16 @@ function EditGuestForm({
           <input
             id={`${id}-name`}
             type="text"
+            required
             autoComplete="name"
-            value={draft.name}
-            onChange={(e) => update({ name: e.target.value })}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
             placeholder="Enter full name"
             className={modalFieldClasses}
+          />
+          <FieldError
+            id={`${id}-name-error`}
+            message={fieldError(save.error, "leadGuestName")}
           />
         </div>
         <div>
@@ -110,68 +116,64 @@ function EditGuestForm({
             id={`${id}-email`}
             type="email"
             autoComplete="email"
-            value={draft.email}
-            onChange={(e) => update({ email: e.target.value })}
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
             placeholder="Enter email address"
             className={modalFieldClasses}
+          />
+          <FieldError
+            id={`${id}-email-error`}
+            message={fieldError(save.error, "leadGuestEmail")}
           />
         </div>
         <div>
           <label htmlFor={`${id}-phone`} className={modalLabelClasses}>
             Phone number
           </label>
-          <div className="flex h-10 overflow-hidden rounded-lg border border-line bg-surface transition-colors focus-within:border-brand-500 hover:border-line-strong">
-            <div className="relative shrink-0 border-r border-line">
-              <select
-                aria-label="Country code"
-                value={draft.countryCode}
-                onChange={(e) => update({ countryCode: e.target.value })}
-                className="h-full cursor-pointer appearance-none bg-transparent pr-8 pl-3 text-[13px] font-semibold text-ink outline-none"
-              >
-                {countryCodes.map((code) => (
-                  <option key={code} value={code}>
-                    {code}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown className="pointer-events-none absolute top-1/2 right-2.5 size-3.5 -translate-y-1/2 text-ink-muted" />
-            </div>
-            <input
-              id={`${id}-phone`}
-              type="number"
-              inputMode="tel"
-              autoComplete="tel-national"
-              value={draft.phone}
-              onChange={(e) => update({ phone: e.target.value })}
-              placeholder="Enter phone number"
-              className="w-full min-w-0 [appearance:textfield] bg-transparent px-3 text-[13px] text-ink outline-none placeholder:text-ink-placeholder [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-            />
-          </div>
+          <PhoneField id={`${id}-phone`} value={phone} onChange={setPhone} />
+          <FieldError
+            id={`${id}-phone-error`}
+            message={fieldError(save.error, "leadGuestPhone")}
+          />
+        </div>
+        <div>
+          <label htmlFor={`${id}-arrival`} className={modalLabelClasses}>
+            Expected arrival time
+          </label>
+          <input
+            id={`${id}-arrival`}
+            type="time"
+            value={arrivalTime}
+            onChange={(e) => setArrivalTime(e.target.value)}
+            className={modalFieldClasses}
+          />
+          <FieldError
+            id={`${id}-arrival-error`}
+            message={fieldError(save.error, "expectedArrivalTime")}
+          />
         </div>
       </div>
 
       <p className="mt-5 text-xs text-ink-muted">
-        To email a confirmation, use Send confirmation on the reservation.
+        To email a confirmation, use Resend confirmation on the reservation.
       </p>
 
       <ModalFooter>
-        <ModalButton tone="secondary" onClick={onCancel} disabled={pending}>
+        <ModalButton
+          tone="secondary"
+          onClick={onClose}
+          disabled={save.isPending}
+        >
           Cancel
         </ModalButton>
         <ModalButton
-          pending={pending}
+          pending={save.isPending}
           disabled={!ready}
-          onClick={() =>
-            onSave({
-              ...draft,
-              name: draft.name.trim(),
-              email: draft.email.trim(),
-            })
-          }
+          onClick={() => save.mutate()}
         >
           Save changes
         </ModalButton>
       </ModalFooter>
-    </>
+    </Modal>
   );
 }

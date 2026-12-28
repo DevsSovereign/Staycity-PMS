@@ -1,55 +1,95 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Avatar } from "@/components/ui/avatar";
-import type { Property } from "@/lib/data/properties";
-import { updateAccountName, useAccount } from "@/lib/settings/settings-store";
+import { FormAlert } from "@/components/ui/form-alert";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { fieldError } from "@/lib/api/errors";
+import {
+  settingsApi,
+  settingsKeys,
+  type AccountSettings,
+} from "@/lib/api/settings";
+import { describeRoles, workspaceKeys } from "@/lib/api/workspace";
 import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
-import { wait } from "@/lib/utils/wait";
 import { primaryButton } from "../rooms/room-parts";
 import {
   CardHeading,
   FormActions,
+  QueryState,
   SettingRows,
   SettingsCard,
   SettingsLink,
   SettingsPage,
   fieldInput,
   fieldLabel,
+  useSettingsBase,
 } from "./settings-parts";
 
-export function UserAccount({ property }: { property: Property }) {
-  const account = useAccount();
+export function UserAccount() {
+  const { propertyId } = useWorkspace();
+  const accountQuery = useQuery({
+    queryKey: settingsKeys.account(propertyId),
+    queryFn: () => settingsApi.account(propertyId),
+  });
+  if (!accountQuery.data) {
+    return (
+      <SettingsPage
+        crumb="My account"
+        title="My account"
+        description="Manage the personal identity used across your assigned properties."
+      >
+        <QueryState query={accountQuery} />
+      </SettingsPage>
+    );
+  }
+  return <AccountContent account={accountQuery.data} />;
+}
+
+function AccountContent({ account }: { account: AccountSettings }) {
+  const queryClient = useQueryClient();
+  const { propertyId, property, roles, email, actor } = useWorkspace();
+  const base = useSettingsBase();
+  const currentName = account.fullName ?? actor.name ?? "";
+  const signInEmail = account.email ?? email;
   const [draft, setDraft] = useState<string | null>(null);
-  const [pending, startTransition] = useTransition();
   const editing = draft !== null;
-  const name = draft ?? account.name;
+  const name = draft ?? currentName;
   const trimmed = name.trim();
 
-  const save = () =>
-    startTransition(async () => {
-      await wait(900);
-      updateAccountName(trimmed);
+  const save = useMutation({
+    mutationFn: () => settingsApi.updateAccount(propertyId, trimmed),
+    onSuccess: () => {
       setDraft(null);
+      void queryClient.invalidateQueries({
+        queryKey: settingsKeys.account(propertyId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: workspaceKeys.context(propertyId),
+      });
       toast({
         title: "Changes saved",
         description: "Your personal information has been updated.",
       });
-    });
+    },
+  });
+  const pending = save.isPending;
 
   return (
     <SettingsPage
-      propertyId={property.id}
       crumb="My account"
       title="My account"
       description="Manage the personal identity used across your assigned properties."
     >
       <SettingsCard className="mt-4 flex items-center gap-4">
-        <Avatar name={account.name} className="size-14 text-lg" />
+        <Avatar name={currentName || signInEmail} className="size-14 text-lg" />
         <div className="min-w-0">
-          <h2 className="text-lg font-bold text-ink">{account.name}</h2>
-          <p className="mt-0.5 text-[13px] text-ink-muted">{account.email}</p>
+          <h2 className="text-lg font-bold text-ink">
+            {currentName || signInEmail}
+          </h2>
+          <p className="mt-0.5 text-[13px] text-ink-muted">{signInEmail}</p>
           <p className="mt-0.5 text-xs text-ink-muted">Your StayCity account</p>
         </div>
       </SettingsCard>
@@ -67,12 +107,20 @@ export function UserAccount({ property }: { property: Property }) {
                 onChange={(event) => setDraft(event.target.value)}
                 className={fieldInput}
               />
+              {fieldError(save.error, "fullName") ? (
+                <span
+                  role="alert"
+                  className="mt-1.5 block text-xs font-medium text-danger"
+                >
+                  {fieldError(save.error, "fullName")}
+                </span>
+              ) : null}
             </label>
             <label className="block">
               <span className={fieldLabel}>Sign-in email</span>
               <input
                 type="email"
-                value={account.email}
+                value={signInEmail}
                 disabled
                 className={fieldInput}
               />
@@ -91,41 +139,44 @@ export function UserAccount({ property }: { property: Property }) {
           <SettingRows
             rows={[
               { label: "Selected property", value: property.name },
-              { label: "Current role", value: property.role },
+              { label: "Current role", value: describeRoles(roles) },
+              ...account.notes,
             ]}
           />
           <p className="mt-6 text-xs text-ink-muted">
             Property access and role changes are managed independently in Staff.
             Your personal information is shared across properties.
           </p>
-          <SettingsLink
-            href={`/properties/${property.id}/settings/security`}
-            className="mt-6"
-          >
+          <SettingsLink href={`${base}/security`} className="mt-6">
             View security settings
           </SettingsLink>
         </SettingsCard>
       </div>
 
+      <FormAlert error={save.error} className="mt-4" />
+
       {editing ? (
         <FormActions
           submitLabel="Save changes"
           onCancel={() => setDraft(null)}
-          onSubmit={save}
+          onSubmit={() => save.mutate()}
           pending={pending}
-          disabled={!trimmed || trimmed === account.name}
+          disabled={!trimmed || trimmed === currentName}
         />
-      ) : (
+      ) : account.nameEditable ? (
         <div className="mt-8 flex justify-end">
           <button
             type="button"
-            onClick={() => setDraft(account.name)}
+            onClick={() => {
+              save.reset();
+              setDraft(currentName);
+            }}
             className={cn(primaryButton, "h-10 min-w-[140px] px-5 text-[13px]")}
           >
             Edit profile
           </button>
         </div>
-      )}
+      ) : null}
     </SettingsPage>
   );
 }

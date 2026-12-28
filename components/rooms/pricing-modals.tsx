@@ -1,51 +1,24 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowRight, CircleAlert, Info } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { fieldError } from "@/lib/api/errors";
+import { inventoryApi, type Offer } from "@/lib/api/inventory";
 import {
-  currentStandard,
-  datesBetween,
-  nightsList,
-  nightsWord,
-  overrideConflicts,
-  overrideScopeOptions,
-  rangesLabel,
-  scopeChannels,
-  scopeLabels,
-  scopeOptions,
-  scopeShort,
-  specialConflicts,
-  specialNights,
-  specialOn,
-  standardMinimum,
-  weekdayChips,
-  channelTitles,
-  type MinimumOverride,
-  type MinimumStay,
-  type RuleScope,
-  type SpecialRate,
-  type StandardRate,
-} from "@/lib/data/pricing-records";
-import { countWord, dayLabel, shiftDay } from "@/lib/data/restriction-records";
-import { formatNaira } from "@/lib/data/room-rates";
-import {
-  excludeSpecialNights,
-  saveOverride,
-  saveSpecialRate,
-  saveStandardMinimum,
-  scheduleStandardRate,
-  setOverrideDraft,
-  type OverrideDraft,
-} from "@/lib/rooms/pricing-store";
-import { useToday } from "@/lib/rooms/registration-store";
-import { useAccount } from "@/lib/settings/settings-store";
+  rateKeys,
+  ratesApi,
+  scheduleStatus,
+  type RateSchedule,
+} from "@/lib/api/rates";
 import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
 import { parseDateKey, toDateKey } from "@/lib/utils/dates";
-import { wait } from "@/lib/utils/wait";
 import { DateField } from "../reservations/new/date-field";
+import { FormAlert } from "../ui/form-alert";
 import {
   Modal,
   ModalButton,
@@ -53,12 +26,25 @@ import {
   modalFieldClasses,
   modalLabelClasses,
 } from "../ui/modal";
+import { PageSpinner } from "../ui/page-spinner";
 import { SelectMenu } from "../ui/select-menu";
 import { focusRing } from "../maintenance/maintenance-parts";
-import { pricingHrefs } from "./pricing-parts";
+import {
+  datesBetween,
+  dayLabel,
+  formatMoney,
+  nightsList,
+  nightsWord,
+  offerName,
+  pricingHrefs,
+  rangesLabel,
+  scheduleNights,
+  shiftDay,
+  useRefreshPricing,
+  useSchedules,
+  weekdayChips,
+} from "./pricing-parts";
 import { SummaryRows, linkClasses } from "./type-parts";
-
-type TypeOption = { id: string; name: string };
 
 const selectClasses = "[&>button]:h-10";
 const readOnlyField = cn(
@@ -120,11 +106,13 @@ function FieldError({ message }: { message?: string }) {
 function MoneyInput({
   id,
   value,
+  currency,
   invalid,
   onChange,
 }: {
   id: string;
   value: number | null;
+  currency: string;
   invalid?: boolean;
   onChange: (value: number | null) => void;
 }) {
@@ -133,8 +121,8 @@ function MoneyInput({
       id={id}
       type="text"
       inputMode="numeric"
-      value={value === null ? "" : formatNaira(value)}
-      placeholder="₦0"
+      value={value === null ? "" : formatMoney(value, currency)}
+      placeholder={formatMoney(0, currency)}
       aria-invalid={invalid || undefined}
       onChange={(event) => {
         const digits = event.target.value.replace(/\D/g, "").slice(0, 9);
@@ -203,69 +191,72 @@ function PreviewBox({
 
 const keyDate = (key: string | null) => (key ? parseDateKey(key) : null);
 
+function createdId(result: unknown) {
+  const record = (result ?? {}) as { id?: unknown };
+  return typeof record.id === "string" ? record.id : null;
+}
+
 export function EditRateModal({
-  propertyId,
-  type,
-  standards,
+  offer,
+  currentRate,
+  today,
   onClose,
 }: {
-  propertyId: string;
-  type: TypeOption;
-  standards: StandardRate[];
+  offer: Offer;
+  currentRate: number | string | null;
+  today: string;
   onClose: () => void;
 }) {
   const router = useRouter();
-  const account = useAccount();
-  const today = useToday() ?? toDateKey(new Date());
-  const current = currentStandard(standards, today)?.amount ?? 0;
+  const { propertyId, routeKey } = useWorkspace();
+  const refresh = useRefreshPricing();
   const [amount, setAmount] = useState<number | null>(null);
+  const [weekend, setWeekend] = useState<number | null>(null);
   const [from, setFrom] = useState<string | null>(shiftDay(today, 1));
   const [reason, setReason] = useState("");
-  const [errors, setErrors] = useState<{ amount?: string; from?: string }>({});
-  const [pending, setPending] = useState(false);
+  const name = offerName(offer);
 
-  const save = async () => {
-    const next: typeof errors = {};
-    if (!amount) next.amount = "Enter the new nightly rate.";
-    else if (from && amount === currentStandard(standards, from)?.amount)
-      next.amount =
-        "This matches the standard rate already set for that night.";
-    if (!from) next.from = "Choose the first stay night.";
-    else if (from < today)
-      next.from = "The first stay night can't be in the past.";
-    setErrors(next);
-    if (next.amount || next.from || !amount || !from) return;
-    setPending(true);
-    await wait(900);
-    const version = scheduleStandardRate(propertyId, today, {
-      roomTypeId: type.id,
-      amount,
-      from,
-      reason: reason.trim() || undefined,
-      createdBy: account.name,
-      createdAt: new Date().toISOString(),
-    });
-    toast({
-      title: from === today ? "Standard rate effective" : "Rate schedule saved",
-      description: `${type.name} · ${formatNaira(amount)} from ${dayLabel(from)}.`,
-      tone: "success",
-    });
-    onClose();
-    router.push(pricingHrefs(propertyId, type.id).standard(version));
-  };
+  const save = useMutation({
+    mutationFn: () =>
+      ratesApi.createSchedule(propertyId, {
+        offerId: offer.id,
+        kind: "STANDARD",
+        nightlyRate: amount!,
+        weekendRate: weekend ?? undefined,
+        startDate: from!,
+        reason: reason.trim() || undefined,
+        replaceOverlapping: true,
+      }),
+    onSuccess: async (result) => {
+      await refresh();
+      toast({
+        title:
+          from === today ? "Standard rate effective" : "Rate schedule saved",
+        description: `${name} · ${formatMoney(amount, offer.currency)} from ${dayLabel(from!)}.`,
+        tone: "success",
+      });
+      onClose();
+      const id = createdId(result);
+      const hrefs = pricingHrefs(routeKey, offer.id);
+      router.push(id ? hrefs.standard(id) : hrefs.type);
+    },
+  });
 
   return (
     <Modal
       onClose={onClose}
-      busy={pending}
+      busy={save.isPending}
       size="lg"
       title="Edit standard rate"
       description="Schedule a new standard nightly rate for direct and Marketplace bookings."
     >
       <div className="flex flex-col gap-4 border-t border-line pt-4">
         <div className="grid gap-4 sm:grid-cols-2">
-          <ReadOnly label="Room type" value={type.name} />
-          <ReadOnly label="Current nightly rate" value={formatNaira(current)} />
+          <ReadOnly label="Room type" value={name} />
+          <ReadOnly
+            label="Current nightly rate"
+            value={formatMoney(currentRate, offer.currency)}
+          />
           <div>
             <Label required htmlFor="new-rate">
               New nightly rate
@@ -273,13 +264,22 @@ export function EditRateModal({
             <MoneyInput
               id="new-rate"
               value={amount}
-              invalid={Boolean(errors.amount)}
-              onChange={(value) => {
-                setAmount(value);
-                setErrors((prev) => ({ ...prev, amount: undefined }));
-              }}
+              currency={offer.currency}
+              invalid={Boolean(fieldError(save.error, "nightlyRate"))}
+              onChange={setAmount}
             />
-            <FieldError message={errors.amount} />
+            <FieldError message={fieldError(save.error, "nightlyRate")} />
+          </div>
+          <div>
+            <Label htmlFor="new-weekend-rate">Weekend rate (optional)</Label>
+            <MoneyInput
+              id="new-weekend-rate"
+              value={weekend}
+              currency={offer.currency}
+              invalid={Boolean(fieldError(save.error, "weekendRate"))}
+              onChange={setWeekend}
+            />
+            <FieldError message={fieldError(save.error, "weekendRate")} />
           </div>
           <div>
             <DateField
@@ -288,15 +288,12 @@ export function EditRateModal({
               floating
               value={keyDate(from)}
               minDate={parseDateKey(today)}
-              onChange={(value) => {
-                setFrom(toDateKey(value));
-                setErrors((prev) => ({ ...prev, from: undefined }));
-              }}
+              onChange={(value) => setFrom(toDateKey(value))}
               className="sm:w-full"
             />
-            <FieldError message={errors.from} />
+            <FieldError message={fieldError(save.error, "startDate")} />
           </div>
-          <div className="sm:col-span-2">
+          <div>
             <Label htmlFor="rate-reason">Reason (optional)</Label>
             <input
               id="rate-reason"
@@ -307,15 +304,19 @@ export function EditRateModal({
               placeholder="e.g. Seasonal operating costs"
               className={modalFieldClasses}
             />
+            <FieldError message={fieldError(save.error, "reason")} />
           </div>
         </div>
         <PreviewBox
           title="Schedule preview"
           rows={[
-            { label: "Current standard", value: formatNaira(current) },
+            {
+              label: "Current standard",
+              value: formatMoney(currentRate, offer.currency),
+            },
             {
               label: "New standard",
-              value: amount ? formatNaira(amount) : "—",
+              value: amount ? formatMoney(amount, offer.currency) : "—",
             },
             {
               label: "Effective from",
@@ -328,12 +329,21 @@ export function EditRateModal({
           The new rate applies to eligible new bookings from the selected stay
           night. Confirmed and held prices remain unchanged.
         </InfoNote>
+        <FormAlert error={save.error} />
       </div>
       <ModalFooter>
-        <ModalButton tone="secondary" onClick={onClose} disabled={pending}>
+        <ModalButton
+          tone="secondary"
+          onClick={onClose}
+          disabled={save.isPending}
+        >
           Cancel
         </ModalButton>
-        <ModalButton pending={pending} onClick={save}>
+        <ModalButton
+          pending={save.isPending}
+          disabled={!amount || !from}
+          onClick={() => save.mutate()}
+        >
           Save rate schedule
         </ModalButton>
       </ModalFooter>
@@ -342,80 +352,47 @@ export function EditRateModal({
 }
 
 export function StandardMinimumModal({
-  propertyId,
-  type,
-  minimums,
-  initialScope = "both",
+  offer,
+  current,
   onClose,
 }: {
-  propertyId: string;
-  type: TypeOption;
-  minimums: MinimumStay[];
-  initialScope?: RuleScope;
+  offer: Offer;
+  current: number | null;
   onClose: () => void;
 }) {
-  const account = useAccount();
-  const today = useToday() ?? toDateKey(new Date());
-  const currentFor = (scope: RuleScope) =>
-    standardMinimum(minimums, today, scopeChannels(scope)[0])?.nights ?? 1;
-  const [scope, setScope] = useState<RuleScope>(initialScope);
-  const [nights, setNights] = useState(String(currentFor(initialScope)));
-  const [from, setFrom] = useState<string | null>(today);
-  const [errors, setErrors] = useState<{ nights?: string; from?: string }>({});
-  const [pending, setPending] = useState(false);
+  const { propertyId } = useWorkspace();
+  const refresh = useRefreshPricing();
+  const [nights, setNights] = useState(String(current ?? 1));
   const count = Number(nights);
-  const valid = Number.isInteger(count) && count >= 1 && count <= 30;
+  const name = offerName(offer);
 
-  const save = async () => {
-    const next: typeof errors = {};
-    if (!valid) next.nights = "Enter a whole number of nights from 1 to 30.";
-    if (!from) next.from = "Choose when the rule starts.";
-    else if (from < today) next.from = "The start date can't be in the past.";
-    setErrors(next);
-    if (next.nights || next.from || !from) return;
-    setPending(true);
-    await wait(900);
-    saveStandardMinimum(propertyId, {
-      roomTypeId: type.id,
-      scope,
-      nights: count,
-      from,
-      createdBy: account.name,
-      createdAt: new Date().toISOString(),
-    });
-    toast({
-      title: "Minimum stay saved",
-      description: `${type.name} · ${nightsWord(count)} for ${scopeLabels[scope]} from ${dayLabel(from)}.`,
-      tone: "success",
-    });
-    onClose();
-  };
+  const save = useMutation({
+    mutationFn: () =>
+      inventoryApi.updateOfferBookingRules(propertyId, offer.id, {
+        minStayNights: count,
+      }),
+    onSuccess: async () => {
+      await refresh();
+      toast({
+        title: "Minimum stay saved",
+        description: `${name} · ${nightsWord(count)}.`,
+        tone: "success",
+      });
+      onClose();
+    },
+  });
 
   return (
     <Modal
       onClose={onClose}
-      busy={pending}
+      busy={save.isPending}
       size="lg"
       title="Edit standard minimum stay"
-      description="Use an offer-level default and optional explicit channel-specific rule."
+      description="The default minimum for this room type. Dated overrides take precedence."
     >
       <div className="flex flex-col gap-4 border-t border-line pt-4">
         <div className="grid gap-4 sm:grid-cols-2">
-          <ReadOnly label="Room type" value={type.name} />
-          <div>
-            <Label>Rule scope</Label>
-            <SelectMenu
-              floating
-              label="Rule scope"
-              value={scope}
-              options={scopeOptions}
-              onChange={(value) => {
-                setScope(value as RuleScope);
-                setNights(String(currentFor(value as RuleScope)));
-              }}
-              className={selectClasses}
-            />
-          </div>
+          <ReadOnly label="Room type" value={name} />
           <div>
             <Label required htmlFor="standard-minimum">
               Minimum consecutive nights
@@ -424,54 +401,48 @@ export function StandardMinimumModal({
               id="standard-minimum"
               type="number"
               min={1}
-              max={30}
+              required
               value={nights}
-              aria-invalid={Boolean(errors.nights) || undefined}
-              onChange={(event) => {
-                setNights(event.target.value);
-                setErrors((prev) => ({ ...prev, nights: undefined }));
-              }}
+              aria-invalid={
+                Boolean(fieldError(save.error, "minStayNights")) || undefined
+              }
+              onChange={(event) => setNights(event.target.value)}
               className={cn(modalFieldClasses, "aria-invalid:border-danger")}
             />
-            <FieldError message={errors.nights} />
-          </div>
-          <div>
-            <DateField
-              label="Effective from"
-              floating
-              value={keyDate(from)}
-              minDate={parseDateKey(today)}
-              onChange={(value) => {
-                setFrom(toDateKey(value));
-                setErrors((prev) => ({ ...prev, from: undefined }));
-              }}
-              className="sm:w-full"
-            />
-            <FieldError message={errors.from} />
+            <FieldError message={fieldError(save.error, "minStayNights")} />
           </div>
         </div>
         <PreviewBox
           title="Rule impact"
           rows={[
-            { label: "Scope", value: scopeShort[scope] },
+            { label: "Scope", value: "Direct + Marketplace" },
             {
               label: "Default minimum",
-              value: valid ? nightsWord(count) : "—",
+              value: count > 0 ? nightsWord(count) : "—",
             },
             { label: "Dated overrides", value: "Take precedence" },
             { label: "Existing terms", value: "Retained" },
           ]}
         />
         <InfoNote title="New booking validation">
-          Use the effective rule for the selected offer and arrival date. A
-          permitted scoped override may differ.
+          The room type minimum and the property booking rules are both checked
+          for every new booking.
         </InfoNote>
+        <FormAlert error={save.error} />
       </div>
       <ModalFooter>
-        <ModalButton tone="secondary" onClick={onClose} disabled={pending}>
+        <ModalButton
+          tone="secondary"
+          onClick={onClose}
+          disabled={save.isPending}
+        >
           Cancel
         </ModalButton>
-        <ModalButton pending={pending} onClick={save}>
+        <ModalButton
+          pending={save.isPending}
+          disabled={!nights}
+          onClick={() => save.mutate()}
+        >
           Save minimum stay
         </ModalButton>
       </ModalFooter>
@@ -480,129 +451,66 @@ export function StandardMinimumModal({
 }
 
 export function OverrideModal({
-  propertyId,
-  type,
-  minimums,
-  overrides,
-  initial,
+  offer,
+  standardMinimum,
+  today,
   onClose,
-  onSaved,
 }: {
-  propertyId: string;
-  type: TypeOption;
-  minimums: MinimumStay[];
-  overrides: MinimumOverride[];
-  initial?: OverrideDraft;
+  offer: Offer;
+  standardMinimum: number | null;
+  today: string;
   onClose: () => void;
-  onSaved?: () => void;
 }) {
   const router = useRouter();
-  const account = useAccount();
-  const today = useToday() ?? toDateKey(new Date());
-  const [scope, setScope] = useState<RuleScope>(
-    initial?.scope ?? "marketplace",
-  );
-  const [from, setFrom] = useState<string | null>(initial?.from ?? null);
-  const [to, setTo] = useState<string | null>(initial?.to ?? null);
-  const [nights, setNights] = useState(String(initial?.nights ?? 2));
-  const [name, setName] = useState(initial?.name ?? "");
-  const [errors, setErrors] = useState<{
-    from?: string;
-    to?: string;
-    nights?: string;
-  }>({});
-  const [pending, setPending] = useState(false);
+  const { propertyId, routeKey } = useWorkspace();
+  const refresh = useRefreshPricing();
+  const [from, setFrom] = useState<string | null>(null);
+  const [to, setTo] = useState<string | null>(null);
+  const [nights, setNights] = useState("2");
+  const [reason, setReason] = useState("");
   const count = Number(nights);
-  const valid = Number.isInteger(count) && count >= 1 && count <= 30;
-  const editing = initial?.editing;
-  const hrefs = pricingHrefs(propertyId, type.id);
-  const channels = scopeChannels(scope);
-  const standardText = (() => {
-    const date = from ?? today;
-    const values = channels.map(
-      (channel) => standardMinimum(minimums, date, channel)?.nights ?? 1,
-    );
-    return values.every((value) => value === values[0])
-      ? nightsWord(values[0])
-      : channels
-          .map((channel, index) => `${channelTitles[channel]} ${values[index]}`)
-          .join(" · ");
-  })();
-  const other =
-    scope === "both" ? null : scope === "direct" ? "marketplace" : "direct";
+  const name = offerName(offer);
 
-  const save = async () => {
-    const next: typeof errors = {};
-    if (!from) next.from = "Choose the first arrival date.";
-    else if (from < today)
-      next.from = "The first arrival date can't be in the past.";
-    if (!to) next.to = "Choose the last arrival date.";
-    else if (from && to < from)
-      next.to = "The last arrival date must be on or after the first.";
-    if (!valid) next.nights = "Enter a whole number of nights from 1 to 30.";
-    else if (
-      from &&
-      channels.every(
-        (channel) =>
-          (standardMinimum(minimums, from, channel)?.nights ?? 1) === count,
-      )
-    )
-      next.nights = `This matches the standard minimum of ${nightsWord(count)}.`;
-    setErrors(next);
-    if (next.from || next.to || next.nights || !from || !to) return;
-    const draft: OverrideDraft = {
-      roomTypeId: type.id,
-      name: name.trim() || "Dated minimum",
-      scope,
-      from,
-      to,
-      nights: count,
-      editing,
-    };
-    setPending(true);
-    await wait(900);
-    if (overrideConflicts(draft, overrides, editing).length) {
-      setOverrideDraft(propertyId, draft);
+  const save = useMutation({
+    mutationFn: () =>
+      inventoryApi.addRestriction(propertyId, {
+        offerId: offer.id,
+        kind: "MIN_STAY",
+        startDate: from!,
+        endDate: shiftDay(to!, 1),
+        nights: count,
+        reason: reason.trim(),
+      }),
+    onSuccess: async (result) => {
+      await refresh();
+      toast({
+        title: "Override saved",
+        description: `${nightsWord(count)} for arrivals ${rangesLabel(
+          datesBetween(from!, shiftDay(to!, 1)),
+        )}.`,
+        tone: "success",
+      });
       onClose();
-      router.push(hrefs.overlaps);
-      return;
-    }
-    onSaved?.();
-    const reference = saveOverride(propertyId, today, draft, account.name);
-    setOverrideDraft(propertyId, null);
-    toast({
-      title: editing ? "Override updated" : "Override saved",
-      description: `${reference} · ${nightsWord(count)} for ${scopeShort[scope]} arrivals ${rangesLabel(datesBetween(from, shiftDay(to, 1)))}.`,
-      tone: "success",
-    });
-    onClose();
-    router.push(hrefs.override(reference));
-  };
+      const id = createdId(result);
+      const hrefs = pricingHrefs(routeKey, offer.id);
+      router.push(id ? hrefs.override(id) : hrefs.type);
+    },
+  });
 
-  const failing = valid && count > 1 ? count - 1 : 0;
+  const failing = count > 1 ? count - 1 : 0;
 
   return (
     <Modal
       onClose={onClose}
-      busy={pending}
+      busy={save.isPending}
       size="lg"
-      title={editing ? "Edit dated minimum stay" : "Add dated minimum stay"}
+      title="Add dated minimum stay"
       description="The override is selected by arrival date, not by any crossed stay night."
     >
       <div className="flex flex-col gap-4 border-t border-line pt-4">
         <div className="grid gap-4 sm:grid-cols-2">
-          <ReadOnly required label="Room type" value={type.name} />
-          <div>
-            <Label required>Scope</Label>
-            <SelectMenu
-              floating
-              label="Scope"
-              value={scope}
-              options={overrideScopeOptions}
-              onChange={(value) => setScope(value as RuleScope)}
-              className={selectClasses}
-            />
-          </div>
+          <ReadOnly required label="Room type" value={name} />
+          <ReadOnly label="Scope" value="Direct + Marketplace" />
           <div>
             <DateField
               label="First affected arrival date"
@@ -614,11 +522,10 @@ export function OverrideModal({
                 const key = toDateKey(value);
                 setFrom(key);
                 if (to && to < key) setTo(key);
-                setErrors((prev) => ({ ...prev, from: undefined }));
               }}
               className="sm:w-full"
             />
-            <FieldError message={errors.from} />
+            <FieldError message={fieldError(save.error, "startDate")} />
           </div>
           <div>
             <DateField
@@ -628,13 +535,10 @@ export function OverrideModal({
               value={keyDate(to)}
               rangeStart={keyDate(from)}
               minDate={keyDate(from) ?? parseDateKey(today)}
-              onChange={(value) => {
-                setTo(toDateKey(value));
-                setErrors((prev) => ({ ...prev, to: undefined }));
-              }}
+              onChange={(value) => setTo(toDateKey(value))}
               className="sm:w-full"
             />
-            <FieldError message={errors.to} />
+            <FieldError message={fieldError(save.error, "endDate")} />
           </div>
           <div>
             <Label required htmlFor="override-nights">
@@ -644,49 +548,52 @@ export function OverrideModal({
               id="override-nights"
               type="number"
               min={1}
-              max={30}
+              required
               value={nights}
-              aria-invalid={Boolean(errors.nights) || undefined}
-              onChange={(event) => {
-                setNights(event.target.value);
-                setErrors((prev) => ({ ...prev, nights: undefined }));
-              }}
+              aria-invalid={
+                Boolean(fieldError(save.error, "nights")) || undefined
+              }
+              onChange={(event) => setNights(event.target.value)}
               className={cn(modalFieldClasses, "aria-invalid:border-danger")}
             />
-            <FieldError message={errors.nights} />
+            <FieldError message={fieldError(save.error, "nights")} />
           </div>
           <div>
-            <Label htmlFor="override-name">Rule name (optional)</Label>
+            <Label required htmlFor="override-reason">
+              Reason
+            </Label>
             <input
-              id="override-name"
+              id="override-reason"
               type="text"
-              value={name}
-              maxLength={60}
-              onChange={(event) => setName(event.target.value)}
+              value={reason}
+              maxLength={120}
+              required
+              onChange={(event) => setReason(event.target.value)}
               placeholder="e.g. Festive minimum"
               className={modalFieldClasses}
             />
+            <FieldError message={fieldError(save.error, "reason")} />
           </div>
         </div>
         <PreviewBox
           title="Rule preview"
           rows={[
-            { label: "Standard minimum", value: standardText },
+            {
+              label: "Standard minimum",
+              value: standardMinimum ? nightsWord(standardMinimum) : "—",
+            },
             {
               label: "Override minimum",
-              value: valid ? nightsWord(count) : "—",
+              value: count > 0 ? nightsWord(count) : "—",
             },
-            { label: "Scope", value: scopeShort[scope] },
-            ...(other
-              ? [{ label: channelTitles[other], value: "Unchanged" }]
-              : []),
+            { label: "Scope", value: "Direct + Marketplace" },
           ]}
         />
         <InfoNote title="Arrival-date basis">
-          {from && valid ? (
+          {from && count > 0 ? (
             <>
               {failing
-                ? `An arrival on ${dayLabel(from)} with only ${countWord(failing).toLowerCase()} ${failing === 1 ? "night" : "nights"} fails the rule; `
+                ? `An arrival on ${dayLabel(from)} with only ${nightsWord(failing)} fails the rule; `
                 : `Arrivals from ${dayLabel(from)} need at least one night; `}
               arrival on {dayLabel(shiftDay(from, -1))} uses the standard rule
               unless another applies.
@@ -695,12 +602,21 @@ export function OverrideModal({
             "The minimum applies to arrivals on the selected dates. Arrivals outside them use the standard rule unless another applies."
           )}
         </InfoNote>
+        <FormAlert error={save.error} />
       </div>
       <ModalFooter>
-        <ModalButton tone="secondary" onClick={onClose} disabled={pending}>
+        <ModalButton
+          tone="secondary"
+          onClick={onClose}
+          disabled={save.isPending}
+        >
           Cancel
         </ModalButton>
-        <ModalButton pending={pending} onClick={save}>
+        <ModalButton
+          pending={save.isPending}
+          disabled={!from || !to || !nights || !reason.trim()}
+          onClick={() => save.mutate()}
+        >
           Save override
         </ModalButton>
       </ModalFooter>
@@ -712,212 +628,215 @@ type SpecialStep = "form" | "conflict" | "review";
 
 const tableHead = "bg-canvas text-xs text-ink-muted";
 
+function liveSpecials(schedules: RateSchedule[], today: string, skip?: string) {
+  return schedules.filter(
+    (item) =>
+      item.kind === "SPECIAL" &&
+      item.id !== skip &&
+      ["scheduled", "effective"].includes(scheduleStatus(item, today)),
+  );
+}
+
+function ReviewTable({
+  offerId,
+  nights,
+  amount,
+  currency,
+}: {
+  offerId: string;
+  nights: string[];
+  amount: number;
+  currency: string;
+}) {
+  const { propertyId } = useWorkspace();
+  const first = nights[0];
+  const last = shiftDay(nights.at(-1)!, 1);
+  const calendar = useQuery({
+    queryKey: rateKeys.calendar(propertyId, first, last, offerId),
+    queryFn: () => ratesApi.calendar(propertyId, first, last, offerId),
+  });
+  if (calendar.isPending) return <PageSpinner />;
+  if (calendar.error) return <FormAlert error={calendar.error} />;
+  const days = new Map(
+    (calendar.data.find((row) => row.offerId === offerId)?.days ?? []).map(
+      (day) => [day.date, day],
+    ),
+  );
+  return (
+    <div className="mt-3 overflow-x-auto">
+      <table className="w-full min-w-[440px] text-left text-[13px]">
+        <thead>
+          <tr className={tableHead}>
+            <th scope="col" className="rounded-l-lg px-3 py-2.5 font-semibold">
+              Stay night
+            </th>
+            <th scope="col" className="px-3 py-2.5 font-semibold">
+              Before
+            </th>
+            <th scope="col" className="rounded-r-lg px-3 py-2.5 font-semibold">
+              After
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {nights.map((night) => {
+            const day = days.get(night);
+            const special = day?.source.kind === "SPECIAL_RATE";
+            return (
+              <tr key={night} className="border-b border-line">
+                <td className="px-3 py-3 font-semibold text-ink">
+                  {dayLabel(night)}
+                </td>
+                <td className="px-3 py-3 text-ink">
+                  {day
+                    ? `${formatMoney(day.baseAmount, currency)} · ${day.source.name ?? (special ? "Special rate" : "Standard rate")}`
+                    : "—"}
+                </td>
+                <td className="px-3 py-3 text-ink">
+                  {`${formatMoney(amount, currency)} · ${special ? "Replaced" : "New special"}`}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 export function SpecialRateModal({
-  propertyId,
-  types,
-  initialTypeId,
-  specials,
-  standards,
+  offers,
+  initialOfferId,
+  today,
   editing,
   onClose,
 }: {
-  propertyId: string;
-  types: TypeOption[];
-  initialTypeId: string;
-  specials: SpecialRate[];
-  standards: StandardRate[];
-  editing?: SpecialRate;
+  offers: Offer[];
+  initialOfferId: string;
+  today: string;
+  editing?: RateSchedule;
   onClose: () => void;
 }) {
   const router = useRouter();
-  const account = useAccount();
-  const today = useToday() ?? toDateKey(new Date());
-  const [typeId, setTypeId] = useState(editing?.roomTypeId ?? initialTypeId);
+  const { propertyId, routeKey } = useWorkspace();
+  const refresh = useRefreshPricing();
+  const [typeId, setTypeId] = useState(editing?.offerId ?? initialOfferId);
   const [name, setName] = useState(editing?.name ?? "");
-  const [from, setFrom] = useState<string | null>(editing?.from ?? null);
-  const [until, setUntil] = useState<string | null>(editing?.until ?? null);
+  const [from, setFrom] = useState<string | null>(
+    editing ? (editing.startDate < today ? today : editing.startDate) : null,
+  );
+  const [until, setUntil] = useState<string | null>(
+    editing?.endDate ? shiftDay(editing.endDate, 1) : null,
+  );
   const [mode, setMode] = useState<"selected" | "every">(
-    editing && !editing.weekdays ? "every" : "selected",
+    editing && !editing.weekdays?.length ? "every" : "selected",
   );
   const [weekdays, setWeekdays] = useState<number[]>(
-    editing?.weekdays ?? [5, 6],
+    editing?.weekdays?.length ? editing.weekdays : [5, 6],
   );
-  const [amount, setAmount] = useState<number | null>(editing?.amount ?? null);
-  const [errors, setErrors] = useState<{
-    name?: string;
-    from?: string;
-    until?: string;
-    days?: string;
-    amount?: string;
-  }>({});
+  const [amount, setAmount] = useState<number | null>(
+    editing ? Number(editing.nightlyRate) : null,
+  );
+  const [reason, setReason] = useState("");
   const [step, setStep] = useState<SpecialStep>("form");
-  const [pending, setPending] = useState(false);
+  const ended = useRef(false);
+  const schedules = useSchedules(typeId);
 
-  const type = types.find((item) => item.id === typeId) ?? types[0];
-  const typeSpecials = specials.filter((item) => item.roomTypeId === typeId);
-  const typeStandards = standards.filter((item) => item.roomTypeId === typeId);
+  const offer = offers.find((item) => item.id === typeId) ?? offers[0];
+  const currency = offer?.currency ?? "NGN";
+  const typeName = offer ? offerName(offer) : "";
   const rateName = name.trim() || "Special rate";
   const draft =
     from && until && until > from
       ? {
-          from,
-          until,
+          startDate: from,
+          endDate: shiftDay(until, -1),
           weekdays: mode === "every" ? null : weekdays,
-          excluded: [] as string[],
         }
       : null;
   const nights = draft
-    ? specialNights({ ...draft } as SpecialRate).filter((key) => key >= today)
+    ? scheduleNights(draft).filter((key) => key >= today)
     : [];
-  const conflicts = specialConflicts(nights, typeSpecials, editing?.reference);
+  const conflicts = liveSpecials(schedules.data ?? [], today, editing?.id)
+    .map((special) => ({
+      special,
+      nights: scheduleNights(special).filter((night) => nights.includes(night)),
+    }))
+    .filter((item) => item.nights.length > 0);
   const conflictNights = conflicts.flatMap((item) => item.nights);
   const freshNights = nights.filter((night) => !conflictNights.includes(night));
   const first = conflicts[0]?.special;
 
-  const clear = (field: keyof typeof errors) =>
-    setErrors((prev) => ({ ...prev, [field]: undefined }));
+  const apply = useMutation({
+    mutationFn: async () => {
+      if (editing && !ended.current) {
+        await ratesApi.endSchedule(propertyId, editing.id, reason.trim());
+        ended.current = true;
+      }
+      return ratesApi.createSchedule(propertyId, {
+        offerId: typeId,
+        kind: "SPECIAL",
+        name: rateName,
+        nightlyRate: amount!,
+        startDate: from!,
+        endDate: shiftDay(until!, -1),
+        weekdays: mode === "every" ? [] : [...weekdays].sort(),
+        reason: reason.trim() || undefined,
+        replaceOverlapping: conflicts.length > 0,
+      });
+    },
+    onSuccess: async (result) => {
+      await refresh();
+      toast({
+        title: conflicts.length
+          ? "Special rate replaced"
+          : editing
+            ? "Special rate updated"
+            : "Special rate saved",
+        description: `${rateName} · ${formatMoney(amount, currency)} per night on ${nightsList(nights)}.`,
+        tone: "success",
+      });
+      onClose();
+      const id = createdId(result);
+      const hrefs = pricingHrefs(routeKey, typeId);
+      router.push(id ? hrefs.special(id) : hrefs.type);
+    },
+    onError: () => setStep("form"),
+  });
 
   const check = () => {
-    const next: typeof errors = {};
-    if (!name.trim()) next.name = "Enter a rate name.";
-    if (!from) next.from = "Choose the first affected night.";
-    else if (from < today && from !== editing?.from)
-      next.from = "The first affected night can't be in the past.";
-    if (!until) next.until = "Choose the first night after the rate.";
-    else if (from && until <= from)
-      next.until = "Choose a date after the first affected night.";
-    if (mode === "selected" && !weekdays.length)
-      next.days = "Select at least one weekday.";
-    else if (draft && !nights.length && !next.from)
-      next.days = "No stay nights in this range match the selected weekdays.";
-    if (!amount) next.amount = "Enter the nightly rate.";
-    setErrors(next);
-    if (Object.values(next).some(Boolean)) return;
     if (conflicts.length) setStep("conflict");
-    else void apply();
-  };
-
-  const apply = async () => {
-    if (!from || !until || !amount) return;
-    setPending(true);
-    await wait(900);
-    const reference = saveSpecialRate(
-      propertyId,
-      today,
-      {
-        roomTypeId: typeId,
-        name: rateName,
-        from,
-        until,
-        weekdays: mode === "every" ? null : [...weekdays].sort(),
-        amount,
-        createdBy: editing?.createdBy ?? account.name,
-        createdAt: editing?.createdAt ?? new Date().toISOString(),
-      },
-      editing?.reference,
-    );
-    if (conflicts.length)
-      excludeSpecialNights(
-        propertyId,
-        today,
-        conflicts.map((item) => ({
-          reference: item.special.reference,
-          nights: item.nights,
-        })),
-        reference,
-      );
-    toast({
-      title: conflicts.length
-        ? "Special rate replaced"
-        : editing
-          ? "Special rate updated"
-          : "Special rate saved",
-      description: `${rateName} · ${formatNaira(amount)} per night on ${nightsList(nights)}.`,
-      tone: "success",
-    });
-    onClose();
-    router.push(pricingHrefs(propertyId, typeId).special(reference));
+    else apply.mutate();
   };
 
   const title = editing ? "Edit special rate" : "Add special rate";
+  const pending = apply.isPending;
 
-  if (step === "review" && amount) {
-    const reviewNights = [
-      ...new Set([
-        ...nights,
-        ...conflicts.flatMap((item) => specialNights(item.special)),
-      ]),
-    ].sort();
+  if (step === "review" && amount && nights.length) {
+    const reviewNights = [...new Set(nights)].sort();
     return (
       <Modal
         onClose={onClose}
         busy={pending}
         size="lg"
         title="Review special-rate replacement"
-        description={`${type.name} · Direct and Marketplace`}
+        description={`${typeName} · Direct and Marketplace`}
       >
         <div className="border-t border-line pt-4">
           <p className="text-[15px] font-bold text-ink">
             Nightly rates after saving
           </p>
-          <div className="mt-3 overflow-x-auto">
-            <table className="w-full min-w-[440px] text-left text-[13px]">
-              <thead>
-                <tr className={tableHead}>
-                  <th
-                    scope="col"
-                    className="rounded-l-lg px-3 py-2.5 font-semibold"
-                  >
-                    Stay night
-                  </th>
-                  <th scope="col" className="px-3 py-2.5 font-semibold">
-                    Before
-                  </th>
-                  <th
-                    scope="col"
-                    className="rounded-r-lg px-3 py-2.5 font-semibold"
-                  >
-                    After
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {reviewNights.map((night) => {
-                  const special = specialOn(
-                    typeSpecials.filter(
-                      (item) => item.reference !== editing?.reference,
-                    ),
-                    night,
-                  );
-                  const standard =
-                    currentStandard(typeStandards, night)?.amount ?? 0;
-                  const covered = nights.includes(night);
-                  return (
-                    <tr key={night} className="border-b border-line">
-                      <td className="px-3 py-3 font-semibold text-ink">
-                        {dayLabel(night)}
-                      </td>
-                      <td className="px-3 py-3 text-ink">
-                        {special
-                          ? `${formatNaira(special.amount)} · ${special.name}`
-                          : `${formatNaira(standard)} · Standard rate`}
-                      </td>
-                      <td className="px-3 py-3 text-ink">
-                        {covered
-                          ? `${formatNaira(amount)} · ${special ? "Replaced" : "New special"}`
-                          : `${formatNaira(special?.amount ?? standard)} · Kept`}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          <ReviewTable
+            offerId={typeId}
+            nights={reviewNights}
+            amount={amount}
+            currency={currency}
+          />
           <div className="mt-5">
             <InfoNote title="Applies to new eligible bookings">
               <p>
                 The existing special is replaced for{" "}
-                {nightsList(conflictNights)} only.
+                {nightsList(conflictNights)}.
                 {freshNights.length
                   ? ` The new special also covers ${nightsList(freshNights)}.`
                   : null}
@@ -925,6 +844,7 @@ export function SpecialRateModal({
               <p>Confirmed bookings and valid holds keep their prices.</p>
             </InfoNote>
           </div>
+          <FormAlert error={apply.error} className="mt-4" />
         </div>
         <ModalFooter>
           <ModalButton
@@ -934,7 +854,7 @@ export function SpecialRateModal({
           >
             Back
           </ModalButton>
-          <ModalButton pending={pending} onClick={apply}>
+          <ModalButton pending={pending} onClick={() => apply.mutate()}>
             Apply replacement
           </ModalButton>
         </ModalFooter>
@@ -956,49 +876,14 @@ export function SpecialRateModal({
             {conflicts
               .map(
                 (item) =>
-                  `${item.special.name} already covers ${nightsList(item.nights)}.`,
+                  `${item.special.name ?? "A special rate"} already covers ${nightsList(item.nights)}.`,
               )
               .join(" ")}{" "}
             The new rate has not been saved.
           </InfoNote>
           <div className="grid gap-4 sm:grid-cols-2">
-            <ReadOnly required label="Room type" value={type.name} />
+            <ReadOnly required label="Room type" value={typeName} />
             <ReadOnly label="Rate name" value={rateName} />
-          </div>
-          <div>
-            <p className="text-[15px] font-bold text-ink">Stay dates</p>
-            <div className="mt-2 grid gap-4 sm:grid-cols-2">
-              <ReadOnly
-                required
-                label="First affected night"
-                value={`${dayLabel(from)} ${from.slice(0, 4)}`}
-              />
-              <ReadOnly
-                required
-                label="First night after the rate"
-                value={`${dayLabel(until)} ${until.slice(0, 4)}`}
-              />
-              <ReadOnly
-                label="Applicable days"
-                value={
-                  mode === "every"
-                    ? "Every night in range"
-                    : `Selected weekdays · ${[1, 2, 3, 4, 5, 6, 0]
-                        .filter((day) => weekdays.includes(day))
-                        .map(
-                          (day) =>
-                            weekdayChips.find((chip) => chip.day === day)
-                              ?.label,
-                        )
-                        .join(", ")}`
-                }
-              />
-              <ReadOnly
-                required
-                label="Nightly rate"
-                value={formatNaira(amount)}
-              />
-            </div>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full min-w-[440px] text-left text-[13px]">
@@ -1023,15 +908,15 @@ export function SpecialRateModal({
               </thead>
               <tbody>
                 {conflicts.map(({ special }) => (
-                  <tr key={special.reference} className="border-b border-line">
+                  <tr key={special.id} className="border-b border-line">
                     <td className="px-3 py-3 font-semibold text-ink">
-                      Existing · {special.name}
+                      Existing · {special.name ?? "Special rate"}
                     </td>
                     <td className="px-3 py-3 text-ink">
-                      {rangesLabel(specialNights(special))}
+                      {rangesLabel(scheduleNights(special))}
                     </td>
                     <td className="px-3 py-3 text-ink">
-                      {formatNaira(special.amount)}
+                      {formatMoney(special.nightlyRate, currency)}
                     </td>
                   </tr>
                 ))}
@@ -1040,7 +925,9 @@ export function SpecialRateModal({
                     New · {rateName}
                   </td>
                   <td className="px-3 py-3 text-ink">{rangesLabel(nights)}</td>
-                  <td className="px-3 py-3 text-ink">{formatNaira(amount)}</td>
+                  <td className="px-3 py-3 text-ink">
+                    {formatMoney(amount, currency)}
+                  </td>
                 </tr>
               </tbody>
             </table>
@@ -1051,7 +938,7 @@ export function SpecialRateModal({
                 Applies to Direct and Marketplace
               </p>
               <Link
-                href={pricingHrefs(propertyId, typeId).special(first.reference)}
+                href={pricingHrefs(routeKey, typeId).special(first.id)}
                 className={linkClasses}
               >
                 View current special rate
@@ -1059,9 +946,8 @@ export function SpecialRateModal({
               </Link>
             </div>
             <p className="mt-1 text-xs text-ink-muted">
-              A replacement only changes the overlapping future{" "}
-              {conflictNights.length === 1 ? "night" : "nights"}. Other nights
-              and agreed prices are preserved.
+              Saving ends the overlapping special rate. Agreed prices are
+              preserved.
             </p>
           </div>
         </div>
@@ -1077,14 +963,12 @@ export function SpecialRateModal({
     );
   }
 
-  const toggleDay = (day: number) => {
+  const toggleDay = (day: number) =>
     setWeekdays((current) =>
       current.includes(day)
         ? current.filter((item) => item !== day)
         : [...current, day],
     );
-    clear("days");
-  };
 
   return (
     <Modal
@@ -1097,7 +981,7 @@ export function SpecialRateModal({
       <div className="flex flex-col gap-4 border-t border-line pt-4">
         <div className="grid gap-4 sm:grid-cols-2">
           {editing ? (
-            <ReadOnly required label="Room type" value={type.name} />
+            <ReadOnly required label="Room type" value={typeName} />
           ) : (
             <div>
               <Label required>Room type</Label>
@@ -1105,9 +989,9 @@ export function SpecialRateModal({
                 floating
                 label="Room type"
                 value={typeId}
-                options={types.map((item) => ({
+                options={offers.map((item) => ({
                   value: item.id,
-                  label: item.name,
+                  label: offerName(item),
                 }))}
                 onChange={setTypeId}
                 className={selectClasses}
@@ -1115,21 +999,20 @@ export function SpecialRateModal({
             </div>
           )}
           <div>
-            <Label htmlFor="special-name">Rate name</Label>
+            <Label required htmlFor="special-name">
+              Rate name
+            </Label>
             <input
               id="special-name"
               type="text"
               value={name}
               maxLength={60}
-              aria-invalid={Boolean(errors.name) || undefined}
-              onChange={(event) => {
-                setName(event.target.value);
-                clear("name");
-              }}
+              required
+              onChange={(event) => setName(event.target.value)}
               placeholder="e.g. Weekend special"
-              className={cn(modalFieldClasses, "aria-invalid:border-danger")}
+              className={modalFieldClasses}
             />
-            <FieldError message={errors.name} />
+            <FieldError message={fieldError(apply.error, "name")} />
           </div>
         </div>
         <div>
@@ -1146,12 +1029,10 @@ export function SpecialRateModal({
                   const key = toDateKey(value);
                   setFrom(key);
                   if (until && until <= key) setUntil(shiftDay(key, 1));
-                  clear("from");
-                  clear("days");
                 }}
                 className="sm:w-full"
               />
-              <FieldError message={errors.from} />
+              <FieldError message={fieldError(apply.error, "startDate")} />
             </div>
             <div>
               <DateField
@@ -1163,14 +1044,10 @@ export function SpecialRateModal({
                 minDate={
                   from ? parseDateKey(shiftDay(from, 1)) : parseDateKey(today)
                 }
-                onChange={(value) => {
-                  setUntil(toDateKey(value));
-                  clear("until");
-                  clear("days");
-                }}
+                onChange={(value) => setUntil(toDateKey(value))}
                 className="sm:w-full"
               />
-              <FieldError message={errors.until} />
+              <FieldError message={fieldError(apply.error, "endDate")} />
             </div>
           </div>
         </div>
@@ -1197,10 +1074,7 @@ export function SpecialRateModal({
                   name="special-days"
                   value={value}
                   checked={mode === value}
-                  onChange={() => {
-                    setMode(value);
-                    clear("days");
-                  }}
+                  onChange={() => setMode(value)}
                   className="size-4 accent-brand-500"
                 />
                 {label}
@@ -1236,7 +1110,7 @@ export function SpecialRateModal({
               })}
             </div>
           ) : null}
-          <FieldError message={errors.days} />
+          <FieldError message={fieldError(apply.error, "weekdays")} />
         </fieldset>
         <div className="grid gap-4 sm:grid-cols-2">
           <div>
@@ -1246,20 +1120,35 @@ export function SpecialRateModal({
             <MoneyInput
               id="special-amount"
               value={amount}
-              invalid={Boolean(errors.amount)}
-              onChange={(value) => {
-                setAmount(value);
-                clear("amount");
-              }}
+              currency={currency}
+              invalid={Boolean(fieldError(apply.error, "nightlyRate"))}
+              onChange={setAmount}
             />
-            <FieldError message={errors.amount} />
+            <FieldError message={fieldError(apply.error, "nightlyRate")} />
           </div>
           <ReadOnly label="Applies to" value="Direct + Marketplace" />
+          {editing ? (
+            <div className="sm:col-span-2">
+              <Label required htmlFor="special-reason">
+                Reason for change
+              </Label>
+              <input
+                id="special-reason"
+                type="text"
+                value={reason}
+                maxLength={120}
+                required
+                onChange={(event) => setReason(event.target.value)}
+                className={modalFieldClasses}
+              />
+              <FieldError message={fieldError(apply.error, "reason")} />
+            </div>
+          ) : null}
         </div>
         <InfoNote
           title={
             nights.length && amount
-              ? `Rate preview · ${nightsList(nights)} · ${formatNaira(amount)} per night`
+              ? `Rate preview · ${nightsList(nights)} · ${formatMoney(amount, currency)} per night`
               : "Rate preview"
           }
         >
@@ -1268,16 +1157,30 @@ export function SpecialRateModal({
             rate on matching nights.
           </p>
           <p>
-            The dates are checked for overlaps when you save. Confirmed bookings
-            and valid holds keep their prices.
+            {editing
+              ? "Saving ends this special rate and schedules the updated one. Confirmed bookings and valid holds keep their prices."
+              : "The dates are checked for overlaps when you save. Confirmed bookings and valid holds keep their prices."}
           </p>
         </InfoNote>
+        <FormAlert error={apply.error} />
       </div>
       <ModalFooter>
         <ModalButton tone="secondary" onClick={onClose} disabled={pending}>
           Cancel
         </ModalButton>
-        <ModalButton pending={pending} onClick={check}>
+        <ModalButton
+          pending={pending}
+          disabled={
+            !name.trim() ||
+            !from ||
+            !until ||
+            !amount ||
+            (mode === "selected" && !weekdays.length) ||
+            (Boolean(editing) && !reason.trim()) ||
+            schedules.isPending
+          }
+          onClick={check}
+        >
           {editing ? "Save changes" : "Save special rate"}
         </ModalButton>
       </ModalFooter>

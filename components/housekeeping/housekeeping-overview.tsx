@@ -10,50 +10,35 @@ import {
   BrushCleaning,
   CheckCircle2,
 } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
 import { buttonClasses } from "@/components/ui/button";
+import { LoadError } from "@/components/ui/load-error";
+import { PageSpinner } from "@/components/ui/page-spinner";
 import {
   RoomWorkflowDialog,
   type RoomWorkflowAction,
 } from "@/components/housekeeping/room-workflow-dialog";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import type { SpaceCondition } from "@/lib/api/inventory";
 import {
-  housekeepingMockActivities,
-  type RoomAssessmentCondition,
-} from "@/lib/data/housekeeping";
-import { useCleaningTeam } from "@/components/housekeeping/use-cleaning-team";
-import {
-  createRoomActivity,
-  saveRoomInventory,
-  type HousekeepingCondition,
-  type RoomInventoryRecord,
-} from "@/lib/data/room-inventory";
-import { useRoomInventory } from "@/components/rooms-inventory/use-room-inventory";
+  housekeepingApi,
+  housekeepingKeys,
+  toHkEvent,
+  toHkRoom,
+  type HkEvent,
+  type HkRoom,
+} from "@/lib/api/operations";
 import { cn } from "@/lib/utils/cn";
+import { conditionLabel, formatActivityDate } from "./hk-shared";
 
-type AttentionRoom = {
-  number: string;
-  roomType: string;
-  condition: HousekeepingCondition;
-  assigned: boolean;
-  blocked: boolean;
+const conditionStyles: Record<SpaceCondition, string> = {
+  NOT_ASSESSED: "bg-canvas text-ink-muted",
+  DIRTY: "bg-amber-50 text-amber-800",
+  CLEAN: "bg-brand-50 text-brand-700",
+  READY: "bg-success-50 text-success",
 };
 
-const conditionStyles: Record<RoomAssessmentCondition, string> = {
-  "Not assessed": "bg-canvas text-ink-muted",
-  Dirty: "bg-amber-50 text-amber-800",
-  Clean: "bg-brand-50 text-brand-700",
-  Ready: "bg-success-50 text-success",
-};
-
-function formatActivityDate(value: string) {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat("en", {
-    day: "numeric",
-    month: "short",
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(date);
-}
+const assessmentQuery = { page: 1, pageSize: 5 };
 
 function EmptyState({
   title,
@@ -141,7 +126,9 @@ function RoomStatusCard({
           }}
         >
           <div className="flex size-[76px] flex-col items-center justify-center rounded-full bg-surface">
-            <span className="text-lg leading-5 font-bold text-ink">{total}</span>
+            <span className="text-lg leading-5 font-bold text-ink">
+              {total}
+            </span>
             <span className="text-[10px] text-ink-muted">Rooms</span>
           </div>
         </div>
@@ -166,125 +153,74 @@ function RoomStatusCard({
   );
 }
 
-export function HousekeepingOverview({ propertyId }: { propertyId: string }) {
-  const roomsHref = `/properties/${propertyId}/rooms`;
-  const teamHref = `/properties/${propertyId}/housekeeping/cleaners`;
-  const queueHref = `/properties/${propertyId}/housekeeping/cleaning-queue`;
-  const historyHref = `/properties/${propertyId}/housekeeping/history`;
-  const assessmentHref = `/properties/${propertyId}/housekeeping/assessment`;
-  const rooms = useRoomInventory(propertyId);
-  const cleaners = useCleaningTeam(propertyId).map((cleaner) => ({
-    name: cleaner.name,
-    active: cleaner.status === "Active",
-  }));
-  const [activeWorkflowRoom, setActiveWorkflowRoom] =
-    useState<RoomInventoryRecord | null>(null);
+export function HousekeepingOverview() {
+  const { propertyId, routeKey, can } = useWorkspace();
+  const roomsHref = `/properties/${routeKey}/rooms`;
+  const teamHref = `/properties/${routeKey}/housekeeping/cleaners`;
+  const queueHref = `/properties/${routeKey}/housekeeping/cleaning-queue`;
+  const historyHref = `/properties/${routeKey}/housekeeping/history`;
+  const assessmentHref = `/properties/${routeKey}/housekeeping/assessment`;
+  const canWrite = can("housekeeping.write");
+  const overview = useQuery({
+    queryKey: housekeepingKeys.overview(propertyId),
+    queryFn: () => housekeepingApi.overview(propertyId),
+  });
+  const notAssessed = Number(overview.data?.totals?.notAssessed ?? 0);
+  const assessments = useQuery({
+    queryKey: housekeepingKeys.assessments(propertyId, assessmentQuery),
+    queryFn: () => housekeepingApi.assessments(propertyId, assessmentQuery),
+    enabled: notAssessed > 0,
+  });
+  const [activeWorkflowRoom, setActiveWorkflowRoom] = useState<HkRoom | null>(
+    null,
+  );
   const [workflowAction, setWorkflowAction] =
     useState<RoomWorkflowAction | null>(null);
-  const assessmentRooms = rooms.filter((room) => room.condition === null);
+
+  if (overview.isPending || (notAssessed > 0 && assessments.isPending))
+    return <PageSpinner />;
+  if (overview.isError) {
+    return (
+      <LoadError
+        error={overview.error}
+        onRetry={() => overview.refetch()}
+        retrying={overview.isFetching}
+      />
+    );
+  }
+
+  const totals = overview.data.totals;
+  const roomCount = Number(totals?.rooms ?? 0);
   const roomTotals = {
-    dirty: rooms.filter((room) => room.condition === "Dirty").length,
-    clean: rooms.filter((room) => room.condition === "Clean").length,
-    ready: rooms.filter((room) => room.condition === "Ready").length,
-    blocked: rooms.filter((room) => room.blocker !== null).length,
-    total: rooms.length,
+    dirty: Number(totals?.dirty ?? 0),
+    clean: Number(totals?.clean ?? 0),
+    ready: Number(totals?.ready ?? 0),
+    blocked: Number(totals?.blocked ?? 0),
+    total: roomCount,
   };
-  const attentionRooms: AttentionRoom[] = rooms
-    .filter(
-      (room) =>
-        room.condition === "Dirty" ||
-        room.condition === "Clean" ||
-        room.blocker !== null,
-    )
-    .flatMap((room) =>
-      room.condition
-        ? [
-            {
-              number: room.number,
-              roomType: room.roomType,
-              condition: room.condition,
-              assigned: room.cleaner !== null,
-              blocked: room.blocker !== null,
-            },
-          ]
-        : [],
-    );
-
-  const recordedActivities = rooms
-    .flatMap((room) =>
-      (room.activities ?? []).map((activity) => ({
-        id: activity.id,
-        date: formatActivityDate(activity.createdAt),
-        createdAt: activity.createdAt,
-        roomNumber: room.number,
-        roomType: room.roomType,
-        activity: activity.activity,
-        cleaner: activity.cleaner ?? "—",
-        updatedBy: activity.updatedBy,
-      })),
-    )
-    .sort(
-      (first, second) =>
-        new Date(second.createdAt).getTime() -
-        new Date(first.createdAt).getTime(),
-    );
-  const recentActivities = recordedActivities.length
-    ? recordedActivities.slice(0, 6)
-    : housekeepingMockActivities.slice(0, 6);
-
-  const allRoomsAssessed =
-    rooms.length > 0 && assessmentRooms.length === 0;
-  const assessedCount = rooms.length - assessmentRooms.length;
-  const progress = rooms.length
-    ? Math.round((assessedCount / rooms.length) * 100)
+  const attentionRooms = (overview.data.roomsNeedingAttention ?? []).map(
+    toHkRoom,
+  );
+  const recentActivities: HkEvent[] = (overview.data.recentActivity ?? [])
+    .map(toHkEvent)
+    .slice(0, 6);
+  const assessmentRooms = (assessments.data?.items ?? []).map(toHkRoom);
+  const progressTotal = Number(assessments.data?.progress?.total ?? roomCount);
+  const assessedCount = Number(
+    assessments.data?.progress?.assessed ?? roomCount - notAssessed,
+  );
+  const progress = progressTotal
+    ? Math.round((assessedCount / progressTotal) * 100)
     : 0;
 
-  const openWorkflow = (
-    roomNumber: string,
-    action: RoomWorkflowAction,
-  ) => {
-    const inventoryRoom = rooms.find((item) => item.number === roomNumber);
-    if (!inventoryRoom) return;
-    setActiveWorkflowRoom(inventoryRoom);
+  const openWorkflow = (room: HkRoom, action: RoomWorkflowAction) => {
+    setActiveWorkflowRoom(room);
     setWorkflowAction(action);
   };
 
   const closeWorkflow = () => {
     setActiveWorkflowRoom(null);
     setWorkflowAction(null);
-  };
-
-  const saveWorkflow = (change: Partial<RoomInventoryRecord>) => {
-    if (!activeWorkflowRoom || !workflowAction) return;
-    saveRoomInventory(
-      propertyId,
-      rooms.map((room) => {
-        if (room.number !== activeWorkflowRoom.number) return room;
-        const activity =
-          workflowAction === "assign-cleaner"
-            ? room.cleaner
-              ? "Cleaner reassigned"
-              : "Cleaner assigned"
-            : workflowAction === "mark-clean"
-              ? "Marked Clean"
-              : workflowAction === "confirm-ready"
-                ? "Marked Ready"
-                : "Sent back for cleaning";
-        return {
-          ...room,
-          ...change,
-          activities: [
-            ...(room.activities ?? []),
-            createRoomActivity(
-              activity,
-              change.cleaner ?? room.cleaner,
-              change.sendBackReason ?? undefined,
-            ),
-          ],
-        };
-      }),
-    );
-    closeWorkflow();
   };
 
   const renderTopHeader = () => (
@@ -294,8 +230,8 @@ export function HousekeepingOverview({ propertyId }: { propertyId: string }) {
           Housekeeping Overview
         </h1>
         <p className="mt-1 text-sm text-ink-muted">
-          Monitor room cleanliness, track housekeeping progress and manage
-          rooms that need attention.
+          Monitor room cleanliness, track housekeeping progress and manage rooms
+          that need attention.
         </p>
       </div>
       <Link
@@ -407,13 +343,13 @@ export function HousekeepingOverview({ propertyId }: { propertyId: string }) {
               Assess registered rooms
             </p>
             <p className="mt-0.5 text-xs text-ink-muted">
-              {assessedCount} of {rooms.length} rooms assessed
+              {assessedCount} of {progressTotal} rooms assessed
             </p>
             <div
               role="progressbar"
               aria-label="Room assessment progress"
               aria-valuemin={0}
-              aria-valuemax={rooms.length}
+              aria-valuemax={progressTotal}
               aria-valuenow={assessedCount}
               className="mt-2 h-1.5 max-w-md overflow-hidden rounded-full bg-brand-100"
             >
@@ -464,18 +400,20 @@ export function HousekeepingOverview({ propertyId }: { propertyId: string }) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
-                {assessmentRooms.slice(0, 5).map((room) => (
-                  <tr key={room.number} className="text-xs text-ink">
-                    <td className="px-4 py-2.5 font-semibold">{room.number}</td>
+                {assessmentRooms.map((room) => (
+                  <tr key={room.spaceId} className="text-xs text-ink">
+                    <td className="px-4 py-2.5 font-semibold">
+                      {room.identifier}
+                    </td>
                     <td className="px-4 py-2.5">{room.roomType}</td>
                     <td className="px-4 py-2.5">
                       <span
                         className={cn(
                           "rounded-full px-2.5 py-1 text-[11px] font-medium",
-                          conditionStyles[room.condition ?? "Not assessed"],
+                          conditionStyles[room.condition],
                         )}
                       >
-                        {room.condition ?? "Not assessed"}
+                        {conditionLabel(room)}
                       </span>
                     </td>
                   </tr>
@@ -483,8 +421,17 @@ export function HousekeepingOverview({ propertyId }: { propertyId: string }) {
               </tbody>
             </table>
           </div>
+          {assessments.isError ? (
+            <LoadError
+              error={assessments.error}
+              onRetry={() => assessments.refetch()}
+              retrying={assessments.isFetching}
+              className="py-6"
+            />
+          ) : null}
           <p className="border-t border-line px-4 py-2.5 text-[11px] text-ink-muted">
-            Showing 1 to {Math.min(5, rooms.length)} of {rooms.length} rooms
+            Showing {assessmentRooms.length ? 1 : 0} to {assessmentRooms.length}{" "}
+            of {notAssessed} rooms
           </p>
         </article>
 
@@ -500,7 +447,7 @@ export function HousekeepingOverview({ propertyId }: { propertyId: string }) {
             }
             description={
               assessedCount
-                ? `${assessedCount} of ${rooms.length} rooms assessed. Continue assessing to see rooms needing cleaning or a final check.`
+                ? `${assessedCount} of ${progressTotal} rooms assessed. Continue assessing to see rooms needing cleaning or a final check.`
                 : "Assess your registered rooms to see which ones need cleaning or a final check."
             }
           >
@@ -604,10 +551,12 @@ export function HousekeepingOverview({ propertyId }: { propertyId: string }) {
               </thead>
               <tbody className="divide-y divide-line">
                 {attentionRooms
-                  .filter((room) => room.condition !== "Ready")
+                  .filter((room) => room.condition !== "READY")
                   .map((room) => (
-                    <tr key={room.number} className="text-[11px] text-ink">
-                      <td className="px-3 py-2 font-semibold">{room.number}</td>
+                    <tr key={room.spaceId} className="text-[11px] text-ink">
+                      <td className="px-3 py-2 font-semibold">
+                        {room.identifier}
+                      </td>
                       <td className="px-3 py-2">{room.roomType}</td>
                       <td className="px-3 py-2">
                         <span
@@ -616,18 +565,24 @@ export function HousekeepingOverview({ propertyId }: { propertyId: string }) {
                             conditionStyles[room.condition],
                           )}
                         >
-                          {room.condition}
+                          {conditionLabel(room)}
                         </span>
                       </td>
                       <td className="px-3 py-2">
                         <button
                           type="button"
-                          disabled={room.condition === "Clean" && room.blocked}
+                          disabled={
+                            !canWrite ||
+                            (room.condition === "CLEAN" && room.blocked) ||
+                            (room.condition === "DIRTY" &&
+                              !room.assigneeId &&
+                              !room.taskId)
+                          }
                           onClick={() =>
                             openWorkflow(
-                              room.number,
-                              room.condition === "Dirty"
-                                ? room.assigned
+                              room,
+                              room.condition === "DIRTY"
+                                ? room.assigneeId
                                   ? "mark-clean"
                                   : "assign-cleaner"
                                 : "confirm-ready",
@@ -635,11 +590,11 @@ export function HousekeepingOverview({ propertyId }: { propertyId: string }) {
                           }
                           className="h-7 rounded-md border border-brand-500 px-2.5 text-[11px] font-semibold text-brand-500 hover:bg-brand-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30 disabled:cursor-not-allowed disabled:border-line disabled:text-ink-subtle disabled:hover:bg-transparent"
                         >
-                          {room.condition === "Clean"
+                          {room.condition === "CLEAN"
                             ? room.blocked
                               ? "Resolve blocker"
                               : "Mark ready"
-                            : room.assigned
+                            : room.assigneeId
                               ? "Mark clean"
                               : "Assign cleaner"}
                         </button>
@@ -671,33 +626,51 @@ export function HousekeepingOverview({ propertyId }: { propertyId: string }) {
           <table className="w-full min-w-[620px] text-left">
             <thead className="bg-brand-50">
               <tr>
-                {["Date & time", "Room", "Activity", "Cleaner", "Updated by"].map(
-                  (heading) => (
-                    <th
-                      key={heading}
-                      scope="col"
-                      className="h-8 px-3 text-[10px] font-semibold text-ink-muted"
-                    >
-                      {heading}
-                    </th>
-                  ),
-                )}
+                {[
+                  "Date & time",
+                  "Room",
+                  "Activity",
+                  "Cleaner",
+                  "Updated by",
+                ].map((heading) => (
+                  <th
+                    key={heading}
+                    scope="col"
+                    className="h-8 px-3 text-[10px] font-semibold text-ink-muted"
+                  >
+                    {heading}
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
               {recentActivities.map((activity) => (
                 <tr key={activity.id} className="text-[10px] text-ink">
                   <td className="whitespace-nowrap px-3 py-2">
-                    {activity.date}
+                    {formatActivityDate(activity.at)}
                   </td>
                   <td className="px-3 py-2">
-                    Room {activity.roomNumber} · {activity.roomType}
+                    {activity.room
+                      ? [`Room ${activity.room}`, activity.roomType]
+                          .filter(Boolean)
+                          .join(" · ")
+                      : "—"}
                   </td>
-                  <td className="px-3 py-2">{activity.activity}</td>
-                  <td className="px-3 py-2">{activity.cleaner}</td>
-                  <td className="px-3 py-2">{activity.updatedBy}</td>
+                  <td className="px-3 py-2">{activity.title}</td>
+                  <td className="px-3 py-2">{activity.cleaner ?? "—"}</td>
+                  <td className="px-3 py-2">{activity.updatedBy ?? "—"}</td>
                 </tr>
               ))}
+              {recentActivities.length === 0 ? (
+                <tr>
+                  <td colSpan={5}>
+                    <EmptyState
+                      title="No recent activity"
+                      description="Room assessments, cleaning assignments and status updates will appear here."
+                    />
+                  </td>
+                </tr>
+              ) : null}
             </tbody>
           </table>
         </div>
@@ -708,21 +681,17 @@ export function HousekeepingOverview({ propertyId }: { propertyId: string }) {
   return (
     <div className="flex flex-1 flex-col gap-5 px-4 pt-7 pb-10 sm:px-6">
       {renderTopHeader()}
-      {!rooms.length
+      {!roomCount
         ? renderNoRoomsState()
-        : allRoomsAssessed
-          ? renderFinalState()
-          : renderAssessmentState()}
+        : notAssessed > 0
+          ? renderAssessmentState()
+          : renderFinalState()}
 
       {activeWorkflowRoom && workflowAction ? (
         <RoomWorkflowDialog
-          propertyId={propertyId}
           action={workflowAction}
           room={activeWorkflowRoom}
-          rooms={rooms}
-          cleaners={cleaners}
           onClose={closeWorkflow}
-          onSave={saveWorkflow}
         />
       ) : null}
     </div>

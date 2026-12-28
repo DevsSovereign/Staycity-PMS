@@ -1,43 +1,34 @@
 "use client";
 
-import { useCallback, useSyncExternalStore } from "react";
-import {
-  getStaffSnapshot,
-  getStaffStorageKey,
-  parseStaffSnapshot,
-  staffChangedEvent,
-} from "@/lib/data/staff";
+import { useCallback } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { humanize } from "@/lib/api/labels";
+import { staffApi, staffKeys, type AssignableRole } from "@/lib/api/staff";
 
-export function useStaff(propertyId: string) {
-  const subscribe = useCallback(
-    (onStoreChange: () => void) => {
-      const onStorage = (event: StorageEvent) => {
-        if (event.key === null || event.key === getStaffStorageKey(propertyId)) {
-          onStoreChange();
-        }
-      };
+export function useStaffRoles() {
+  const { propertyId } = useWorkspace();
+  return useQuery({
+    queryKey: staffKeys.roles(propertyId),
+    queryFn: () => staffApi.roles(propertyId),
+    staleTime: 5 * 60_000,
+  });
+}
 
-      window.addEventListener(staffChangedEvent, onStoreChange);
-      window.addEventListener("storage", onStorage);
-      return () => {
-        window.removeEventListener(staffChangedEvent, onStoreChange);
-        window.removeEventListener("storage", onStorage);
-      };
-    },
-    [propertyId],
+export function useStaffRoleLabel() {
+  const roles = useStaffRoles();
+  const items = roles.data?.items;
+  return useCallback(
+    (roleId: AssignableRole) =>
+      items?.find((role) => role.id === roleId)?.label ?? humanize(roleId),
+    [items],
   );
+}
 
-  const getSnapshot = useCallback(
-    () => getStaffSnapshot(propertyId),
-    [propertyId],
-  );
-
-  const getServerSnapshot = useCallback(
-    () => getStaffSnapshot(propertyId),
-    [propertyId],
-  );
-
-  return parseStaffSnapshot(
-    useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot),
-  );
+export function useStaffMember(grantId: string) {
+  const { propertyId } = useWorkspace();
+  return useQuery({
+    queryKey: staffKeys.detail(propertyId, grantId),
+    queryFn: () => staffApi.get(propertyId, grantId),
+  });
 }

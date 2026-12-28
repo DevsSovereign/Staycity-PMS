@@ -3,49 +3,59 @@
 import { useState, type ReactNode } from "react";
 import { ArrowRight, Info, Lock, LockOpen } from "lucide-react";
 import Link from "next/link";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
 import {
-  channelNames,
-  channelScopeLabels,
+  inventoryApi,
+  type Block,
+  type Restriction,
+} from "@/lib/api/inventory";
+import { maintenanceApi, maintenanceKeys } from "@/lib/api/operations";
+import { availabilityApi, availabilityKeys } from "@/lib/api/rates";
+import type { Paginated } from "@/lib/api/types";
+import {
+  compareRoomNames,
   dayLabel,
   longDayLabel,
   longStamp,
-  matchesRoom,
   nightSpan,
-  restrictionStatus,
-  shiftDay,
   shortStamp,
-  statusLabels,
-  type Restriction,
-  type RestrictionStatus,
-} from "@/lib/data/restriction-records";
+} from "@/lib/rooms/format";
 import {
-  housekeepingLabels,
-  type ApprovedRoomType,
-} from "@/lib/data/room-registration";
-import { recordRoomEvent } from "@/lib/rooms/physical-room-store";
-import {
-  setRoomBlocks,
-  updateRoomRecord,
-  useAllRooms,
+  spaceConditionLabel,
+  spaceOccupancyLabel,
+  useAllRestrictions,
+  useAllSpaces,
+  useInventoryRefresh,
   useToday,
-} from "@/lib/rooms/registration-store";
-import {
-  setPreviewDate,
-  updateRestriction,
-  usePreviewDate,
-  useRestrictions,
-} from "@/lib/rooms/restriction-store";
-import { useRoomTypeList } from "@/lib/rooms/room-type-store";
-import { useAccount } from "@/lib/settings/settings-store";
+} from "@/lib/rooms/inventory";
 import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
-import { wait } from "@/lib/utils/wait";
+import { parseDateKey, toDateKey } from "@/lib/utils/dates";
+import { DateField } from "../reservations/new/date-field";
 import { Checkbox } from "../ui/checkbox";
-import { Modal, ModalButton, ModalFooter } from "../ui/modal";
+import { FormAlert } from "../ui/form-alert";
+import { OptionSelect } from "../ui/option-select";
+import { LoadError } from "../ui/load-error";
+import {
+  Modal,
+  ModalButton,
+  ModalFooter,
+  modalFieldClasses,
+  modalLabelClasses,
+} from "../ui/modal";
 import { PageSpinner } from "../ui/page-spinner";
 import { focusRing } from "../maintenance/maintenance-parts";
-import { useNightCells } from "./nightly-availability";
-import { RestrictionBlockModal } from "./restriction-modals";
+import {
+  blockStatus,
+  channelNames,
+  channelScopeLabels,
+  restrictionStatus,
+  sourceLabel,
+  statusLabels,
+  useTypeNames,
+  type BlockStatusKey,
+} from "./restriction-modals";
 import { outlineButton, primaryButton } from "./room-parts";
 import {
   Breadcrumb,
@@ -61,42 +71,92 @@ const buttonSize = "h-10 min-w-[150px] px-4 text-[13px]";
 const secondary = cn(outlineButton, buttonSize, "border-brand-500/50");
 const primary = cn(primaryButton, buttonSize);
 
-type Props = { propertyId: string; roomTypes: ApprovedRoomType[] };
-
 export function RestrictionRoute({
   propertyId,
-  roomTypes,
   reference,
-}: Props & { reference: string }) {
+}: {
+  propertyId: string;
+  reference: string;
+}) {
+  const workspace = useWorkspace();
   const today = useToday();
-  const restrictions = useRestrictions(propertyId);
-  const typeList = useRoomTypeList(propertyId, roomTypes);
-  if (!today) return <PageSpinner />;
-  const restriction = restrictions.find(
-    (item) => item.reference.toLowerCase() === reference.toLowerCase(),
-  );
-  if (!restriction)
+  const query = { reference, pageSize: 100 };
+  const blocks = useQuery({
+    queryKey: maintenanceKeys.blocks(workspace.propertyId, query),
+    queryFn: () =>
+      maintenanceApi.blocks(workspace.propertyId, query) as Promise<
+        Paginated<Block>
+      >,
+  });
+  const restrictions = useAllRestrictions();
+  const { names } = useTypeNames();
+
+  const group = blocks.data?.items ?? [];
+  const restriction = restrictions.data?.find((item) => item.id === reference);
+
+  if (!today || blocks.isPending || (!group.length && restrictions.isPending))
+    return <PageSpinner />;
+
+  if (group.length) {
+    const first = group[0];
+    const offerId = first.offerId ?? first.offer?.id ?? null;
+    const typeName =
+      first.offer?.name ??
+      (offerId ? names.get(offerId) : undefined) ??
+      "Room type";
     return (
-      <div className="flex flex-1 flex-col items-center justify-center px-4 py-16 text-center">
-        <p className="text-xl font-bold text-ink">Restriction not found</p>
-        <p className="mt-1 text-sm text-ink-muted">
-          This restriction isn&apos;t recorded for this property.
-        </p>
-        <Link
-          href={`/properties/${propertyId}/rooms/blocks`}
-          className={cn(linkClasses, "mt-4")}
-        >
-          Back to Room status &amp; blocks
-        </Link>
-      </div>
+      <BlockRestriction
+        propertyId={propertyId}
+        reference={reference}
+        group={group}
+        typeName={typeName}
+        today={today}
+      />
     );
-  const typeName =
-    typeList.find((type) => type.id === restriction.roomTypeId)?.name ??
-    "Room type";
-  const props = { propertyId, restriction, typeName, today, typeList };
-  if (restriction.kind === "block") return <BlockRestriction {...props} />;
-  if (restriction.kind === "sale") return <SaleRestriction {...props} />;
-  return <AdminRestriction {...props} />;
+  }
+
+  if (restriction) {
+    const typeName = restriction.offerId
+      ? (restriction.offer?.name ??
+        restriction.offerName ??
+        names.get(restriction.offerId) ??
+        "Room type")
+      : "All room types";
+    const props = { propertyId, restriction, typeName, today };
+    return restriction.source === "PROPERTY" ? (
+      <SaleRestriction {...props} />
+    ) : (
+      <AdminRestriction {...props} />
+    );
+  }
+
+  const failed = blocks.error ?? restrictions.error;
+  if (failed)
+    return (
+      <LoadError
+        error={failed}
+        onRetry={() => {
+          blocks.refetch();
+          restrictions.refetch();
+        }}
+        retrying={blocks.isFetching || restrictions.isFetching}
+      />
+    );
+
+  return (
+    <div className="flex flex-1 flex-col items-center justify-center px-4 py-16 text-center">
+      <p className="text-xl font-bold text-ink">Restriction not found</p>
+      <p className="mt-1 text-sm text-ink-muted">
+        This restriction isn&apos;t recorded for this property.
+      </p>
+      <Link
+        href={`/properties/${propertyId}/rooms/blocks`}
+        className={cn(linkClasses, "mt-4")}
+      >
+        Back to Room status &amp; blocks
+      </Link>
+    </div>
+  );
 }
 
 type DetailProps = {
@@ -104,21 +164,7 @@ type DetailProps = {
   restriction: Restriction;
   typeName: string;
   today: string;
-  typeList: { id: string; name: string }[];
 };
-
-function closureStamp(asOf: string, today: string) {
-  const now = new Date();
-  if (asOf === today) return now.toISOString();
-  const [year, month, day] = asOf.split("-").map(Number);
-  return new Date(
-    year,
-    month - 1,
-    day,
-    now.getHours(),
-    now.getMinutes(),
-  ).toISOString();
-}
 
 export function PreviewPill({
   options,
@@ -172,7 +218,6 @@ function PageFrame({
   return (
     <div className="flex flex-1 flex-col px-4 pt-5 pb-10 sm:px-6">
       <Breadcrumb
-        separator="slash"
         items={[
           { label: "Rooms & Inventory", href: roomsHref },
           { label: "Room status & blocks", href: `${roomsHref}/blocks` },
@@ -262,19 +307,10 @@ function ActionsCard({
   );
 }
 
-const detailReason = (restriction: Restriction) =>
-  restriction.blockReason === "maintenance"
-    ? "Maintenance / repair"
-    : restriction.reason;
-
-function blockTone(
-  restriction: Restriction,
-  status: RestrictionStatus,
-): PillTone {
+function blockTone(maintenance: boolean, status: BlockStatusKey): PillTone {
   if (status === "scheduled") return "blue";
   if (status === "end-due") return "amber";
-  if (status === "active")
-    return restriction.source === "maintenance" ? "red" : "amber";
+  if (status === "active") return maintenance ? "red" : "amber";
   return "gray";
 }
 
@@ -282,52 +318,92 @@ type BlockModal = "cancel" | "confirm-end" | "end-closure" | "edit" | null;
 
 function BlockRestriction({
   propertyId,
-  restriction,
+  reference,
+  group,
   typeName,
   today,
-  typeList,
-}: DetailProps) {
-  const account = useAccount();
-  const rooms = useAllRooms(propertyId);
-  const preview = usePreviewDate(propertyId, restriction.reference);
+}: {
+  propertyId: string;
+  reference: string;
+  group: Block[];
+  typeName: string;
+  today: string;
+}) {
+  const workspace = useWorkspace();
+  const refresh = useInventoryRefresh();
+  const spaces = useAllSpaces({ includeRetired: true });
   const [modal, setModal] = useState<BlockModal>(null);
-  const asOf = preview ?? today;
-  const status = restrictionStatus(restriction, asOf);
-  const room = rooms.find((item) => matchesRoom(item, restriction.roomKey));
-  const roomName = room?.name ?? restriction.roomKey?.split("-").at(-1) ?? "";
-  const roomTitle = `Room ${roomName} · ${typeName}`;
+  const [selected, setSelected] = useState<string[]>([]);
+  const first = group[0];
+  const status = blockStatus(first, today);
+  const spaceMap = new Map(
+    (spaces.data ?? []).map((space) => [space.id, space]),
+  );
+  const rooms = group
+    .map((block) => ({
+      block,
+      space: spaceMap.get(block.spaceId),
+      name:
+        block.space?.identifier ??
+        spaceMap.get(block.spaceId)?.identifier ??
+        "",
+    }))
+    .sort((a, b) => compareRoomNames(a.name, b.name));
+  const single = rooms.length === 1 ? rooms[0] : null;
+  const roomTitle = single
+    ? `Room ${single.name} · ${typeName}`
+    : `${rooms.length} rooms · ${typeName}`;
   const propertyHref = `/properties/${propertyId}`;
-  const roomHref = room
-    ? `${propertyHref}/rooms/physical/${encodeURIComponent(room.id)}`
+  const roomHref = single
+    ? `${propertyHref}/rooms/physical/${encodeURIComponent(single.block.spaceId)}`
     : `${propertyHref}/rooms/physical`;
-  const maintenance = restriction.source === "maintenance";
-  const ownerUse = restriction.blockReason === "owner-use";
-  const until = restriction.until ?? restriction.from;
-  const label = detailReason(restriction);
-  const asOfLabel = restriction.closed
-    ? shortStamp(restriction.closed.at)
-    : preview
-      ? `${dayLabel(preview)} · 10:15 am`
-      : shortStamp(new Date().toISOString());
+  const maintenance = Boolean(first.issueId);
+  const ownerUse = Boolean(first.isPrivateUse);
+  const until = first.expectedEndDate?.slice(0, 10) ?? null;
+  const label = first.reason;
+  const writable = workspace.can("maintenance.write") && !maintenance;
+  const open = status === "active" || status === "end-due";
+  const releasable = (open || status === "scheduled") && writable;
+  const targets =
+    selected.length && selected.length < rooms.length
+      ? selected
+      : rooms.map((room) => room.block.spaceId);
+
+  const release = useMutation({
+    mutationFn: (note?: string) =>
+      group.length === 1
+        ? maintenanceApi.releaseBlock(workspace.propertyId, first.id, note)
+        : maintenanceApi.releaseBlockedDates(workspace.propertyId, reference, {
+            spaceIds: targets.length < rooms.length ? targets : undefined,
+            reason: note,
+          }),
+    onSuccess: async () => {
+      await refresh();
+      setModal(null);
+      setSelected([]);
+      toast({
+        title:
+          status === "scheduled"
+            ? "Block cancelled"
+            : ownerUse
+              ? "Private use ended"
+              : "Closure ended",
+        description: `${reference} no longer restricts ${targets.length === 1 ? "1 room" : `${targets.length} rooms`}.`,
+        tone: "success",
+      });
+    },
+  });
 
   const physical =
     status === "scheduled"
       ? "No physical block active"
-      : status === "active" || status === "end-due"
+      : open
         ? maintenance
           ? "Maintenance block active"
           : ownerUse
             ? "Owner use active"
             : "Ordinary block active"
         : "No active physical block";
-  const readyForAssignment =
-    status === "scheduled"
-      ? "Subject to current eligibility"
-      : status === "active" || status === "end-due"
-        ? "No"
-        : room && !room.occupied && room.housekeeping === "ready"
-          ? "Subject to current eligibility"
-          : "No";
 
   const banner = (() => {
     if (maintenance)
@@ -347,8 +423,9 @@ function BlockRestriction({
     if (status === "end-due")
       return (
         <Note tone="warning" title="Expected end reached — confirm actual end">
-          Private use is still unresolved. Keep the room unavailable until the
-          responsible person confirms the room has been vacated.
+          {ownerUse
+            ? "Private use is still unresolved. Keep the room unavailable until the responsible person confirms the room has been vacated."
+            : "The planned end has passed. Release the block once the room no longer needs to be restricted."}
         </Note>
       );
     if (status === "active")
@@ -370,23 +447,10 @@ function BlockRestriction({
           condition did not change.
         </Note>
       );
-    if (restriction.closed && ownerUse)
-      return (
-        <Note tone="success" title="Private use ended">
-          The room is Dirty and a housekeeping turnover task has been created.
-          It is not ready for assignment.
-        </Note>
-      );
-    if (restriction.closed)
-      return (
-        <Note tone="success" title={`${label} ended`}>
-          Availability is recalculated. The last recorded housekeeping condition
-          was preserved.
-        </Note>
-      );
     return (
-      <Note tone="info" title="Block ended">
-        The planned nights have passed and the room is no longer restricted.
+      <Note tone="success" title={`${label} ended`}>
+        Availability is recalculated. The room is no longer restricted by this
+        block.
       </Note>
     );
   })();
@@ -396,12 +460,15 @@ function BlockRestriction({
       return {
         text: "Go to the linked issue to see progress, schedule, change dates or release according to permissions.",
         buttons: (
-          <Link href={`${propertyHref}/maintenance`} className={primary}>
+          <Link
+            href={`${propertyHref}/maintenance/issues/${encodeURIComponent(first.issueId ?? "")}`}
+            className={primary}
+          >
             View in Maintenance
           </Link>
         ),
       };
-    if (status === "scheduled")
+    if (status === "scheduled" && writable)
       return {
         text: "Edit dates or cancel before the scheduled start. All changed dates must be checked for conflicting commitments.",
         buttons: (
@@ -423,59 +490,32 @@ function BlockRestriction({
           </>
         ),
       };
-    if (status === "active" || status === "end-due")
+    if (open && writable)
       return ownerUse
         ? {
-            text: "Confirm private use has actually ended, or extend the expected end after checking commitments. Escalate any conflict with a booked arrival.",
+            text: "Confirm private use has actually ended. Escalate any conflict with a booked arrival.",
             buttons: (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setModal("edit")}
-                  className={secondary}
-                >
-                  Extend block
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setModal("confirm-end")}
-                  className={primary}
-                >
-                  Confirm use ended
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={() => setModal("confirm-end")}
+                className={primary}
+              >
+                Confirm use ended
+              </button>
             ),
           }
         : {
-            text: "End the administrative closure early if the room is no longer restricted, or extend after checking commitments.",
+            text: "End the administrative closure early if the room is no longer restricted.",
             buttons: (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setModal("edit")}
-                  className={secondary}
-                >
-                  Extend block
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setModal("end-closure")}
-                  className={primary}
-                >
-                  End closure
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={() => setModal("end-closure")}
+                className={primary}
+              >
+                End closure
+              </button>
             ),
           };
-    if (restriction.closed?.status === "ended" && ownerUse)
-      return {
-        text: "Housekeeping will manage cleaning and inspection. A new Ready condition does not override remaining restrictions or commitments.",
-        buttons: (
-          <Link href={`${propertyHref}/housekeeping`} className={primary}>
-            View housekeeping task
-          </Link>
-        ),
-      };
     return {
       text: "Check the calendar for availability. Other blocks and booking rules still apply.",
       buttons: (
@@ -486,76 +526,16 @@ function BlockRestriction({
     };
   })();
 
-  const close = (
-    closedStatus: "ended" | "cancelled",
-    event: { title: string; summary: string },
-    note?: string,
-  ) => {
-    const at = closureStamp(asOf, today);
-    updateRestriction(propertyId, restriction.reference, {
-      closed: { status: closedStatus, at, note },
-    });
-    if (room && room.block?.from === restriction.from)
-      setRoomBlocks(propertyId, [room.id], null);
-    if (room)
-      recordRoomEvent(propertyId, room.id, {
-        kind: "inventory",
-        icon: "block",
-        title: event.title,
-        summary: event.summary,
-        by: account.name,
-        role: "Property Manager",
-        changes: [{ label: "Reference", value: restriction.reference }],
-        reason: note,
-      });
-    setModal(null);
-  };
-
-  const previewOptions =
-    maintenance || restriction.closed
-      ? null
-      : [
-          {
-            label: "Before start",
-            active: status === "scheduled",
-            onSelect: () =>
-              setPreviewDate(
-                propertyId,
-                restriction.reference,
-                today < restriction.from
-                  ? null
-                  : shiftDay(restriction.from, -2),
-              ),
-          },
-          {
-            label: "During block",
-            active: status === "active",
-            onSelect: () =>
-              setPreviewDate(
-                propertyId,
-                restriction.reference,
-                today >= restriction.from && today < until
-                  ? null
-                  : restriction.from,
-              ),
-          },
-          {
-            label: "After expected end",
-            active: status === "end-due" || status === "ended",
-            onSelect: () =>
-              setPreviewDate(
-                propertyId,
-                restriction.reference,
-                today >= until ? null : until,
-              ),
-          },
-        ];
+  const scopeText =
+    targets.length === rooms.length
+      ? roomTitle
+      : `${targets.length} of ${rooms.length} rooms · ${typeName}`;
 
   return (
     <PageFrame
       propertyId={propertyId}
-      crumb={restriction.reference}
-      title={`Restriction ${restriction.reference}`}
+      crumb={reference}
+      title={`Restriction ${reference}`}
       description="View the restriction, its operational impact and permitted actions."
     >
       <SummaryCard
@@ -564,18 +544,19 @@ function BlockRestriction({
         subtitle={label}
         inlineStatus
         status={
-          <Pill tone={blockTone(restriction, status)}>
+          <Pill tone={blockTone(maintenance, status)}>
             {statusLabels[status]}
           </Pill>
         }
         columns={[
           {
             label: "Source",
-            value: maintenance
-              ? `Maintenance · ${restriction.issue}`
-              : "Rooms & Inventory",
+            value: maintenance ? "Maintenance" : "Rooms & Inventory",
           },
-          { label: "As of", value: asOfLabel },
+          {
+            label: "Created",
+            value: first.createdAt ? shortStamp(first.createdAt) : "—",
+          },
         ]}
       />
       <div className="mt-4">{banner}</div>
@@ -585,68 +566,110 @@ function BlockRestriction({
           <SummaryRows
             className="mt-2"
             rows={[
-              { label: "Reference", value: restriction.reference },
+              { label: "Reference", value: reference },
               { label: "Reason", value: label },
               {
                 label: "First blocked night",
-                value: longDayLabel(restriction.from),
+                value: longDayLabel(first.startDate),
               },
               {
                 label: "First night after planned block",
-                value: longDayLabel(until),
+                value: until ? longDayLabel(until) : "Until released",
               },
-              { label: "Created by", value: restriction.createdBy },
+              ...(ownerUse
+                ? [{ label: "Owner or private use", value: "Yes" }]
+                : []),
               {
-                label:
-                  restriction.closed?.status === "cancelled"
-                    ? "Cancelled"
-                    : "Actual end",
-                value: restriction.closed
-                  ? shortStamp(restriction.closed.at)
+                label: status === "cancelled" ? "Cancelled" : "Actual end",
+                value: first.releasedAt
+                  ? shortStamp(first.releasedAt)
                   : "Not recorded",
               },
+              ...(first.releaseReason
+                ? [{ label: "Release note", value: first.releaseReason }]
+                : []),
             ]}
           />
         </section>
         <section className={cardClasses}>
-          <h2 className="text-lg font-bold text-ink">Current room status</h2>
+          <h2 className="text-lg font-bold text-ink">
+            {single ? "Current room status" : "Rooms"}
+          </h2>
           <p className="mt-0.5 text-xs text-ink-muted">
             Independent of the restriction&apos;s lifecycle.
           </p>
-          <SummaryRows
-            className="mt-2"
-            rows={[
-              {
-                label: "Guest occupancy",
-                value:
-                  status === "end-due"
-                    ? "Vacant of booked guests"
-                    : room?.occupied
-                      ? "Occupied"
-                      : "Vacant",
-              },
-              {
-                label: "Housekeeping",
-                value: room
-                  ? `${housekeepingLabels[room.housekeeping]}${status === "end-due" ? " (last recorded)" : ""}`
-                  : "—",
-              },
-              { label: "Physical restriction", value: physical },
-              { label: "Ready for assignment", value: readyForAssignment },
-            ]}
-          />
-          <div className="mt-4 flex justify-end">
-            <Link href={roomHref} className={linkClasses}>
-              View physical room
-              <ArrowRight className="size-3.5" aria-hidden="true" />
-            </Link>
-          </div>
+          {spaces.error ? (
+            <FormAlert error={spaces.error} className="mt-3" />
+          ) : single ? (
+            <SummaryRows
+              className="mt-2"
+              rows={[
+                {
+                  label: "Guest occupancy",
+                  value: single.space ? spaceOccupancyLabel(single.space) : "—",
+                },
+                {
+                  label: "Housekeeping",
+                  value: single.space ? spaceConditionLabel(single.space) : "—",
+                },
+                { label: "Physical restriction", value: physical },
+              ]}
+            />
+          ) : (
+            <ul className="mt-3 divide-y divide-line">
+              {rooms.map((room) => {
+                const active =
+                  room.block.status === "ACTIVE" ||
+                  room.block.status === "SCHEDULED";
+                return (
+                  <li
+                    key={room.block.id}
+                    className="flex items-center justify-between gap-3 py-2.5 text-[13px]"
+                  >
+                    <label className="flex items-center gap-2.5 font-semibold text-ink">
+                      {releasable && active ? (
+                        <Checkbox
+                          checked={selected.includes(room.block.spaceId)}
+                          onChange={(event) =>
+                            setSelected((current) =>
+                              event.target.checked
+                                ? [...current, room.block.spaceId]
+                                : current.filter(
+                                    (item) => item !== room.block.spaceId,
+                                  ),
+                            )
+                          }
+                        />
+                      ) : null}
+                      Room {room.name}
+                    </label>
+                    <span className="text-xs text-ink-muted">
+                      {room.space
+                        ? `${spaceOccupancyLabel(room.space)} · ${spaceConditionLabel(room.space)}`
+                        : null}
+                    </span>
+                    <Pill tone={active ? "amber" : "gray"}>
+                      {statusLabels[blockStatus(room.block, today)]}
+                    </Pill>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {single ? (
+            <div className="mt-4 flex justify-end">
+              <Link href={roomHref} className={linkClasses}>
+                View physical room
+                <ArrowRight className="size-3.5" aria-hidden="true" />
+              </Link>
+            </div>
+          ) : null}
         </section>
       </div>
       <ActionsCard
         title="Available actions"
         text={actions.text}
-        historyHref={room ? `${roomHref}/history` : undefined}
+        historyHref={single ? `${roomHref}/history` : undefined}
       >
         {actions.buttons}
       </ActionsCard>
@@ -654,104 +677,155 @@ function BlockRestriction({
       {modal === "cancel" ? (
         <ConfirmModal
           title="Cancel scheduled block?"
-          description={`${restriction.reference} · ${roomTitle}`}
-          text={`This block has not started. Cancelling it removes the scheduled restriction for ${nightSpan(restriction.from, until)}. Current room condition will not change.`}
+          description={`${reference} · ${scopeText}`}
+          text={`This block has not started. Cancelling it removes the scheduled restriction for ${until ? nightSpan(first.startDate, until) : `the nights from ${dayLabel(first.startDate)}`}. Current room condition will not change.`}
           noteTitle="No cleaning handover"
           noteText="No physical use occurred. No housekeeping task will be created."
           cancelLabel="Go back"
           confirmLabel="Cancel block"
+          pending={release.isPending}
+          error={release.error}
           onClose={() => setModal(null)}
-          onConfirm={() => {
-            close("cancelled", {
-              title: "Block cancelled",
-              summary: `${restriction.reference} · ${label}`,
-            });
-            toast({
-              title: "Block cancelled",
-              description: `${restriction.reference} was cancelled before it started.`,
-              tone: "success",
-            });
-          }}
+          onConfirm={() => release.mutate(undefined)}
         />
       ) : null}
       {modal === "end-closure" ? (
         <ConfirmModal
           title={`End ${label.toLowerCase()}?`}
-          description={`${restriction.reference} · ${roomTitle}`}
-          text="End the administrative restriction early. No private use or maintenance work has taken place. The last recorded housekeeping condition will be preserved."
+          description={`${reference} · ${scopeText}`}
+          text="End the administrative restriction early. No private use or maintenance work has taken place."
           noteTitle="Availability is recalculated"
-          noteText="Other blocks, commitments and readiness checks still apply. No cleaning task is created merely for ending an unused closure."
+          noteText="Other blocks, commitments and readiness checks still apply."
           cancelLabel="Cancel"
           confirmLabel="End closure"
+          pending={release.isPending}
+          error={release.error}
           onClose={() => setModal(null)}
-          onConfirm={() => {
-            close("ended", {
-              title: "Closure ended",
-              summary: `${restriction.reference} · ${label}`,
-            });
-            toast({
-              title: "Closure ended",
-              description: `Room ${roomName} is no longer restricted by ${restriction.reference}.`,
-              tone: "success",
-            });
-          }}
+          onConfirm={() => release.mutate(undefined)}
         />
       ) : null}
       {modal === "confirm-end" ? (
         <ConfirmUseEndedModal
-          reference={restriction.reference}
-          roomTitle={roomTitle}
-          roomName={roomName}
+          reference={reference}
+          roomTitle={scopeText}
+          pending={release.isPending}
+          error={release.error}
           onClose={() => setModal(null)}
-          onConfirm={(note) => {
-            close(
-              "ended",
-              {
-                title: "Private use ended",
-                summary: `${restriction.reference} · Room routed to cleaning`,
-              },
-              note,
-            );
-            if (room) {
-              updateRoomRecord(propertyId, room.id, { housekeeping: "dirty" });
-              recordRoomEvent(propertyId, room.id, {
-                kind: "housekeeping",
-                icon: "dirty",
-                title: "Room marked Dirty",
-                summary: "Turnover after private use",
-                by: "System",
-                role: "Automated",
-                changes: [],
-              });
-            }
-            toast({
-              title: "Private use ended",
-              description: `Room ${roomName} was routed to housekeeping.`,
-              tone: "success",
-            });
-          }}
+          onConfirm={(note) => release.mutate(note)}
         />
       ) : null}
       {modal === "edit" ? (
-        <RestrictionBlockModal
-          propertyId={propertyId}
-          types={typeList}
-          rooms={rooms.filter((item) => !item.retired)}
-          title={status === "scheduled" ? "Edit block" : "Extend block"}
-          initialDraft={{
-            roomTypeId: restriction.roomTypeId,
-            roomIds: room ? [room.id] : [],
-            from: restriction.from,
-            until: status === "scheduled" ? until : shiftDay(until, 1),
-            reason: restriction.blockReason ?? "temporary",
-            note: restriction.note ?? "",
-            editing: restriction.reference,
-          }}
+        <EditBlockModal
+          group={group}
+          title={`${reference} · ${roomTitle}`}
           onClose={() => setModal(null)}
         />
       ) : null}
-      {previewOptions ? <PreviewPill options={previewOptions} /> : null}
     </PageFrame>
+  );
+}
+
+function EditBlockModal({
+  group,
+  title,
+  onClose,
+}: {
+  group: Block[];
+  title: string;
+  onClose: () => void;
+}) {
+  const workspace = useWorkspace();
+  const refresh = useInventoryRefresh();
+  const first = group[0];
+  const [from, setFrom] = useState<Date | null>(
+    parseDateKey(first.startDate.slice(0, 10)),
+  );
+  const [until, setUntil] = useState<Date | null>(
+    first.expectedEndDate
+      ? parseDateKey(first.expectedEndDate.slice(0, 10))
+      : null,
+  );
+  const [reason, setReason] = useState(first.reason);
+  const save = useMutation({
+    mutationFn: async () => {
+      for (const block of group)
+        await maintenanceApi.updateBlock(workspace.propertyId, block.id, {
+          startDate: from ? toDateKey(from) : undefined,
+          expectedEndDate: until ? toDateKey(until) : undefined,
+          reason: reason.trim() || undefined,
+        });
+    },
+    onSuccess: async () => {
+      await refresh();
+      toast({
+        title: "Block updated",
+        description: "The scheduled block was updated.",
+        tone: "success",
+      });
+      onClose();
+    },
+  });
+  return (
+    <Modal
+      onClose={onClose}
+      busy={save.isPending}
+      size="lg"
+      title="Edit block"
+      description={title}
+    >
+      <div className="flex flex-col gap-4 border-t border-line pt-4">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <DateField
+            label="First blocked night"
+            required
+            value={from}
+            floating
+            onChange={setFrom}
+            className="sm:w-full"
+          />
+          <DateField
+            label="First night after block"
+            value={until}
+            rangeStart={from}
+            minDate={from}
+            floating
+            onChange={setUntil}
+            className="sm:w-full"
+          />
+        </div>
+        <div>
+          <label htmlFor="edit-block-reason" className={modalLabelClasses}>
+            Reason <span className="text-danger">*</span>
+          </label>
+          <OptionSelect
+            group="maintenance.blockReasons"
+            id="edit-block-reason"
+            required
+            value={reason}
+            onChange={setReason}
+            placeholder="Select a reason"
+            className={modalFieldClasses}
+          />
+        </div>
+        <FormAlert error={save.error} />
+      </div>
+      <ModalFooter>
+        <ModalButton
+          tone="secondary"
+          onClick={onClose}
+          disabled={save.isPending}
+        >
+          Cancel
+        </ModalButton>
+        <ModalButton
+          pending={save.isPending}
+          disabled={!from || !reason.trim()}
+          onClick={() => save.mutate()}
+        >
+          Save changes
+        </ModalButton>
+      </ModalFooter>
+    </Modal>
   );
 }
 
@@ -763,6 +837,8 @@ function ConfirmModal({
   noteText,
   cancelLabel,
   confirmLabel,
+  pending,
+  error,
   onClose,
   onConfirm,
 }: {
@@ -773,10 +849,11 @@ function ConfirmModal({
   noteText: string;
   cancelLabel: string;
   confirmLabel: string;
+  pending: boolean;
+  error: unknown;
   onClose: () => void;
   onConfirm: () => void;
 }) {
-  const [pending, setPending] = useState(false);
   return (
     <Modal
       onClose={onClose}
@@ -788,19 +865,13 @@ function ConfirmModal({
       <div className="border-t border-line pt-4">
         <p className="text-[13px] text-ink">{text}</p>
         <InfoBox title={noteTitle} text={noteText} />
+        <FormAlert error={error} className="mt-4" />
       </div>
       <ModalFooter>
         <ModalButton tone="secondary" onClick={onClose} disabled={pending}>
           {cancelLabel}
         </ModalButton>
-        <ModalButton
-          pending={pending}
-          onClick={async () => {
-            setPending(true);
-            await wait(800);
-            onConfirm();
-          }}
-        >
+        <ModalButton pending={pending} onClick={onConfirm}>
           {confirmLabel}
         </ModalButton>
       </ModalFooter>
@@ -827,19 +898,20 @@ function InfoBox({ title, text }: { title: string; text: string }) {
 function ConfirmUseEndedModal({
   reference,
   roomTitle,
-  roomName,
+  pending,
+  error,
   onClose,
   onConfirm,
 }: {
   reference: string;
   roomTitle: string;
-  roomName: string;
+  pending: boolean;
+  error: unknown;
   onClose: () => void;
   onConfirm: (note?: string) => void;
 }) {
   const [confirmed, setConfirmed] = useState(false);
   const [note, setNote] = useState("");
-  const [pending, setPending] = useState(false);
   return (
     <Modal
       onClose={onClose}
@@ -875,8 +947,9 @@ function ConfirmUseEndedModal({
         />
         <InfoBox
           title="Housekeeping handover"
-          text={`The final relevant block release routes Room ${roomName} to cleaning. Other active blockers remain in effect.`}
+          text="Releasing the block routes the room to housekeeping. Other active blockers remain in effect."
         />
+        <FormAlert error={error} className="mt-4" />
       </div>
       <ModalFooter>
         <ModalButton tone="secondary" onClick={onClose} disabled={pending}>
@@ -885,11 +958,7 @@ function ConfirmUseEndedModal({
         <ModalButton
           pending={pending}
           disabled={!confirmed}
-          onClick={async () => {
-            setPending(true);
-            await wait(900);
-            onConfirm(note.trim() || undefined);
-          }}
+          onClick={() => onConfirm(note.trim() || undefined)}
         >
           Confirm end
         </ModalButton>
@@ -898,7 +967,7 @@ function ConfirmUseEndedModal({
   );
 }
 
-const saleTones: Record<RestrictionStatus, PillTone> = {
+const saleTones: Record<BlockStatusKey, PillTone> = {
   active: "amber",
   scheduled: "blue",
   "end-due": "amber",
@@ -906,34 +975,64 @@ const saleTones: Record<RestrictionStatus, PillTone> = {
   cancelled: "gray",
 };
 
+function useSharedCapacity(offerId: string | null, night: string) {
+  const workspace = useWorkspace();
+  return useQuery({
+    queryKey: availabilityKeys.night(
+      workspace.propertyId,
+      offerId ?? "",
+      night,
+    ),
+    queryFn: () =>
+      availabilityApi.night(workspace.propertyId, offerId ?? "", night),
+    enabled: Boolean(offerId),
+  });
+}
+
 function SaleRestriction({
   propertyId,
   restriction,
   typeName,
   today,
 }: DetailProps) {
+  const workspace = useWorkspace();
+  const refresh = useInventoryRefresh();
   const [reopening, setReopening] = useState(false);
-  const cellOf = useNightCells(propertyId, today);
   const status = restrictionStatus(restriction, today);
   const channel = channelNames[restriction.channel];
-  const channelTitle = restriction.channel === "all" ? "All-channel" : channel;
-  const until = restriction.until ?? restriction.from;
+  const channelTitle = restriction.channel === "BOTH" ? "All-channel" : channel;
+  const from = restriction.startDate.slice(0, 10);
+  const until = restriction.endDate.slice(0, 10);
   const ended = status === "ended" || status === "cancelled";
-  const span = nightSpan(restriction.from, until);
-  const shared = cellOf(restriction.roomTypeId, restriction.from, "direct");
+  const span = nightSpan(from, until);
+  const shared = useSharedCapacity(restriction.offerId, from);
   const propertyHref = `/properties/${propertyId}`;
   const other =
-    restriction.channel === "marketplace"
+    restriction.channel === "MARKETPLACE"
       ? "Direct"
-      : restriction.channel === "direct"
+      : restriction.channel === "DIRECT"
         ? "Marketplace"
         : null;
+
+  const reopen = useMutation({
+    mutationFn: (note?: string) =>
+      inventoryApi.reopenSelling(workspace.propertyId, restriction.id, note),
+    onSuccess: async () => {
+      await refresh();
+      toast({
+        title: "Selling reopened",
+        description: `${typeName} can accept new ${channel} bookings again.`,
+        tone: "success",
+      });
+      setReopening(false);
+    },
+  });
 
   return (
     <PageFrame
       propertyId={propertyId}
-      crumb={restriction.reference}
-      title={`Selling restriction ${restriction.reference}`}
+      crumb={typeName}
+      title="Selling restriction"
       description="View the sales pause by channel and its effect on bookings."
     >
       <SummaryCard
@@ -947,10 +1046,10 @@ function SaleRestriction({
             value: channelScopeLabels[restriction.channel],
           },
           {
-            label: "As of",
-            value: longStamp(
-              restriction.closed?.at ?? new Date().toISOString(),
-            ),
+            label: "Created",
+            value: restriction.createdAt
+              ? longStamp(restriction.createdAt)
+              : "—",
           },
         ]}
       />
@@ -995,16 +1094,23 @@ function SaleRestriction({
                 label: "Sales channel",
                 value: channelScopeLabels[restriction.channel],
               },
-              {
-                label: "First restricted night",
-                value: longDayLabel(restriction.from),
-              },
+              { label: "First restricted night", value: longDayLabel(from) },
               {
                 label: "First night after scheduled restriction",
                 value: longDayLabel(until),
               },
               { label: "Reason", value: restriction.reason },
-              { label: "Created by", value: restriction.createdBy },
+              ...(restriction.createdByName
+                ? [{ label: "Created by", value: restriction.createdByName }]
+                : []),
+              ...(restriction.liftedAt
+                ? [
+                    {
+                      label: "Reopened",
+                      value: shortStamp(restriction.liftedAt),
+                    },
+                  ]
+                : []),
               {
                 label: "Physical room status",
                 value: "No physical status change",
@@ -1017,10 +1123,18 @@ function SaleRestriction({
           <SummaryRows
             className="mt-2"
             rows={[
-              {
-                label: `${dayLabel(restriction.from)} · shared capacity before the pause`,
-                value: `${shared.available} ${shared.available === 1 ? "room" : "rooms"}`,
-              },
+              ...(restriction.offerId
+                ? [
+                    {
+                      label: `${dayLabel(from)} · shared capacity`,
+                      value: shared.data
+                        ? `${shared.data.summary.sellable} ${shared.data.summary.sellable === 1 ? "room" : "rooms"}`
+                        : shared.error
+                          ? "Unavailable"
+                          : "—",
+                    },
+                  ]
+                : []),
               {
                 label: `New ${channel} bookings`,
                 value: ended ? (
@@ -1060,9 +1174,13 @@ function SaleRestriction({
             ? `Check the calendar for ${channel} availability. Physical blocks and other booking rules still apply.`
             : `End the ${channel} pause early to allow eligible new bookings.`
         }
-        historyHref={`${propertyHref}/rooms/types/${restriction.roomTypeId}?tab=activity`}
+        historyHref={
+          restriction.offerId
+            ? `${propertyHref}/rooms/types/${restriction.offerId}?tab=activity`
+            : undefined
+        }
       >
-        {ended ? (
+        {ended || !workspace.can("inventory.write") ? (
           <Link href={`${propertyHref}/rooms/calendar`} className={primary}>
             View availability
           </Link>
@@ -1078,19 +1196,11 @@ function SaleRestriction({
       </ActionsCard>
       {reopening ? (
         <ReopenModal
-          title={`${typeName} · ${restriction.reference} · ${span}`}
+          title={`${typeName} · ${span}`}
+          pending={reopen.isPending}
+          error={reopen.error}
           onClose={() => setReopening(false)}
-          onConfirm={() => {
-            updateRestriction(propertyId, restriction.reference, {
-              closed: { status: "ended", at: new Date().toISOString() },
-            });
-            toast({
-              title: "Selling reopened",
-              description: `${typeName} can accept new ${channel} bookings again.`,
-              tone: "success",
-            });
-            setReopening(false);
-          }}
+          onConfirm={(note) => reopen.mutate(note)}
         />
       ) : null}
     </PageFrame>
@@ -1099,14 +1209,18 @@ function SaleRestriction({
 
 function ReopenModal({
   title,
+  pending,
+  error,
   onClose,
   onConfirm,
 }: {
   title: string;
+  pending: boolean;
+  error: unknown;
   onClose: () => void;
-  onConfirm: () => void;
+  onConfirm: (note?: string) => void;
 }) {
-  const [pending, setPending] = useState(false);
+  const [note, setNote] = useState("");
   return (
     <Modal
       onClose={onClose}
@@ -1128,10 +1242,20 @@ function ReopenModal({
             { label: "Existing bookings and holds", value: "Keep in place" },
           ]}
         />
-        <p className="mt-4 text-xs text-ink-muted">
-          Availability, effective terms and readiness will be checked using the
-          shared service.
-        </p>
+        <label
+          htmlFor="reopen-note"
+          className="mt-4 mb-1.5 block text-[13px] font-semibold text-ink"
+        >
+          Note (optional)
+        </label>
+        <textarea
+          id="reopen-note"
+          rows={2}
+          value={note}
+          onChange={(event) => setNote(event.target.value)}
+          className="w-full resize-none rounded-lg border border-line bg-surface px-3 py-2.5 text-[13px] text-ink outline-none transition-colors hover:border-line-strong focus:border-brand-500"
+        />
+        <FormAlert error={error} className="mt-4" />
       </div>
       <ModalFooter>
         <ModalButton tone="secondary" onClick={onClose} disabled={pending}>
@@ -1139,11 +1263,7 @@ function ReopenModal({
         </ModalButton>
         <ModalButton
           pending={pending}
-          onClick={async () => {
-            setPending(true);
-            await wait(900);
-            onConfirm();
-          }}
+          onClick={() => onConfirm(note.trim() || undefined)}
         >
           Reopen selling
         </ModalButton>
@@ -1152,49 +1272,52 @@ function ReopenModal({
   );
 }
 
-function AdminRestriction({ propertyId, restriction, typeName }: DetailProps) {
-  const lifted = Boolean(restriction.closed);
+function AdminRestriction({
+  propertyId,
+  restriction,
+  typeName,
+  today,
+}: DetailProps) {
+  const status = restrictionStatus(restriction, today);
+  const lifted = status === "ended" || status === "cancelled";
   const propertyHref = `/properties/${propertyId}`;
+  const manager = sourceLabel(restriction.source);
+  const channel = channelNames[restriction.channel];
   const heading = lifted
-    ? "Marketplace restriction ended"
-    : "Marketplace sales restricted";
+    ? `${channel} restriction ended`
+    : `${channel} sales restricted`;
   return (
     <PageFrame
       propertyId={propertyId}
       crumb={heading}
       title={heading}
-      description="StayCity Administration manages this restriction."
+      description={`${manager} manages this restriction.`}
     >
       <SummaryCard
         open={lifted}
         title={typeName}
-        subtitle="StayCity sales restriction"
+        subtitle={`${manager} sales restriction`}
         status={
-          <Pill tone={lifted ? "gray" : "amber"}>
-            {lifted ? "Ended" : "Active"}
-          </Pill>
+          <Pill tone={lifted ? "gray" : "amber"}>{statusLabels[status]}</Pill>
         }
         columns={[
           {
             label: "Sales channel",
             value: channelScopeLabels[restriction.channel],
           },
-          { label: "Managed by", value: "StayCity Administration" },
+          { label: "Managed by", value: manager },
         ]}
       />
       <div className="mt-4">
         {lifted ? (
-          <Note
-            tone="success"
-            title="StayCity lifted the Marketplace restriction"
-          >
-            {typeName} can accept Marketplace bookings when inventory and
-            booking rules permit. Existing stays are protected.
+          <Note tone="success" title={`${manager} lifted the restriction`}>
+            {typeName} can accept {channel} bookings when inventory and booking
+            rules permit. Existing stays are protected.
           </Note>
         ) : (
-          <Note tone="warning" title="New Marketplace bookings restricted">
-            Direct bookings can continue, subject to availability and booking
-            rules. Existing stays are protected.
+          <Note tone="warning" title={`New ${channel} bookings restricted`}>
+            This restriction was set by {manager} and cannot be reopened by the
+            property. Existing stays are protected.
           </Note>
         )}
       </div>
@@ -1211,7 +1334,14 @@ function AdminRestriction({ propertyId, restriction, typeName }: DetailProps) {
                 label: "Sales channel",
                 value: channelScopeLabels[restriction.channel],
               },
-              { label: "Source", value: "StayCity Administration" },
+              { label: "Source", value: manager },
+              {
+                label: "Nights",
+                value: nightSpan(
+                  restriction.startDate.slice(0, 10),
+                  restriction.endDate.slice(0, 10),
+                ),
+              },
               { label: "Restriction reason", value: restriction.reason },
             ]}
           />
@@ -1222,16 +1352,12 @@ function AdminRestriction({ propertyId, restriction, typeName }: DetailProps) {
             className="mt-2"
             rows={[
               {
-                label: "New Marketplace bookings",
+                label: `New ${channel} bookings`,
                 value: lifted ? (
                   <Pill tone="green">Eligible again</Pill>
                 ) : (
                   <Pill tone="amber">Restricted</Pill>
                 ),
-              },
-              {
-                label: "New Direct bookings",
-                value: "Open · subject to availability",
               },
               { label: "Existing stays", value: "Protected" },
               { label: "Physical condition", value: "Unchanged" },
@@ -1243,8 +1369,8 @@ function AdminRestriction({ propertyId, restriction, typeName }: DetailProps) {
         title="Actions"
         text={
           lifted
-            ? "Check the calendar for Marketplace availability before accepting a new booking."
-            : "Contact StayCity about the listing reassessment and the steps to lift the restriction."
+            ? "Check the calendar for availability before accepting a new booking."
+            : "Contact StayCity about the steps to lift the restriction."
         }
       >
         {lifted ? (
@@ -1257,26 +1383,6 @@ function AdminRestriction({ propertyId, restriction, typeName }: DetailProps) {
           </Link>
         )}
       </ActionsCard>
-      <PreviewPill
-        options={[
-          {
-            label: "Restricted",
-            active: !lifted,
-            onSelect: () =>
-              updateRestriction(propertyId, restriction.reference, {
-                closed: undefined,
-              }),
-          },
-          {
-            label: "Lifted",
-            active: lifted,
-            onSelect: () =>
-              updateRestriction(propertyId, restriction.reference, {
-                closed: { status: "ended", at: new Date().toISOString() },
-              }),
-          },
-        ]}
-      />
     </PageFrame>
   );
 }

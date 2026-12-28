@@ -18,6 +18,7 @@ export type NavItem = {
   label: string;
   slug: string;
   icon: LucideIcon;
+  permission?: string;
 };
 
 export type NavSection = {
@@ -28,37 +29,89 @@ export type NavSection = {
 export const navSections: NavSection[] = [
   {
     title: "Overview",
-    items: [{ label: "Dashboard", slug: "dashboard", icon: LayoutGrid }],
+    items: [
+      {
+        label: "Dashboard",
+        slug: "dashboard",
+        icon: LayoutGrid,
+        permission: "property.read",
+      },
+    ],
   },
   {
     title: "Operations",
     items: [
-      { label: "Front Desk", slug: "front-desk", icon: ConciergeBell },
-      { label: "Reservations", slug: "reservations", icon: CalendarCheck },
-      { label: "Rooms & Inventory", slug: "rooms", icon: BedDouble },
-      { label: "Housekeeping", slug: "housekeeping", icon: BrushCleaning },
-      { label: "Maintenance", slug: "maintenance", icon: Wrench },
+      {
+        label: "Front Desk",
+        slug: "front-desk",
+        icon: ConciergeBell,
+        permission: "frontdesk.read",
+      },
+      {
+        label: "Reservations",
+        slug: "reservations",
+        icon: CalendarCheck,
+        permission: "reservations.read",
+      },
+      {
+        label: "Rooms & Inventory",
+        slug: "rooms",
+        icon: BedDouble,
+        permission: "inventory.read",
+      },
+      {
+        label: "Housekeeping",
+        slug: "housekeeping",
+        icon: BrushCleaning,
+        permission: "housekeeping.read",
+      },
+      {
+        label: "Maintenance",
+        slug: "maintenance",
+        icon: Wrench,
+        permission: "maintenance.read",
+      },
     ],
   },
   {
     title: "Guests & Revenue",
     items: [
-      { label: "Guest Services", slug: "guest-services", icon: User },
-      { label: "Finance", slug: "finance", icon: ChartNoAxesCombined },
+      {
+        label: "Guests",
+        slug: "guest-services",
+        icon: User,
+        permission: "guestservice.read",
+      },
+      {
+        label: "Finance",
+        slug: "finance",
+        icon: ChartNoAxesCombined,
+        permission: "finance.read",
+      },
     ],
   },
   {
     title: "Management",
     items: [
-      { label: "Staff", slug: "staff", icon: Users },
+      { label: "Staff", slug: "staff", icon: Users, permission: "staff.read" },
       { label: "Reports", slug: "reports", icon: ChartColumn },
     ],
   },
 ];
 
 export const navFooterItems: NavItem[] = [
-  { label: "Help & Support", slug: "help", icon: CircleHelp },
-  { label: "Settings", slug: "settings", icon: Settings },
+  {
+    label: "Help & Support",
+    slug: "help",
+    icon: CircleHelp,
+    permission: "property.read",
+  },
+  {
+    label: "Settings",
+    slug: "settings",
+    icon: Settings,
+    permission: "property.read",
+  },
 ];
 
 export const allNavItems = [

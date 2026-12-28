@@ -1,88 +1,37 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
-import { notFound } from "next/navigation";
-import {
-  AccommodationDetail,
-  AccommodationPerformance,
-} from "@/components/reports/accommodation-reports";
-import { BookingMovement } from "@/components/reports/booking-movement";
-import { FinancialReport } from "@/components/reports/financial-report";
-import { OccupancyDetail } from "@/components/reports/occupancy-detail";
-import { OccupancyReport } from "@/components/reports/occupancy-report";
-import {
-  HousekeepingPerformance,
-  MaintenanceDowntime,
-  MaintenancePerformance,
-  OperationsPerformance,
-} from "@/components/reports/operations-reports";
-import {
-  ArrivalsDepartures,
-  BookingCohort,
-  GuestInsights,
-  ReservationPerformance,
-} from "@/components/reports/reservation-reports";
+import { notFound, redirect } from "next/navigation";
+import { SectionReport } from "@/components/reports/section-report";
 import { PageSpinner } from "@/components/ui/page-spinner";
+import { humanize } from "@/lib/api/labels";
 
 type Props = PageProps<"/properties/[propertyId]/reports/[report]">;
 
-const reports = {
-  occupancy: { title: "Occupancy & availability", Component: OccupancyReport },
-  "occupancy-detail": { title: "Occupancy detail", Component: OccupancyDetail },
-  "booking-movement": {
-    title: "Upcoming booking movement",
-    Component: BookingMovement,
-  },
-  reservations: {
-    title: "Reservation performance",
-    Component: ReservationPerformance,
-  },
-  "booking-cohort": {
-    title: "Booking cohort outcomes",
-    Component: BookingCohort,
-  },
-  "arrivals-departures": {
-    title: "Arrivals & departures",
-    Component: ArrivalsDepartures,
-  },
-  "guest-insights": { title: "Guest insights", Component: GuestInsights },
-  accommodation: {
-    title: "Accommodation performance",
-    Component: AccommodationPerformance,
-  },
-  "accommodation-detail": {
-    title: "Accommodation performance detail",
-    Component: AccommodationDetail,
-  },
-  financial: { title: "Financial performance", Component: FinancialReport },
-  operations: {
-    title: "Operations performance",
-    Component: OperationsPerformance,
-  },
-  housekeeping: {
-    title: "Housekeeping performance",
-    Component: HousekeepingPerformance,
-  },
-  maintenance: {
-    title: "Maintenance performance",
-    Component: MaintenancePerformance,
-  },
-  "maintenance-downtime": {
-    title: "Maintenance downtime detail",
-    Component: MaintenanceDowntime,
-  },
+const reportKeys = new Set([
+  "occupancy",
+  "reservations",
+  "rooms",
+  "operations",
+  "financial",
+]);
+
+const legacy: Record<string, string> = {
+  overview: "",
+  "occupancy-detail": "/occupancy",
+  "booking-movement": "/occupancy?view=forecast",
+  "booking-cohort": "/reservations",
+  "arrivals-departures": "/reservations",
+  "guest-insights": "/reservations",
+  accommodation: "/rooms",
+  "accommodation-detail": "/rooms",
+  housekeeping: "/operations",
+  maintenance: "/operations",
+  "maintenance-downtime": "/operations",
 };
-
-function getReport(slug: string) {
-  return slug in reports ? reports[slug as keyof typeof reports] : null;
-}
-
-export function generateStaticParams() {
-  return Object.keys(reports).map((report) => ({ report }));
-}
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { report } = await params;
-  return { title: getReport(report)?.title };
+  return { title: reportKeys.has(report) ? humanize(report) : "Reports" };
 }
 
 export default function ReportPage({ params }: Props) {
@@ -95,7 +44,9 @@ export default function ReportPage({ params }: Props) {
 
 async function Report({ params }: { params: Props["params"] }) {
   const { propertyId, report } = await params;
-  const match = getReport(report);
-  if (!match) notFound();
-  return <match.Component key={propertyId} propertyId={propertyId} />;
+  if (report in legacy) {
+    redirect(`/properties/${propertyId}/reports${legacy[report]}`);
+  }
+  if (!reportKeys.has(report)) notFound();
+  return <SectionReport key={report} reportKey={report} />;
 }

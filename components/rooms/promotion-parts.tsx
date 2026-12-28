@@ -2,66 +2,10 @@
 
 import type { ReactNode } from "react";
 import { Check, ChevronDown, CircleCheck, X } from "lucide-react";
-import { nightlyRate } from "@/lib/data/pricing-records";
-import {
-  discountOn,
-  promotionStateLabels,
-  promotionStateTones,
-  type PromotionState,
-} from "@/lib/data/promotion-records";
-import { longDayLabel } from "@/lib/data/restriction-records";
-import { formatNaira } from "@/lib/data/room-rates";
-import type { ApprovedRoomType } from "@/lib/data/room-registration";
-import { usePricing } from "@/lib/rooms/pricing-store";
-import { usePromotionRecords } from "@/lib/rooms/promotion-store";
-import { useToday } from "@/lib/rooms/registration-store";
-import { useRoomTypeList } from "@/lib/rooms/room-type-store";
 import { cn } from "@/lib/utils/cn";
 import { Menu } from "../ui/menu";
 import { focusRing } from "../maintenance/maintenance-parts";
-import { Note, Pill, SummaryRows, cardClasses } from "./type-parts";
-
-export function PromotionPill({ state }: { state: PromotionState }) {
-  return (
-    <Pill tone={promotionStateTones[state]}>{promotionStateLabels[state]}</Pill>
-  );
-}
-
-export function promotionHrefs(propertyId: string) {
-  const rooms = `/properties/${propertyId}/rooms`;
-  const list = `${rooms}/promotions`;
-  return {
-    rooms,
-    list,
-    create: `${list}/new`,
-    review: `${list}/review`,
-    preview: (reference?: string) =>
-      reference ? `${list}/preview?promotion=${reference}` : `${list}/preview`,
-    detail: (reference: string) => `${list}/${reference}`,
-    edit: (reference: string) => `${list}/${reference}/edit`,
-    versions: (reference: string) => `${list}/${reference}/versions`,
-  };
-}
-
-export function usePromotionContext(
-  propertyId: string,
-  roomTypes: ApprovedRoomType[],
-) {
-  const today = useToday();
-  const typeList = useRoomTypeList(propertyId, roomTypes);
-  const promotions = usePromotionRecords(propertyId);
-  const pricing = usePricing(propertyId);
-  const rateFor = (typeId: string, night: string) =>
-    nightlyRate(
-      pricing.standards.filter((item) => item.roomTypeId === typeId),
-      pricing.specials.filter((item) => item.roomTypeId === typeId),
-      night,
-      today ?? night,
-    ).amount;
-  const typeNames = (ids: string[]) =>
-    typeList.filter((type) => ids.includes(type.id)).map((type) => type.name);
-  return { today, typeList, promotions, pricing, rateFor, typeNames };
-}
+import { Note, cardClasses } from "./type-parts";
 
 export function RoomTypePicker({
   types,
@@ -153,66 +97,6 @@ export function RoomTypePicker({
         )}
       </Menu>
     </div>
-  );
-}
-
-export function DiscountPreview({
-  typeName,
-  night,
-  rate,
-  discount,
-  discountLabel = "Promotion discount",
-  children,
-}: {
-  typeName: string | undefined;
-  night: string | null;
-  rate: number;
-  discount: number | null;
-  discountLabel?: string;
-  children?: ReactNode;
-}) {
-  const ready = Boolean(typeName && night && discount);
-  const amount = ready ? discountOn(rate, discount!) : 0;
-  return (
-    <section className={cardClasses}>
-      <h2 className="text-lg font-bold text-ink">Discount preview</h2>
-      <p className="text-xs text-ink-muted">Example for one eligible night.</p>
-      {ready ? (
-        <>
-          <p className="mt-3 text-[13px] font-bold text-ink">
-            {typeName} · {longDayLabel(night!)}
-          </p>
-          <SummaryRows
-            className="mt-1"
-            rows={[
-              { label: "Applicable nightly rate", value: formatNaira(rate) },
-              {
-                label: discountLabel,
-                value: `-${formatNaira(amount)}${discountLabel === "Promotion discount" ? ` (${discount}%)` : ""}`,
-              },
-            ]}
-          />
-          <div className="mt-2 rounded-lg bg-success-50 px-3.5 py-3">
-            <div className="flex items-center justify-between gap-3">
-              <p className="text-[13px] font-semibold text-success">
-                Discounted night
-              </p>
-              <p className="text-xl font-bold text-success">
-                {formatNaira(rate - amount)}
-              </p>
-            </div>
-            <p className="mt-0.5 text-[11px] text-success">
-              Illustrative, before applicable fees and taxes
-            </p>
-          </div>
-        </>
-      ) : (
-        <p className="mt-4 rounded-lg bg-canvas px-3.5 py-6 text-center text-xs text-ink-muted">
-          Choose a room type, stay nights and discount to see an example.
-        </p>
-      )}
-      {children}
-    </section>
   );
 }
 

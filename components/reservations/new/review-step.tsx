@@ -3,6 +3,7 @@
 import type { ReactNode } from "react";
 import { TriangleAlert } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
+import { errorMessage } from "@/lib/api/errors";
 
 type ReviewRow = { label: string; value: ReactNode };
 
@@ -95,11 +96,10 @@ export function ReviewStep({
 }
 
 type UnavailableBannerProps = {
-  roomName: string;
-  range: string;
+  error: unknown;
 };
 
-export function UnavailableBanner({ roomName, range }: UnavailableBannerProps) {
+export function UnavailableBanner({ error }: UnavailableBannerProps) {
   return (
     <div
       role="alert"
@@ -109,9 +109,7 @@ export function UnavailableBanner({ roomName, range }: UnavailableBannerProps) {
         <TriangleAlert className="size-4 text-[#b45309]" aria-hidden="true" />
       </span>
       <div>
-        <p className="text-[13px] font-bold text-ink">
-          {roomName} is no longer available for {range}
-        </p>
+        <p className="text-[13px] font-bold text-ink">{errorMessage(error)}</p>
         <p className="mt-0.5 text-xs text-ink-muted">
           Choose another room type or change the dates. Your guest and payment
           details will carry over.

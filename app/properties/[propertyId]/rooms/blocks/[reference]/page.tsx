@@ -2,7 +2,6 @@ import { Suspense } from "react";
 import type { Metadata } from "next";
 import { RestrictionRoute } from "@/components/rooms/restriction-detail";
 import { PageSpinner } from "@/components/ui/page-spinner";
-import { getApprovedRoomTypes } from "@/lib/data/room-registration";
 
 type Props = PageProps<"/properties/[propertyId]/rooms/blocks/[reference]">;
 
@@ -24,7 +23,6 @@ async function Content({ params }: { params: Props["params"] }) {
     <RestrictionRoute
       key={`${propertyId}-${reference}`}
       propertyId={propertyId}
-      roomTypes={getApprovedRoomTypes(propertyId)}
       reference={decodeURIComponent(reference)}
     />
   );

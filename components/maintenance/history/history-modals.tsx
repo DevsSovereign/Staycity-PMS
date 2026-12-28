@@ -1,17 +1,17 @@
 "use client";
 
-import { useTransition, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { ArrowRight, Download, FileText } from "lucide-react";
 import Link from "next/link";
+import { useMutation } from "@tanstack/react-query";
+import { FormAlert } from "@/components/ui/form-alert";
 import { Modal, ModalButton, ModalFooter } from "@/components/ui/modal";
-import { formatDay, formatFullStamp } from "@/lib/data/issue-details";
 import {
-  historyLabels,
+  formatDay,
+  formatFullStamp,
   type HistoryEntry,
-} from "@/lib/data/maintenance-history";
-import type { Technician } from "@/lib/data/maintenance-issues";
+} from "@/lib/maintenance/model";
 import { cn } from "@/lib/utils/cn";
-import { wait } from "@/lib/utils/wait";
 import { StatusPill, focusRing } from "../maintenance-parts";
 import {
   BlockPill,
@@ -34,16 +34,7 @@ const noteLabels: Partial<Record<HistoryEntry["kind"], string>> = {
   "block-scheduled": "Note",
   "technician-reassigned": "Reason",
   "technician-assigned": "Note",
-  "conflict-flagged": "Details",
-};
-
-const technicianNotes: Partial<Record<HistoryEntry["kind"], string>> = {
-  "technician-added":
-    "Technician record created and available for assignments.",
-  "technician-deactivated":
-    "Technician is no longer available for new maintenance assignments.",
-  "technician-reactivated":
-    "Technician is available for new maintenance assignments again.",
+  other: "Details",
 };
 
 const linkClasses = cn(
@@ -82,19 +73,14 @@ const nonePill = (
 
 export function ActivityModal({
   entry,
-  technicians,
-  propertyId,
+  routeKey,
   onClose,
 }: {
   entry: HistoryEntry;
-  technicians: Technician[];
-  propertyId: string;
+  routeKey: string;
   onClose: () => void;
 }) {
   const { icon: Icon, className } = historyIcons[entry.kind];
-  const technician = technicians.find(
-    (item) => item.value === entry.technician,
-  );
   const technicianEvent = entry.kind.startsWith("technician-");
   const blockEvent =
     entry.kind.startsWith("block-") || entry.kind === "housekeeping-handoff";
@@ -112,32 +98,32 @@ export function ActivityModal({
     case "issue-resolved":
       summary = (
         <Transition
-          from={<StatusPill value={entry.fromStatus ?? "in-progress"} />}
-          to={<StatusPill value="resolved" />}
+          from={<StatusPill value="IN_PROGRESS" />}
+          to={<StatusPill value="RESOLVED" />}
         />
       );
       break;
     case "work-started":
       summary = (
         <Transition
-          from={<StatusPill value="reported" />}
-          to={<StatusPill value="in-progress" />}
+          from={<StatusPill value="REPORTED" />}
+          to={<StatusPill value="IN_PROGRESS" />}
         />
       );
       break;
     case "issue-reported":
-      summary = <StatusPill value="reported" />;
+      summary = <StatusPill value="REPORTED" />;
       break;
     case "block-released":
       summary = (
         <StatusChange
           from={{
             label: "Previous block status",
-            node: <BlockPill status="active" />,
+            node: <BlockPill status="ACTIVE" />,
           }}
           to={{
             label: "New block status",
-            node: <BlockPill status="released" />,
+            node: <BlockPill status="RELEASED" />,
           }}
         />
       );
@@ -147,7 +133,7 @@ export function ActivityModal({
         <StatusChange
           from={{
             label: "Previous block status",
-            node: <BlockPill status="scheduled" />,
+            node: <BlockPill status="SCHEDULED" />,
           }}
           to={{ label: "New block status", node: cancelledPill }}
         />
@@ -163,7 +149,7 @@ export function ActivityModal({
             node: (
               <BlockPill
                 status={
-                  entry.kind === "block-activated" ? "active" : "scheduled"
+                  entry.kind === "block-activated" ? "ACTIVE" : "SCHEDULED"
                 }
               />
             ),
@@ -172,10 +158,10 @@ export function ActivityModal({
       );
       break;
     case "block-extended":
-      summary = entry.block?.end ? (
+      summary = entry.blockEnd ? (
         <p className="text-center text-[13px] text-ink">
           Block now ends{" "}
-          <span className="font-bold">{formatDay(entry.block.end)}</span>
+          <span className="font-bold">{formatDay(entry.blockEnd)}</span>
         </p>
       ) : null;
       break;
@@ -184,7 +170,7 @@ export function ActivityModal({
         <StatusChange
           from={{
             label: "Maintenance block",
-            node: <BlockPill status="released" />,
+            node: <BlockPill status="RELEASED" />,
           }}
           to={{ label: "Room condition", node: <DirtyPill /> }}
         />
@@ -192,28 +178,21 @@ export function ActivityModal({
       break;
   }
 
-  if (technicianEvent || entry.kind === "technician-assigned") {
-    summary = technician ? (
+  if (technicianEvent) {
+    summary = entry.technician ? (
       <div className="flex items-center gap-3">
-        <TechnicianAvatar
-          name={technician.label}
-          index={Math.max(0, technicians.indexOf(technician))}
-        />
+        <TechnicianAvatar name={entry.technician} index={0} />
         <div>
-          <p className="text-[13px] font-bold text-ink">{technician.label}</p>
-          {technician.specialty ? (
-            <p className="text-xs text-ink-muted">{technician.specialty}</p>
-          ) : null}
+          <p className="text-[13px] font-bold text-ink">{entry.technician}</p>
         </div>
       </div>
     ) : null;
   }
 
-  const facts: [string, string][] = [["Updated by", entry.updatedBy]];
-  if (entry.triggeredBy) facts.push(["Triggered by", entry.triggeredBy]);
+  const facts: [string, string][] = [["Updated by", entry.updatedBy ?? "—"]];
   facts.push(["Date & time", formatFullStamp(entry.at)]);
-  if (!technicianEvent && technician && entry.kind !== "technician-assigned")
-    facts.push(["Technician", technician.label]);
+  if (!technicianEvent && entry.technician)
+    facts.push(["Technician", entry.technician]);
 
   const note =
     entry.kind === "housekeeping-handoff"
@@ -235,7 +214,7 @@ export function ActivityModal({
             strokeWidth={1.75}
             aria-hidden="true"
           />
-          {historyLabels[entry.kind]}
+          {entry.label}
         </p>
         {summary ? (
           <InfoBox tone="info" className="justify-center [&>div]:flex-none">
@@ -250,11 +229,7 @@ export function ActivityModal({
             </div>
           ))}
         </dl>
-        {technicianNotes[entry.kind] ? (
-          <p className="rounded-lg bg-[#fef3e6] px-3.5 py-3 text-xs text-ink">
-            {technicianNotes[entry.kind]}
-          </p>
-        ) : note && noteLabel ? (
+        {note && noteLabel ? (
           <div className="rounded-lg bg-[#f2f4f7] px-3.5 py-3">
             <p className="text-xs font-bold text-ink">{noteLabel}</p>
             <p className="mt-1 text-xs text-ink-muted">{note}</p>
@@ -262,9 +237,9 @@ export function ActivityModal({
         ) : null}
       </div>
       <ModalFooter className="items-center justify-between">
-        {entry.reference ? (
+        {entry.issueId ? (
           <Link
-            href={`/properties/${propertyId}/maintenance/issues/${entry.reference}`}
+            href={`/properties/${routeKey}/maintenance/issues/${entry.issueId}`}
             className={linkClasses}
           >
             View issue
@@ -272,7 +247,7 @@ export function ActivityModal({
           </Link>
         ) : (
           <Link
-            href={`/properties/${propertyId}/maintenance/team`}
+            href={`/properties/${routeKey}/maintenance/team`}
             className={linkClasses}
           >
             View maintenance team
@@ -296,9 +271,10 @@ export function ExportHistoryModal({
   scope: [string, string][];
   count: number;
   onClose: () => void;
-  onExport: () => void;
+  onExport: () => Promise<unknown>;
 }) {
-  const [pending, startTransition] = useTransition();
+  const action = useMutation({ mutationFn: onExport });
+  const pending = action.isPending;
 
   return (
     <Modal
@@ -333,6 +309,7 @@ export function ExportHistoryModal({
         <p className="text-xs text-ink-muted">
           The export includes all matching records, not just the current page.
         </p>
+        <FormAlert error={action.error} />
       </div>
       <ModalFooter>
         <ModalButton tone="secondary" onClick={onClose} disabled={pending}>
@@ -341,12 +318,7 @@ export function ExportHistoryModal({
         <ModalButton
           pending={pending}
           className="sm:min-w-[148px]"
-          onClick={() =>
-            startTransition(async () => {
-              await wait(800);
-              onExport();
-            })
-          }
+          onClick={() => action.mutate()}
         >
           <Download className="size-4" strokeWidth={2} />
           Export history

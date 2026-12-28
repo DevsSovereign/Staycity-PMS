@@ -1,6 +1,7 @@
 "use client";
 
-import { useId, useState, useTransition } from "react";
+import { useId, useState } from "react";
+import { useMutation } from "@tanstack/react-query";
 import {
   Modal,
   ModalButton,
@@ -9,59 +10,77 @@ import {
   modalLabelClasses,
 } from "@/components/ui/modal";
 import { SelectMenu } from "@/components/ui/select-menu";
-import { currentUser } from "@/lib/data/current-user";
-import {
-  formatNaira,
-  formatNights,
-  getVerifiedRate,
-  minStayOptions,
-} from "@/lib/data/room-rates";
-import type { ApprovedRoomType } from "@/lib/data/room-registration";
-import { confirmRate, submitProposal } from "@/lib/rooms/rates-store";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { fieldError } from "@/lib/api/errors";
+import { inventoryApi } from "@/lib/api/inventory";
+import type { OpeningRate } from "@/lib/api/rates";
 import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
-import { wait } from "@/lib/utils/wait";
+import { FormAlert } from "../ui/form-alert";
 import { focusRing } from "../maintenance/maintenance-parts";
+import { formatMoney, nightsWord, useRefreshPricing } from "./pricing-parts";
+import { openingName } from "./rates-restrictions";
 import { RoomTypePhoto } from "./room-parts";
+
+const minStayOptions = Array.from({ length: 14 }, (_, index) => index + 1);
 
 const minStaySelect = minStayOptions.map((nights) => ({
   value: String(nights),
-  label: formatNights(nights),
+  label: nightsWord(nights),
 }));
 
-function RoomTypeSummary({ roomType }: { roomType: ApprovedRoomType }) {
+function RoomTypeSummary({
+  rate,
+  approved,
+}: {
+  rate: OpeningRate;
+  approved: number | null;
+}) {
   return (
     <div className="flex items-center gap-3 border-b border-line pb-4">
       <RoomTypePhoto
-        name={roomType.name}
+        name={openingName(rate)}
         sizes="48px"
         className="h-9 w-12 shrink-0 rounded-md"
       />
       <div className="min-w-0">
         <p className="truncate text-[13px] font-semibold text-ink">
-          {roomType.name}
+          {openingName(rate)}
         </p>
-        <p className="text-[11px] text-ink-muted">
-          {roomType.approved} approved rooms
-        </p>
+        {approved !== null ? (
+          <p className="text-[11px] text-ink-muted">
+            {approved} approved rooms
+          </p>
+        ) : null}
       </div>
     </div>
   );
+}
+
+function ErrorText({ message }: { message?: string }) {
+  return message ? (
+    <p role="alert" className="mt-1 text-xs text-danger">
+      {message}
+    </p>
+  ) : null;
 }
 
 function MinStayField({
   value,
   onChange,
   hint,
-  fullWidth = false,
+  error,
   className,
 }: {
   value: number;
   onChange: (nights: number) => void;
   hint?: string;
-  fullWidth?: boolean;
+  error?: string;
   className?: string;
 }) {
+  const options = minStayOptions.includes(value)
+    ? minStaySelect
+    : [...minStaySelect, { value: String(value), label: nightsWord(value) }];
   return (
     <div className={className}>
       <p className={modalLabelClasses}>
@@ -72,12 +91,13 @@ function MinStayField({
           label="Minimum stay"
           value={String(value)}
           onChange={(next) => onChange(Number(next))}
-          options={minStaySelect}
+          options={options}
           floating
-          className={cn("w-full [&>button]:h-10", !fullWidth && "sm:w-[150px]")}
+          className="w-full sm:w-[150px] [&>button]:h-10"
         />
         {hint ? <p className="text-xs text-ink-muted">{hint}</p> : null}
       </div>
+      <ErrorText message={error} />
     </div>
   );
 }
@@ -88,63 +108,76 @@ const footerLink = cn(
 );
 
 type ConfirmRateModalProps = {
-  propertyId: string;
-  roomType: ApprovedRoomType;
-  confirmedMinStay?: number;
+  rate: OpeningRate;
+  approved: number | null;
+  viewing: boolean;
+  canWrite: boolean;
   onClose: () => void;
   onConfirmed?: () => void;
   onPropose: () => void;
 };
 
 export function ConfirmRateModal({
-  propertyId,
-  roomType,
-  confirmedMinStay,
+  rate,
+  approved,
+  viewing,
+  canWrite,
   onClose,
   onConfirmed,
   onPropose,
 }: ConfirmRateModalProps) {
-  const viewing = confirmedMinStay !== undefined;
-  const [minStay, setMinStay] = useState(confirmedMinStay ?? 1);
-  const [pending, startTransition] = useTransition();
-  const verified = getVerifiedRate(roomType.id);
+  const { propertyId } = useWorkspace();
+  const refresh = useRefreshPricing();
+  const current = rate.bookingRules?.minStayNights ?? null;
+  const [minStay, setMinStay] = useState(current ?? 1);
 
-  const confirm = () =>
-    startTransition(async () => {
-      await wait(800);
-      confirmRate(propertyId, roomType.id, minStay, currentUser.name);
+  const confirm = useMutation({
+    mutationFn: async () => {
+      await inventoryApi.confirmRate(propertyId, rate.offerId, {});
+      if (minStay !== current)
+        await inventoryApi.updateOfferBookingRules(propertyId, rate.offerId, {
+          minStayNights: minStay,
+        });
+    },
+    onSuccess: async () => {
+      await refresh();
       toast({
         title: "Rate confirmed",
-        description: `${roomType.name} · ${formatNaira(verified)} per night, ${formatNights(minStay)} minimum stay.`,
+        description: `${openingName(rate)} · ${formatMoney(rate.nightlyRate, rate.currency)} per night, ${nightsWord(minStay)} minimum stay.`,
       });
       onClose();
       onConfirmed?.();
-    });
+    },
+  });
 
   return (
     <Modal
       onClose={onClose}
-      busy={pending}
+      busy={confirm.isPending}
       size="lg"
       title={viewing ? "Room type rate" : "Confirm room type rate"}
     >
-      <RoomTypeSummary roomType={roomType} />
+      <RoomTypeSummary rate={rate} approved={approved} />
       <div className="mt-4 flex flex-wrap items-end justify-between gap-2 rounded-lg border border-brand-500/15 bg-brand-50 px-4 py-3.5">
         <div>
           <p className="text-xs font-semibold text-ink-muted">
             Verified base rate per night
           </p>
           <p className="mt-1.5 text-2xl leading-none font-bold text-ink">
-            {formatNaira(verified)}
+            {formatMoney(rate.nightlyRate, rate.currency)}
           </p>
         </div>
-        <p className="text-xs text-ink-muted">From your approved listing</p>
+        <p className="text-xs text-ink-muted">
+          {rate.weekendRate !== null && rate.weekendRate !== undefined
+            ? `Weekend ${formatMoney(rate.weekendRate, rate.currency)}`
+            : "From your approved listing"}
+        </p>
       </div>
       {viewing ? (
         <div className="mt-4">
           <p className={modalLabelClasses}>Minimum stay</p>
           <p className="text-[13px] text-ink">
-            {formatNights(confirmedMinStay)}
+            {current ? nightsWord(current) : "—"}
           </p>
         </div>
       ) : (
@@ -152,23 +185,35 @@ export function ConfirmRateModal({
           value={minStay}
           onChange={setMinStay}
           hint="Applies to new bookings for this room type."
+          error={fieldError(confirm.error, "minStayNights")}
           className="mt-4"
         />
       )}
+      <FormAlert error={confirm.error} className="mt-4" />
       <ModalFooter className="items-center">
-        <button type="button" onClick={onPropose} className={footerLink}>
-          Propose a different rate
-        </button>
+        {canWrite ? (
+          <button type="button" onClick={onPropose} className={footerLink}>
+            Propose a different rate
+          </button>
+        ) : null}
         {viewing ? (
           <ModalButton tone="secondary" onClick={onClose}>
             Close
           </ModalButton>
         ) : (
           <>
-            <ModalButton tone="secondary" onClick={onClose} disabled={pending}>
+            <ModalButton
+              tone="secondary"
+              onClick={onClose}
+              disabled={confirm.isPending}
+            >
               Cancel
             </ModalButton>
-            <ModalButton pending={pending} onClick={confirm}>
+            <ModalButton
+              pending={confirm.isPending}
+              disabled={!canWrite}
+              onClick={() => confirm.mutate()}
+            >
               Confirm rate
             </ModalButton>
           </>
@@ -178,86 +223,162 @@ export function ConfirmRateModal({
   );
 }
 
+function MoneyField({
+  id,
+  label,
+  value,
+  currency,
+  error,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value: number;
+  currency: string;
+  error?: string;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <div>
+      <label htmlFor={id} className={modalLabelClasses}>
+        {label}
+      </label>
+      <input
+        id={id}
+        type="text"
+        inputMode="numeric"
+        value={value ? formatMoney(value, currency) : ""}
+        aria-invalid={Boolean(error) || undefined}
+        onChange={(e) =>
+          onChange(Number(e.target.value.replace(/[^0-9]/g, "")) || 0)
+        }
+        placeholder={formatMoney(0, currency)}
+        className={cn(modalFieldClasses, "aria-invalid:border-danger")}
+      />
+      <ErrorText message={error} />
+    </div>
+  );
+}
+
+function ReadOnlyMoney({
+  id,
+  label,
+  value,
+}: {
+  id: string;
+  label: string;
+  value: string;
+}) {
+  return (
+    <div>
+      <label htmlFor={id} className={modalLabelClasses}>
+        {label}
+      </label>
+      <input
+        id={id}
+        type="text"
+        value={value}
+        readOnly
+        disabled
+        className={cn(modalFieldClasses, "bg-[#f2f4f7] text-ink")}
+      />
+    </div>
+  );
+}
+
 type ProposeRateModalProps = {
-  propertyId: string;
-  roomType: ApprovedRoomType;
-  initialAmount?: number;
-  initialMinStay?: number;
+  rate: OpeningRate;
+  approved: number | null;
   onClose: () => void;
   onSubmitted?: () => void;
 };
 
 export function ProposeRateModal({
-  propertyId,
-  roomType,
-  initialAmount,
-  initialMinStay,
+  rate,
+  approved,
   onClose,
   onSubmitted,
 }: ProposeRateModalProps) {
   const id = useId();
-  const [amount, setAmount] = useState(initialAmount ?? 0);
-  const [minStay, setMinStay] = useState(initialMinStay ?? 1);
-  const [pending, startTransition] = useTransition();
-  const verified = getVerifiedRate(roomType.id);
+  const { propertyId } = useWorkspace();
+  const refresh = useRefreshPricing();
+  const previous = rate.pendingProposal;
+  const [amount, setAmount] = useState(Number(previous?.nightlyRate ?? 0));
+  const [weekend, setWeekend] = useState(Number(previous?.weekendRate ?? 0));
+  const [reason, setReason] = useState("");
 
-  const submit = () =>
-    startTransition(async () => {
-      await wait(800);
-      submitProposal(propertyId, roomType, amount, minStay, currentUser.name);
+  const submit = useMutation({
+    mutationFn: () =>
+      inventoryApi.proposeRate(propertyId, rate.offerId, {
+        nightlyRate: amount,
+        weekendRate: weekend,
+        reason: reason.trim() || undefined,
+      }),
+    onSuccess: async () => {
+      await refresh();
       toast({
         title: "Proposal submitted",
-        description: `${roomType.name} · ${formatNaira(amount)} per night sent for review.`,
+        description: `${openingName(rate)} · ${formatMoney(amount, rate.currency)} per night sent for review.`,
       });
       onClose();
       onSubmitted?.();
-    });
+    },
+  });
 
   return (
     <Modal
       onClose={onClose}
-      busy={pending}
+      busy={submit.isPending}
       size="lg"
       title="Propose a different rate"
     >
-      <RoomTypeSummary roomType={roomType} />
+      <RoomTypeSummary rate={rate} approved={approved} />
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
-        <div>
-          <label htmlFor={`${id}-verified`} className={modalLabelClasses}>
-            Verified base rate per night
+        <ReadOnlyMoney
+          id={`${id}-verified`}
+          label="Verified base rate per night"
+          value={formatMoney(rate.nightlyRate, rate.currency)}
+        />
+        <MoneyField
+          id={`${id}-proposed`}
+          label="Proposed base rate per night"
+          value={amount}
+          currency={rate.currency}
+          error={fieldError(submit.error, "nightlyRate")}
+          onChange={setAmount}
+        />
+        <ReadOnlyMoney
+          id={`${id}-verified-weekend`}
+          label="Verified weekend rate per night"
+          value={
+            rate.weekendRate !== null && rate.weekendRate !== undefined
+              ? formatMoney(rate.weekendRate, rate.currency)
+              : "—"
+          }
+        />
+        <MoneyField
+          id={`${id}-weekend`}
+          label="Proposed weekend rate per night"
+          value={weekend}
+          currency={rate.currency}
+          error={fieldError(submit.error, "weekendRate")}
+          onChange={setWeekend}
+        />
+        <div className="sm:col-span-2">
+          <label htmlFor={`${id}-reason`} className={modalLabelClasses}>
+            Reason (optional)
           </label>
           <input
-            id={`${id}-verified`}
+            id={`${id}-reason`}
             type="text"
-            value={formatNaira(verified)}
-            readOnly
-            disabled
-            className={cn(modalFieldClasses, "bg-[#f2f4f7] text-ink")}
-          />
-        </div>
-        <div>
-          <label htmlFor={`${id}-proposed`} className={modalLabelClasses}>
-            Proposed base rate per night
-          </label>
-          <input
-            id={`${id}-proposed`}
-            type="text"
-            inputMode="numeric"
-            value={amount ? formatNaira(amount) : ""}
-            onChange={(e) =>
-              setAmount(Number(e.target.value.replace(/[^0-9]/g, "")) || 0)
-            }
-            placeholder="₦0"
+            value={reason}
+            maxLength={200}
+            onChange={(e) => setReason(e.target.value)}
             className={modalFieldClasses}
           />
+          <ErrorText message={fieldError(submit.error, "reason")} />
         </div>
       </div>
-      <MinStayField
-        value={minStay}
-        onChange={setMinStay}
-        fullWidth
-        className="mt-4 sm:max-w-[calc(50%-8px)]"
-      />
       <div className="mt-4 rounded-lg bg-brand-50 px-3.5 py-3">
         <p className="text-xs font-semibold text-brand-700">
           StayCity Administration reviews this proposal.
@@ -266,11 +387,20 @@ export function ProposeRateModal({
           Once approved, the new rate can be used when it becomes effective.
         </p>
       </div>
+      <FormAlert error={submit.error} className="mt-4" />
       <ModalFooter>
-        <ModalButton tone="secondary" onClick={onClose} disabled={pending}>
+        <ModalButton
+          tone="secondary"
+          onClick={onClose}
+          disabled={submit.isPending}
+        >
           Cancel
         </ModalButton>
-        <ModalButton pending={pending} disabled={amount <= 0} onClick={submit}>
+        <ModalButton
+          pending={submit.isPending}
+          disabled={amount <= 0 || weekend <= 0}
+          onClick={() => submit.mutate()}
+        >
           Submit for review
         </ModalButton>
       </ModalFooter>

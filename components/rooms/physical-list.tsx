@@ -10,67 +10,53 @@ import {
   Wrench,
 } from "lucide-react";
 import Link from "next/link";
-import { roomFloorShort } from "@/lib/data/physical-room-records";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import type { Space, SpaceCondition, SpaceQuery } from "@/lib/api/inventory";
 import {
-  blockState,
-  compareRoomNames,
-  housekeepingLabels,
-  type ApprovedRoomType,
-  type HousekeepingState,
-  type RegisteredRoom,
-} from "@/lib/data/room-registration";
-import {
-  completeRegistration,
-  resetRegistration,
-  useAllRooms,
-  useSetupComplete,
-  useToday,
-} from "@/lib/rooms/registration-store";
-import { useRoomTypeList } from "@/lib/rooms/room-type-store";
-import { useInventoryModel } from "@/lib/rooms/unit-store";
+  conditionLabels,
+  isRetiredSpace,
+  offerName,
+  useOffers,
+  useSetupProgress,
+  useSpaces,
+} from "@/lib/rooms/inventory";
 import { cn } from "@/lib/utils/cn";
 import { Pagination } from "../reservations/pagination";
+import { LoadError } from "../ui/load-error";
+import { PageSpinner } from "../ui/page-spinner";
 import { SelectMenu } from "../ui/select-menu";
-import { StatCard } from "../maintenance/maintenance-parts";
 import { RestrictionBlockModal } from "./restriction-modals";
 import { PhysicalRooms } from "./physical-rooms";
 import {
   BlockValue,
   ConditionPill,
+  CountCard,
   EditRoomModal,
   InventoryPill,
   OccupancyPill,
   RoomActionsMenu,
-  currentBlock,
   roomHref,
 } from "./physical-parts";
 import { primaryButton } from "./room-parts";
-import { SetupToggle } from "./rooms-overview";
-import { PhysicalUnits } from "./unit-record";
 import { Breadcrumb, cardClasses, linkClasses } from "./type-parts";
 
-type Props = { propertyId: string; roomTypes: ApprovedRoomType[] };
+type Props = { propertyId: string };
 
-export function PhysicalRoomsRoute({ propertyId, roomTypes }: Props) {
-  const done = useSetupComplete(propertyId, roomTypes);
-  const model = useInventoryModel();
-  return (
-    <>
-      {done ? (
-        model === "hotel" ? (
-          <PhysicalRoomList propertyId={propertyId} roomTypes={roomTypes} />
-        ) : (
-          <PhysicalUnits key={model} propertyId={propertyId} model={model} />
-        )
-      ) : (
-        <PhysicalRooms propertyId={propertyId} roomTypes={roomTypes} />
-      )}
-      <SetupToggle
-        complete={done}
-        onSetup={() => resetRegistration(propertyId)}
-        onComplete={() => completeRegistration(propertyId, roomTypes)}
+export function PhysicalRoomsRoute({ propertyId }: Props) {
+  const progress = useSetupProgress();
+  if (progress.isPending) return <PageSpinner />;
+  if (progress.error)
+    return (
+      <LoadError
+        error={progress.error}
+        onRetry={() => progress.refetch()}
+        retrying={progress.isFetching}
       />
-    </>
+    );
+  return progress.data.inventory.remaining > 0 ? (
+    <PhysicalRooms propertyId={propertyId} progress={progress.data} />
+  ) : (
+    <PhysicalRoomList propertyId={propertyId} />
   );
 }
 
@@ -78,14 +64,14 @@ const pageSize = 8;
 
 const occupancyOptions = [
   { value: "all", label: "All occupancy" },
-  { value: "occupied", label: "Occupied" },
-  { value: "vacant", label: "Vacant" },
+  { value: "OCCUPIED", label: "Occupied" },
+  { value: "VACANT", label: "Vacant" },
 ];
 
 const conditionOptions = [
   { value: "all", label: "All conditions" },
-  ...(["ready", "clean", "dirty", "not-assessed"] as HousekeepingState[]).map(
-    (value) => ({ value, label: housekeepingLabels[value] }),
+  ...(["READY", "CLEAN", "DIRTY", "NOT_ASSESSED"] as SpaceCondition[]).map(
+    (value) => ({ value, label: conditionLabels[value] }),
   ),
 ];
 
@@ -98,7 +84,6 @@ const blockOptions = [
 const inventoryOptions = [
   { value: "all", label: "All inventory states" },
   { value: "registered", label: "Registered" },
-  { value: "retired", label: "Retired" },
 ];
 
 const columns = [
@@ -112,10 +97,14 @@ const columns = [
   "Actions",
 ];
 
-function PhysicalRoomList({ propertyId, roomTypes }: Props) {
-  const all = useAllRooms(propertyId);
-  const today = useToday();
-  const typeList = useRoomTypeList(propertyId, roomTypes);
+function useCount(query: SpaceQuery) {
+  const result = useSpaces({ ...query, page: 1, pageSize: 1 });
+  return result.data?.pagination.total ?? null;
+}
+
+function PhysicalRoomList({ propertyId }: Props) {
+  const { can } = useWorkspace();
+  const offers = useOffers();
   const [search, setSearch] = useState("");
   const [type, setType] = useState("all");
   const [occupancy, setOccupancy] = useState("all");
@@ -123,43 +112,47 @@ function PhysicalRoomList({ propertyId, roomTypes }: Props) {
   const [block, setBlock] = useState("all");
   const [inventory, setInventory] = useState("all");
   const [page, setPage] = useState(1);
-  const [editing, setEditing] = useState<RegisteredRoom | null>(null);
-  const [blocking, setBlocking] = useState<RegisteredRoom | null>(null);
+  const [editing, setEditing] = useState<Space | null>(null);
+  const [blocking, setBlocking] = useState<Space | null>(null);
   const roomsHref = `/properties/${propertyId}/rooms`;
+  const writable = can("inventory.write");
 
-  const typeName = (id: string) =>
-    typeList.find((item) => item.id === id)?.name ?? "Room";
-  const rooms = [...all].sort(
-    (a, b) =>
-      Number(Boolean(a.retired)) - Number(Boolean(b.retired)) ||
-      compareRoomNames(a.name, b.name),
-  );
-  const active = rooms.filter((room) => !room.retired);
-  const activeBlock = (room: RegisteredRoom) =>
-    Boolean(room.block && blockState(room.block, today) === "active");
-  const occupiedCount = active.filter((room) => room.occupied).length;
-  const readyCount = active.filter(
-    (room) =>
-      !room.occupied && room.housekeeping === "ready" && !activeBlock(room),
-  ).length;
-  const blockedCount = active.filter(activeBlock).length;
+  const registeredCount = useCount({});
+  const occupiedCount = useCount({ sellingState: "OCCUPIED" });
+  const readyCount = useCount({ sellingState: "VACANT_READY" });
+  const blockedCount = useCount({ sellingState: "VACANT_BLOCKED" });
 
-  const query = search.trim().toLowerCase();
-  const filtered = rooms.filter(
-    (room) =>
-      (!query || room.name.toLowerCase().includes(query)) &&
-      (type === "all" || room.roomTypeId === type) &&
-      (occupancy === "all" ||
-        (occupancy === "occupied") === Boolean(room.occupied)) &&
-      (condition === "all" || room.housekeeping === condition) &&
-      (block === "all" ||
-        (block === "blocked") === Boolean(currentBlock(room, today))) &&
-      (inventory === "all" ||
-        (inventory === "retired") === Boolean(room.retired)),
-  );
-  const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const query: SpaceQuery = {
+    search: search.trim() || undefined,
+    offerId: type === "all" ? undefined : type,
+    occupancy: occupancy === "all" ? undefined : occupancy,
+    condition: condition === "all" ? undefined : (condition as SpaceCondition),
+    blocked: block === "all" ? undefined : block === "blocked",
+    includeRetired: inventory === "all",
+    page,
+    pageSize,
+  };
+  const spaces = useSpaces(query);
+  const filtered =
+    Boolean(search.trim()) ||
+    type !== "all" ||
+    occupancy !== "all" ||
+    condition !== "all" ||
+    block !== "all";
+
+  const typeList = (offers.data ?? []).map((offer) => ({
+    id: offer.id,
+    name: offerName(offer),
+  }));
+  const typeName = (space: Space) =>
+    space.offer?.name ??
+    typeList.find((item) => item.id === space.offerId)?.name ??
+    "Room";
+
+  const visible = spaces.data?.items ?? [];
+  const total = spaces.data?.pagination.total ?? 0;
+  const pageCount = Math.max(1, spaces.data?.pagination.totalPages ?? 1);
   const current = Math.min(page, pageCount);
-  const visible = filtered.slice((current - 1) * pageSize, current * pageSize);
 
   const filter = (set: (value: string) => void) => (value: string) => {
     set(value);
@@ -184,7 +177,6 @@ function PhysicalRoomList({ propertyId, roomTypes }: Props) {
   return (
     <div className="flex flex-1 flex-col px-4 pt-5 pb-10 sm:px-6">
       <Breadcrumb
-        separator="slash"
         items={[
           { label: "Rooms & Inventory", href: roomsHref },
           { label: "Physical rooms" },
@@ -198,7 +190,7 @@ function PhysicalRoomList({ propertyId, roomTypes }: Props) {
             status.
           </p>
         </div>
-        {firstType ? (
+        {firstType && writable ? (
           <Link
             href={`${roomsHref}/types/${firstType}/register`}
             className={cn(primaryButton, "h-10 px-4 text-[13px]")}
@@ -210,28 +202,28 @@ function PhysicalRoomList({ propertyId, roomTypes }: Props) {
       </header>
 
       <dl className="mt-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard
+        <CountCard
           label="Registered rooms"
-          value={active.length}
+          value={registeredCount}
           hint="Current registered physical rooms"
           icon={BedDouble}
           tone="bg-brand-50 text-brand-500"
         />
-        <StatCard
+        <CountCard
           label="Occupied rooms"
           value={occupiedCount}
           hint="Checked-in room stays"
           icon={UserRound}
           tone="bg-[#f1ebfd] text-[#7c3aed]"
         />
-        <StatCard
+        <CountCard
           label="Ready for assignment"
           value={readyCount}
           hint="Vacant, Ready and unblocked"
           icon={CircleCheck}
           tone="bg-success-50 text-success"
         />
-        <StatCard
+        <CountCard
           label="Blocked rooms"
           value={blockedCount}
           hint="Current physical restrictions"
@@ -302,7 +294,31 @@ function PhysicalRoomList({ propertyId, roomTypes }: Props) {
           />
         </div>
 
-        {filtered.length === 0 ? (
+        {spaces.error ? (
+          <LoadError
+            error={spaces.error}
+            onRetry={() => spaces.refetch()}
+            retrying={spaces.isFetching}
+          />
+        ) : spaces.isPending ? (
+          <PageSpinner />
+        ) : total === 0 && !filtered ? (
+          <div className="mt-4 flex flex-col items-center rounded-xl border border-dashed border-line px-4 py-14 text-center">
+            <span className="flex size-12 items-center justify-center rounded-full bg-brand-50 text-brand-600">
+              <BedDouble
+                className="size-5"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+            </span>
+            <p className="mt-3 text-base font-bold text-ink">
+              No rooms registered yet
+            </p>
+            <p className="mt-1 text-[13px] text-ink-muted">
+              Registered rooms will appear here.
+            </p>
+          </div>
+        ) : total === 0 ? (
           <div className="mt-4 flex flex-col items-center rounded-xl border border-dashed border-line px-4 py-14 text-center">
             <span className="flex size-12 items-center justify-center rounded-full bg-brand-50 text-brand-600">
               <Search
@@ -353,41 +369,37 @@ function PhysicalRoomList({ propertyId, roomTypes }: Props) {
                     className="border-b border-line last:border-b-0"
                   >
                     <td className="px-3 py-3 font-semibold text-ink">
-                      {room.name}
+                      {room.identifier}
                     </td>
-                    <td className="px-3 py-3 text-ink">
-                      {typeName(room.roomTypeId)}
-                    </td>
-                    <td className="px-3 py-3 text-ink">
-                      {roomFloorShort(room)}
+                    <td className="px-3 py-3 text-ink">{typeName(room)}</td>
+                    <td className="px-3 py-3 text-ink">{room.floor || "—"}</td>
+                    <td className="px-3 py-3">
+                      <OccupancyPill space={room} />
                     </td>
                     <td className="px-3 py-3">
-                      <OccupancyPill room={room} />
-                    </td>
-                    <td className="px-3 py-3">
-                      <ConditionPill room={room} />
+                      <ConditionPill space={room} />
                     </td>
                     <td className="px-3 py-3 text-ink">
-                      <BlockValue room={room} today={today} />
+                      <BlockValue space={room} />
                     </td>
                     <td className="px-3 py-3">
-                      <InventoryPill room={room} />
+                      <InventoryPill space={room} />
                     </td>
                     <td className="px-3 py-3">
                       <div className="flex items-center justify-end gap-2">
                         <Link
                           href={roomHref(propertyId, room.id)}
-                          aria-label={`View room ${room.name}`}
+                          aria-label={`View room ${room.identifier}`}
                           className={linkClasses}
                         >
                           View
                         </Link>
-                        {room.retired ? (
+                        {isRetiredSpace(room) || !writable ? (
                           <span className="size-8" aria-hidden="true" />
                         ) : (
                           <RoomActionsMenu
                             propertyId={propertyId}
-                            room={room}
+                            space={room}
                             onEdit={() => setEditing(room)}
                             onBlock={() => setBlocking(room)}
                           />
@@ -401,36 +413,36 @@ function PhysicalRoomList({ propertyId, roomTypes }: Props) {
           </div>
         )}
 
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-          <p className="text-xs text-ink-muted">
-            {filtered.length === 0
-              ? `Showing 0 matching rooms · ${active.length} registered`
-              : `Showing ${(current - 1) * pageSize + 1}–${(current - 1) * pageSize + visible.length} of ${filtered.length} ${filtered.length === 1 ? "room" : "rooms"}`}
-          </p>
-          {pageCount > 1 ? (
-            <Pagination
-              page={current}
-              pageCount={pageCount}
-              onChange={setPage}
-            />
-          ) : null}
-        </div>
+        {spaces.data ? (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-ink-muted">
+              {total === 0
+                ? "Showing 0 matching rooms"
+                : `Showing ${(current - 1) * pageSize + 1}–${(current - 1) * pageSize + visible.length} of ${total} ${total === 1 ? "room" : "rooms"}`}
+            </p>
+            {pageCount > 1 ? (
+              <Pagination
+                page={current}
+                pageCount={pageCount}
+                onChange={setPage}
+              />
+            ) : null}
+          </div>
+        ) : null}
       </section>
 
       {editing ? (
         <EditRoomModal
-          propertyId={propertyId}
-          room={editing}
-          typeName={typeName(editing.roomTypeId)}
+          space={editing}
+          typeName={typeName(editing)}
           onClose={() => setEditing(null)}
         />
       ) : null}
       {blocking ? (
         <RestrictionBlockModal
           propertyId={propertyId}
-          types={typeList}
-          rooms={active}
-          initialRoom={blocking}
+          initialSpaceId={blocking.id}
+          initialOfferId={blocking.offerId}
           onClose={() => setBlocking(null)}
         />
       ) : null}

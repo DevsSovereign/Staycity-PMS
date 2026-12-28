@@ -53,15 +53,15 @@ async function SectionContent({ params }: { params: Params }) {
   if (!item) notFound();
 
   if (section === "housekeeping") {
-    return <HousekeepingOverview key={propertyId} propertyId={propertyId} />;
+    return <HousekeepingOverview key={propertyId} />;
   }
 
   if (section === "staff") {
-    return <StaffManagement key={propertyId} propertyId={propertyId} />;
+    return <StaffManagement key={propertyId} />;
   }
 
   if (section === "guest-services") {
-    return <GuestsOverview key={propertyId} propertyId={propertyId} />;
+    return <GuestsOverview key={propertyId} />;
   }
 
   return (

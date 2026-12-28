@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useState } from "react";
 import {
   ArrowRight,
   CalendarDays,
@@ -10,32 +10,31 @@ import {
   Lock,
 } from "lucide-react";
 import Link from "next/link";
+import { useQuery } from "@tanstack/react-query";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import type { Offer } from "@/lib/api/inventory";
 import {
-  channelLabels,
-  channelOptions,
-  type SalesChannel,
-} from "@/lib/data/availability-records";
-import type { BlockReason } from "@/lib/data/room-registration";
+  availabilityApi,
+  availabilityKeys,
+  type AvailabilityDay,
+  type NightBreakdown,
+} from "@/lib/api/rates";
+import { reservationKeys, reservationsApi } from "@/lib/api/reservations";
+import { humanize } from "@/lib/api/labels";
 import {
-  blockOn,
-  countWord,
-  currentBlock,
+  isUnitKind,
+  offerName,
+  useAllBlocks,
+  useOffer,
+  useOffers,
+  useToday,
+} from "@/lib/rooms/inventory";
+import {
   dayLabel,
-  fullDayLabel,
-  inHouseStay,
-  nightCell,
-  nightsBetweenKeys,
-  spanLabel,
-  stayCovers,
-  unitReasonLabels,
-  unitReasonNotes,
-  unitReasonOptions,
-  type PhysicalUnit,
-  type UnitData,
-  type UnitModel,
-} from "@/lib/data/unit-records";
-import { blockUnit } from "@/lib/rooms/unit-store";
-import { toast } from "@/lib/toast/toast-store";
+  longDayLabel,
+  shiftDay,
+  stayRange,
+} from "@/lib/rooms/format";
 import { cn } from "@/lib/utils/cn";
 import {
   addDays,
@@ -43,20 +42,13 @@ import {
   startOfMonth,
   toDateKey,
 } from "@/lib/utils/dates";
-import { wait } from "@/lib/utils/wait";
-import { DateField } from "../reservations/new/date-field";
 import { Calendar } from "../ui/calendar";
+import { LoadError } from "../ui/load-error";
 import { Menu } from "../ui/menu";
-import {
-  Modal,
-  ModalButton,
-  ModalFooter,
-  modalFieldClasses,
-  modalLabelClasses,
-} from "../ui/modal";
 import { PageSpinner } from "../ui/page-spinner";
 import { SelectMenu } from "../ui/select-menu";
 import { focusRing } from "../maintenance/maintenance-parts";
+import { RestrictionBlockModal } from "./restriction-modals";
 import { primaryButton } from "./room-parts";
 import {
   Breadcrumb,
@@ -73,9 +65,35 @@ import {
   offerWords,
   plural,
   unitHrefs,
-  useUnitContext,
-  type UnitContext,
 } from "./unit-parts";
+
+export type SalesChannel = "direct" | "marketplace";
+
+const channelLabels: Record<SalesChannel, string> = {
+  direct: "Direct",
+  marketplace: "Marketplace",
+};
+
+const channelOptions = [
+  { value: "direct", label: "Direct sales" },
+  { value: "marketplace", label: "Marketplace sales" },
+];
+
+function sellableFor(day: AvailabilityDay, channel: SalesChannel) {
+  return channel === "direct" ? day.sellableDirect : day.sellableMarketplace;
+}
+
+function closedFor(day: AvailabilityDay, channel: SalesChannel) {
+  return day.closedTo.includes(channel === "direct" ? "DIRECT" : "MARKETPLACE");
+}
+
+function caption(day: AvailabilityDay, channel: SalesChannel) {
+  if (closedFor(day, channel)) return "Sales paused";
+  if (day.blocked > 0 && sellableFor(day, channel) === 0) return "Blocked";
+  if (day.booked > 0 && sellableFor(day, channel) === 0) return "Booked";
+  if (day.held > 0 && sellableFor(day, channel) === 0) return "On hold";
+  return sellableFor(day, channel) > 0 ? "Available" : "Unavailable";
+}
 
 const weekdayShort = new Intl.DateTimeFormat("en-GB", { weekday: "short" });
 const monthYear = new Intl.DateTimeFormat("en-GB", {
@@ -163,66 +181,105 @@ function WeekPanel({
   );
 }
 
-export function UnitCalendar({
-  propertyId,
-  model,
-}: {
-  propertyId: string;
-  model: UnitModel;
-}) {
-  const context = useUnitContext(model);
-  if (!context) return <PageSpinner />;
-  return <CalendarView propertyId={propertyId} model={model} {...context} />;
+export function UnitCalendar({ propertyId }: { propertyId: string }) {
+  const today = useToday();
+  const offers = useOffers();
+  if (offers.error)
+    return (
+      <LoadError
+        error={offers.error}
+        onRetry={() => offers.refetch()}
+        retrying={offers.isFetching}
+      />
+    );
+  if (!today || !offers.data) return <PageSpinner />;
+  return (
+    <CalendarView
+      propertyId={propertyId}
+      today={today}
+      allOffers={offers.data.filter((offer) => isUnitKind(offer.kind))}
+    />
+  );
 }
 
 function CalendarView({
   propertyId,
-  model,
-  data,
   today,
-}: { propertyId: string; model: UnitModel } & UnitContext) {
+  allOffers,
+}: {
+  propertyId: string;
+  today: string;
+  allOffers: Offer[];
+}) {
+  const workspace = useWorkspace();
   const [weekStart, setWeekStart] = useState(today);
   const [offerFilter, setOfferFilter] = useState("all");
   const [channel, setChannel] = useState<SalesChannel>("marketplace");
   const [blocking, setBlocking] = useState(false);
   const hrefs = unitHrefs(propertyId);
-  const distinct = model === "distinct";
   const todayDate = parseDateKey(today);
   const start = parseDateKey(weekStart);
   const days = Array.from({ length: 7 }, (_, index) => addDays(start, index));
-  const endKey = toDateKey(addDays(start, 7));
+  const endKey = shiftDay(weekStart, 7);
+  const offerId = offerFilter === "all" ? undefined : offerFilter;
 
-  const offers = data.offers.filter(
-    (offer) =>
-      data.units.some((unit) => unit.offerId === offer.id) &&
-      (offerFilter === "all" || offer.id === offerFilter),
+  const availability = useQuery({
+    queryKey: availabilityKeys.range(
+      workspace.propertyId,
+      weekStart,
+      endKey,
+      offerId,
+    ),
+    queryFn: () =>
+      availabilityApi.range(workspace.propertyId, weekStart, endKey, offerId),
+  });
+  const calendar = useQuery({
+    queryKey: reservationKeys.calendar(
+      workspace.propertyId,
+      weekStart,
+      endKey,
+      offerId,
+    ),
+    queryFn: () =>
+      reservationsApi.calendar(
+        workspace.propertyId,
+        weekStart,
+        endKey,
+        offerId,
+      ),
+  });
+  const blocks = useAllBlocks();
+
+  const unitIds = new Set(allOffers.map((offer) => offer.id));
+  const rows = (availability.data ?? []).filter((row) =>
+    unitIds.has(row.offerId),
   );
-  const offerIds = new Set(offers.map((offer) => offer.id));
-  const offerName = (id: string) =>
-    data.offers.find((offer) => offer.id === id)?.name ?? "";
+  const kindOf = (id: string) =>
+    allOffers.find((offer) => offer.id === id)?.kind;
+  const nameOf = (id: string, fallback: string) => {
+    const match = allOffers.find((offer) => offer.id === id);
+    return match ? offerName(match) : fallback;
+  };
 
-  const reservations = data.stays
+  const reservations = (calendar.data?.rows ?? [])
+    .filter((row) => unitIds.has(row.offerId))
+    .flatMap((row) => row.stays.map((stay) => ({ ...stay, name: row.name })))
+    .filter((stay) => stay.from < endKey && stay.until > weekStart)
+    .sort((a, b) => a.from.localeCompare(b.from));
+  const restrictions = (blocks.data ?? [])
     .filter(
-      (stay) =>
-        offerIds.has(stay.offerId) &&
-        stay.checkIn < endKey &&
-        stay.checkOut > weekStart,
+      (block) =>
+        (block.status === "ACTIVE" || block.status === "SCHEDULED") &&
+        (!block.offerId || unitIds.has(block.offerId)) &&
+        (!offerId || !block.offerId || block.offerId === offerId) &&
+        block.startDate < endKey &&
+        (!block.expectedEndDate || block.expectedEndDate > weekStart),
     )
-    .sort((a, b) => a.checkIn.localeCompare(b.checkIn));
-  const restrictions = data.units
-    .filter((unit) => offerIds.has(unit.offerId))
-    .flatMap((unit) =>
-      unit.blocks
-        .filter((block) => block.from < endKey && block.until > weekStart)
-        .map((block) => ({ unit, block })),
-    )
-    .sort((a, b) => a.block.from.localeCompare(b.block.from));
-  const firstRestriction = restrictions[0];
+    .sort((a, b) => a.startDate.localeCompare(b.startDate));
 
   return (
     <PageShell>
       <Breadcrumb
-        separator="slash"
         items={[
           { label: "Rooms & Inventory", href: hrefs.rooms },
           { label: "Availability calendar" },
@@ -232,18 +289,23 @@ function CalendarView({
         title="Availability calendar"
         description="Review eligible accommodation for each stay night, not current physical occupancy."
         action={
-          <button
-            type="button"
-            onClick={() => setBlocking(true)}
-            className={cn(primaryButton, "h-10 min-w-[160px] px-4 text-[13px]")}
-          >
-            <CalendarDays
-              className="size-4"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-            Block dates
-          </button>
+          workspace.can("inventory.write") ? (
+            <button
+              type="button"
+              onClick={() => setBlocking(true)}
+              className={cn(
+                primaryButton,
+                "h-10 min-w-[160px] px-4 text-[13px]",
+              )}
+            >
+              <CalendarDays
+                className="size-4"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+              Block dates
+            </button>
+          ) : null
         }
       />
 
@@ -297,9 +359,9 @@ function CalendarView({
               value={offerFilter}
               options={[
                 { value: "all", label: "All unit offers" },
-                ...data.offers.map((offer) => ({
+                ...allOffers.map((offer) => ({
                   value: offer.id,
-                  label: offer.name,
+                  label: offerName(offer),
                 })),
               ]}
               onChange={setOfferFilter}
@@ -361,38 +423,62 @@ function CalendarView({
               </tr>
             </thead>
             <tbody>
-              {offers.map((offer) => {
-                const units = data.units.filter(
-                  (unit) => unit.offerId === offer.id,
-                );
+              {availability.error ? (
+                <tr>
+                  <td colSpan={days.length + 1}>
+                    <LoadError
+                      error={availability.error}
+                      onRetry={() => availability.refetch()}
+                      retrying={availability.isFetching}
+                      className="py-10"
+                    />
+                  </td>
+                </tr>
+              ) : !availability.data ? (
+                <tr>
+                  <td colSpan={days.length + 1}>
+                    <PageSpinner />
+                  </td>
+                </tr>
+              ) : rows.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={days.length + 1}
+                    className="px-3 py-10 text-center text-[13px] text-ink-muted"
+                  >
+                    No units are registered for sale yet.
+                  </td>
+                </tr>
+              ) : null}
+              {rows.map((row) => {
+                const name = nameOf(row.offerId, row.offerName);
+                const kind = kindOf(row.offerId);
+                const registered = row.days[0]?.registered ?? 0;
                 return (
-                  <tr key={offer.id}>
+                  <tr key={row.offerId}>
                     <th
                       scope="row"
                       className="px-3 py-2 text-left align-middle font-normal"
                     >
                       <span className="block text-[13px] font-bold text-ink">
-                        {offer.name}
+                        {name}
                       </span>
                       <span className="mt-0.5 block text-xs text-ink-muted">
-                        {distinct
-                          ? `${units[0]?.id ?? offer.reference} · Distinct unit`
-                          : `${units.length} identical units`}
+                        {kind === "IDENTICAL_UNIT_POOL"
+                          ? `${registered} identical units`
+                          : "Distinct unit"}
                       </span>
                     </th>
                     {days.map((day) => {
                       const night = toDateKey(day);
-                      const cell = nightCell(
-                        data,
-                        model,
-                        offer.id,
-                        night,
-                        today,
-                      );
-                      const label = `${offer.name}, ${dayLabel(night)}: ${cell.kind === "past" ? "past night" : `${cell.available} available, ${cell.caption}`}`;
+                      const cell = row.days.find((item) => item.date === night);
+                      const past = night < today;
+                      const available = cell ? sellableFor(cell, channel) : 0;
+                      const text = cell ? caption(cell, channel) : "";
+                      const label = `${name}, ${dayLabel(night)}: ${past || !cell ? "no figure" : `${available} available, ${text}`}`;
                       return (
                         <td key={night} className="px-[3px] py-2">
-                          {cell.kind === "past" ? (
+                          {past || !cell ? (
                             <span
                               aria-label={label}
                               className="flex h-[58px] items-center justify-center rounded-lg bg-canvas text-sm font-semibold text-ink-placeholder"
@@ -401,20 +487,20 @@ function CalendarView({
                             </span>
                           ) : (
                             <Link
-                              href={hrefs.night(offer.id, night, channel)}
+                              href={hrefs.night(row.offerId, night, channel)}
                               aria-label={label}
                               className={cn(
                                 "flex h-[58px] flex-col items-center justify-center rounded-lg border transition-colors hover:border-brand-500 focus-visible:border-brand-500 focus-visible:outline-none",
-                                cell.available > 0
+                                available > 0
                                   ? "border-success/15 bg-success-50 text-success"
                                   : "border-[#f5c77e]/50 bg-[#fef3e6] text-[#b25e09]",
                               )}
                             >
                               <span className="text-lg leading-none font-bold">
-                                {cell.available}
+                                {available}
                               </span>
                               <span className="mt-1.5 px-1 text-center text-[10px] leading-tight font-semibold">
-                                {cell.caption}
+                                {text}
                               </span>
                             </Link>
                           )}
@@ -444,22 +530,26 @@ function CalendarView({
           <p className="mt-0.5 text-xs text-ink-muted">
             Reservation commitment is independent of physical occupancy.
           </p>
-          {reservations.length ? (
+          {calendar.error ? (
+            <LoadError
+              error={calendar.error}
+              onRetry={() => calendar.refetch()}
+              retrying={calendar.isFetching}
+              className="py-8"
+            />
+          ) : !calendar.data ? (
+            <PageSpinner />
+          ) : reservations.length ? (
             <ul className="mt-3 space-y-3">
               {reservations.map((stay) => (
-                <li key={stay.reference}>
+                <li key={stay.stayId}>
                   <p className="text-[13px] font-semibold text-ink">
-                    {stay.guest} · {stay.reference}
+                    {stay.guestName} · {stay.reference}
                   </p>
                   <p className="mt-0.5 text-xs text-ink-muted">
-                    {spanLabel(stay.checkIn, stay.checkOut)} ·{" "}
-                    {distinct
-                      ? `${offerName(stay.offerId)} · ${stay.unitId}`
-                      : stay.status === "in-house"
-                        ? `In-house · ${stay.unitId}`
-                        : stay.unitId
-                          ? `1 unit · ${stay.unitId}`
-                          : "1 unit · Not allocated"}
+                    {stayRange(stay.from, stay.until)} ·{" "}
+                    {nameOf(stay.offerId, stay.name)} ·{" "}
+                    {stay.room ? stay.room.identifier : "Not allocated"}
                   </p>
                 </li>
               ))}
@@ -483,10 +573,19 @@ function CalendarView({
           <p className="mt-0.5 text-xs text-ink-muted">
             Planned dates are not proof of actual release.
           </p>
-          {restrictions.length ? (
+          {blocks.error ? (
+            <LoadError
+              error={blocks.error}
+              onRetry={() => blocks.refetch()}
+              retrying={blocks.isFetching}
+              className="py-8"
+            />
+          ) : !blocks.data ? (
+            <PageSpinner />
+          ) : restrictions.length ? (
             <ul className="mt-3 space-y-3">
-              {restrictions.slice(0, 3).map(({ unit, block }) => (
-                <li key={`${unit.id}-${block.from}`} className="flex gap-3">
+              {restrictions.slice(0, 3).map((block) => (
+                <li key={block.id} className="flex gap-3">
                   <Lock
                     className="mt-0.5 size-4 shrink-0 text-[#b25e09]"
                     strokeWidth={1.75}
@@ -494,15 +593,14 @@ function CalendarView({
                   />
                   <div>
                     <p className="text-[13px] font-semibold text-ink">
-                      {unit.id} · {unitReasonLabels[block.reason]}
+                      {block.space?.identifier ?? block.reference} ·{" "}
+                      {block.reason}
                     </p>
                     <p className="mt-0.5 text-xs text-ink-muted">
-                      {spanLabel(block.from, block.until)} ·{" "}
-                      {block.reason === "maintenance"
-                        ? "Expected end"
-                        : block.from <= today
-                          ? "Active"
-                          : "Scheduled"}
+                      {block.expectedEndDate
+                        ? stayRange(block.startDate, block.expectedEndDate)
+                        : `From ${dayLabel(block.startDate)}`}{" "}
+                      · {humanize(block.status)}
                     </p>
                   </div>
                 </li>
@@ -513,15 +611,6 @@ function CalendarView({
               No restrictions in the selected dates.
             </p>
           )}
-          {firstRestriction ? (
-            <p className="mt-3 text-xs text-ink-muted">
-              {firstRestriction.block.reason === "maintenance"
-                ? "A planned maintenance release is not guaranteed. Revalidate affected dates before committing any new booking."
-                : firstRestriction.block.reason === "owner-use"
-                  ? "Confirm the end of private use before reopening the affected unit."
-                  : "Confirm the restriction has ended before reopening the affected unit."}
-            </p>
-          ) : null}
           <Link
             href={hrefs.blocks}
             className={cn(linkClasses, "mt-auto self-end pt-4")}
@@ -533,10 +622,9 @@ function CalendarView({
       </div>
 
       {blocking ? (
-        <UnitBlockModal
-          model={model}
-          data={data}
-          today={today}
+        <RestrictionBlockModal
+          propertyId={propertyId}
+          initialOfferId={offerId}
           onClose={() => setBlocking(false)}
         />
       ) : null}
@@ -544,415 +632,86 @@ function CalendarView({
   );
 }
 
-function Required({ children }: { children: string }) {
-  return (
-    <p className={modalLabelClasses}>
-      {children} <span className="text-danger">*</span>
-    </p>
-  );
-}
-
-function FieldError({ message }: { message?: string }) {
-  return message ? <p className="mt-1 text-xs text-danger">{message}</p> : null;
-}
-
-const selectClasses = "[&>button]:h-10";
-
-const shiftKey = (key: string, days: number) =>
-  toDateKey(addDays(parseDateKey(key), days));
-
-function conflictsFor(
-  data: UnitData,
-  unit: PhysicalUnit,
-  from: string,
-  until: string,
-) {
-  const nights = Array.from(
-    { length: nightsBetweenKeys(from, until) },
-    (_, i) => shiftKey(from, i),
-  );
-  const stays = data.stays.filter(
-    (stay) =>
-      stay.unitId === unit.id && stay.checkIn < until && stay.checkOut > from,
-  );
-  const units = data.units.filter((item) => item.offerId === unit.offerId);
-  const short = nights.filter((night) => {
-    const booked = data.stays.filter(
-      (stay) =>
-        stay.offerId === unit.offerId &&
-        stayCovers(stay, night) &&
-        stay.unitId !== unit.id,
-    ).length;
-    const holds = data.holds
-      .filter((hold) => hold.offerId === unit.offerId && hold.night === night)
-      .reduce((total, hold) => total + hold.count, 0);
-    const blocked = units.filter(
-      (item) => item.id !== unit.id && blockOn(item, night),
-    ).length;
-    return units.length - 1 - blocked < booked + holds;
-  });
-  return { stays, short };
-}
-
-function UnitBlockModal({
-  model,
-  data,
-  today,
-  onClose,
-}: {
-  model: UnitModel;
-  data: UnitData;
-  today: string;
-  onClose: () => void;
-}) {
-  const id = useId();
-  const distinct = model === "distinct";
-  const blockable = data.offers.filter((offer) =>
-    data.units.some((unit) => unit.offerId === offer.id),
-  );
-  const [offerId, setOfferId] = useState(blockable[0]?.id ?? "");
-  const offerUnits = data.units
-    .filter((unit) => unit.offerId === offerId)
-    .sort((a, b) => a.id.localeCompare(b.id));
-  const [unitId, setUnitId] = useState(
-    distinct ? (offerUnits[0]?.id ?? "") : "",
-  );
-  const [from, setFrom] = useState<Date | null>(
-    parseDateKey(shiftKey(today, 6)),
-  );
-  const [until, setUntil] = useState<Date | null>(
-    parseDateKey(shiftKey(today, 8)),
-  );
-  const [reason, setReason] = useState<BlockReason>("owner-use");
-  const [note, setNote] = useState("");
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const [step, setStep] = useState<"details" | "impact">("details");
-  const [pending, setPending] = useState(false);
-
-  const unit = offerUnits.find((item) => item.id === unitId);
-  const offer = data.offers.find((item) => item.id === offerId);
-  const fromKey = from ? toDateKey(from) : null;
-  const untilKey = until ? toDateKey(until) : null;
-  const nights =
-    fromKey && untilKey && untilKey > fromKey
-      ? nightsBetweenKeys(fromKey, untilKey)
-      : 0;
-  const impact =
-    unit && fromKey && untilKey && nights
-      ? conflictsFor(data, unit, fromKey, untilKey)
-      : null;
-  const overlapping =
-    unit && fromKey && untilKey
-      ? unit.blocks.find(
-          (block) => block.from < untilKey && block.until > fromKey,
-        )
-      : undefined;
-
-  const unitLabel = (item: PhysicalUnit) => {
-    const occupied = inHouseStay(data, item.id);
-    const blocked = currentBlock(item, today);
-    return `${item.id} · ${occupied ? "Occupied" : "Vacant"}${blocked ? " · Blocked" : ""}`;
-  };
-
-  const review = async () => {
-    const found: Record<string, string> = {};
-    if (!offer) found.offer = "Select an accommodation offer.";
-    if (!unit) found.unit = "Select a physical unit.";
-    if (!fromKey) found.from = "Select the first blocked night.";
-    else if (fromKey < today)
-      found.from = "The first blocked night can't be in the past.";
-    if (!untilKey) found.until = "Select the first night after the block.";
-    else if (fromKey && untilKey <= fromKey)
-      found.until = "Choose a date after the first blocked night.";
-    if (overlapping && unit)
-      found.unit = `${unit.id} is already blocked ${spanLabel(overlapping.from, overlapping.until)}. Choose other dates.`;
-    setErrors(found);
-    if (Object.keys(found).length) return;
-    setPending(true);
-    await wait(500);
-    setPending(false);
-    setStep("impact");
-  };
-
-  const confirm = async () => {
-    if (!unit || !fromKey || !untilKey) return;
-    setPending(true);
-    await wait(700);
-    blockUnit(model, today, unit.id, {
-      from: fromKey,
-      until: untilKey,
-      reason,
-      note: note.trim(),
-    });
-    toast({
-      title: "Dates blocked",
-      description: `${unit.id} is restricted for ${plural(nights, "night")} (${spanLabel(fromKey, untilKey)}).`,
-    });
-    onClose();
-  };
-
-  if (step === "impact" && unit && fromKey && untilKey && impact) {
-    const blocked = impact.stays.length > 0 || impact.short.length > 0;
-    return (
-      <Modal
-        onClose={onClose}
-        busy={pending}
-        size="lg"
-        title="Review impact"
-        description={`${unit.id} · ${offer?.name ?? ""}`}
-      >
-        <div className="border-t border-line pt-2">
-          <SummaryRows
-            rows={[
-              {
-                label: "Physical unit",
-                value: distinct ? `${unit.id} · Fixed identity` : unit.id,
-              },
-              {
-                label: "Blocked nights",
-                value: `${spanLabel(fromKey, untilKey, true)} · ${plural(nights, "night")}`,
-              },
-              { label: "Reason", value: unitReasonLabels[reason] },
-              { label: "Note", value: note.trim() || "—" },
-              {
-                label: "New-booking capacity",
-                value: distinct
-                  ? "0 units on blocked nights"
-                  : "Reduced by 1 unit per night",
-              },
-            ]}
-          />
-        </div>
-        {impact.stays.length ? (
-          <Note tone="danger" title="Reservation conflict" className="mt-3">
-            {impact.stays
-              .map(
-                (stay) =>
-                  `${stay.reference} (${stay.guest}) is ${stay.status === "in-house" ? "in-house" : "confirmed"} for ${unit.id} on ${spanLabel(stay.checkIn, stay.checkOut)}.`,
-              )
-              .join(" ")}{" "}
-            Resolve the reservation before blocking these nights.
-          </Note>
-        ) : impact.short.length ? (
-          <Note tone="danger" title="Not enough pool capacity" className="mt-3">
-            Existing commitments need every remaining unit on{" "}
-            {impact.short.map((night) => dayLabel(night)).join(", ")}. Choose
-            another unit or other dates.
-          </Note>
-        ) : (
-          <Note
-            tone="success"
-            title="No reservation or hold conflicts"
-            className="mt-3"
-          >
-            Availability updates for {plural(nights, "night")} once confirmed.
-          </Note>
-        )}
-        <ModalFooter>
-          <ModalButton
-            tone="secondary"
-            onClick={() => setStep("details")}
-            disabled={pending}
-          >
-            Back
-          </ModalButton>
-          <ModalButton onClick={confirm} pending={pending} disabled={blocked}>
-            Confirm block
-          </ModalButton>
-        </ModalFooter>
-      </Modal>
-    );
-  }
-
-  return (
-    <Modal
-      onClose={onClose}
-      busy={pending}
-      size="lg"
-      title="Block dates"
-      description="Create a non-booking restriction for a specific physical unit."
-    >
-      <div className="flex flex-col gap-4 border-t border-line pt-4">
-        <div>
-          <Required>Accommodation offer</Required>
-          <SelectMenu
-            floating
-            label="Accommodation offer"
-            value={offerId}
-            placeholder="Select an accommodation offer"
-            onChange={(value) => {
-              setOfferId(value);
-              const first = data.units
-                .filter((item) => item.offerId === value)
-                .sort((a, b) => a.id.localeCompare(b.id))[0];
-              setUnitId(distinct ? (first?.id ?? "") : "");
-              setErrors({});
-            }}
-            options={blockable.map((item) => ({
-              value: item.id,
-              label: distinct
-                ? `${item.name} · Distinct unit`
-                : `${item.name} · ${plural(
-                    data.units.filter((u) => u.offerId === item.id).length,
-                    "unit",
-                  )}`,
-            }))}
-            className={selectClasses}
-          />
-          <FieldError message={errors.offer} />
-        </div>
-
-        {distinct ? (
-          <div>
-            <label htmlFor={`${id}-unit`} className={modalLabelClasses}>
-              Physical unit
-            </label>
-            <input
-              id={`${id}-unit`}
-              value={unit ? `${unit.id} · Fixed identity` : "—"}
-              disabled
-              className={cn(modalFieldClasses, "bg-field text-ink-muted")}
-            />
-            <FieldError message={errors.unit} />
-          </div>
-        ) : (
-          <div>
-            <Required>Physical unit</Required>
-            <SelectMenu
-              floating
-              label="Physical unit"
-              value={unitId}
-              placeholder="Select a unit"
-              onChange={(value) => {
-                setUnitId(value);
-                setErrors((current) => ({ ...current, unit: "" }));
-              }}
-              options={offerUnits.map((item) => ({
-                value: item.id,
-                label: unitLabel(item),
-              }))}
-              className={selectClasses}
-            />
-            <FieldError message={errors.unit} />
-          </div>
-        )}
-
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div>
-            <DateField
-              label="First blocked night"
-              required
-              value={from}
-              floating
-              onChange={(value) => {
-                setFrom(value);
-                setErrors((current) => ({ ...current, from: "", unit: "" }));
-              }}
-              className="sm:w-full"
-            />
-            <FieldError message={errors.from} />
-          </div>
-          <div>
-            <DateField
-              label="First night after block"
-              required
-              value={until}
-              rangeStart={from}
-              minDate={from}
-              floating
-              onChange={(value) => {
-                setUntil(value);
-                setErrors((current) => ({ ...current, until: "", unit: "" }));
-              }}
-              className="sm:w-full"
-            />
-            <FieldError message={errors.until} />
-          </div>
-        </div>
-
-        <div>
-          <Required>Reason</Required>
-          <SelectMenu
-            floating
-            label="Reason"
-            value={reason}
-            onChange={(value) => setReason(value as BlockReason)}
-            options={unitReasonOptions}
-            className={selectClasses}
-          />
-        </div>
-
-        <div>
-          <label htmlFor={`${id}-note`} className={modalLabelClasses}>
-            Note (optional)
-          </label>
-          <textarea
-            id={`${id}-note`}
-            rows={2}
-            value={note}
-            onChange={(event) => setNote(event.target.value)}
-            className="w-full resize-none rounded-lg border border-line bg-surface px-3 py-2.5 text-[13px] text-ink outline-none transition-colors placeholder:text-ink-placeholder hover:border-line-strong focus:border-brand-500"
-          />
-        </div>
-
-        {nights ? (
-          <Note
-            tone="info"
-            title={`${countWord(nights)} ${nights === 1 ? "night" : "nights"} will be restricted`}
-          >
-            {unitReasonNotes[reason]}
-          </Note>
-        ) : null}
-      </div>
-      <ModalFooter>
-        <ModalButton tone="secondary" onClick={onClose} disabled={pending}>
-          Cancel
-        </ModalButton>
-        <ModalButton onClick={review} pending={pending}>
-          Review impact
-        </ModalButton>
-      </ModalFooter>
-    </Modal>
-  );
-}
-
 export function UnitBreakdown({
   propertyId,
-  model,
   offerId,
   night,
   channel,
 }: {
   propertyId: string;
-  model: UnitModel;
   offerId: string;
   night: string;
   channel: SalesChannel;
 }) {
-  const context = useUnitContext(model);
-  if (!context) return <PageSpinner />;
-  const offer = context.data.offers.find((item) => item.id === offerId);
-  if (!offer || !/^\d{4}-\d{2}-\d{2}$/.test(night))
+  const workspace = useWorkspace();
+  const today = useToday();
+  const valid = /^\d{4}-\d{2}-\d{2}$/.test(night);
+  const offer = useOffer(offerId);
+  const breakdown = useQuery({
+    queryKey: availabilityKeys.night(workspace.propertyId, offerId, night),
+    queryFn: () => availabilityApi.night(workspace.propertyId, offerId, night),
+    enabled: valid,
+  });
+  if (!valid)
     return (
       <UnitNotFound
         propertyId={propertyId}
         title="Breakdown not available"
-        description={`This ${offerWords[model].lower} or night isn't available.`}
+        description="This night isn't available."
       />
     );
-  const { data, today } = context;
+  const failed = offer.error ?? breakdown.error;
+  if (failed)
+    return (
+      <LoadError
+        error={failed}
+        onRetry={() => {
+          if (offer.error) offer.refetch();
+          if (breakdown.error) breakdown.refetch();
+        }}
+        retrying={offer.isFetching || breakdown.isFetching}
+      />
+    );
+  if (!offer.data || !breakdown.data || !today) return <PageSpinner />;
+  return (
+    <BreakdownView
+      propertyId={propertyId}
+      offer={offer.data}
+      data={breakdown.data}
+      night={night}
+      today={today}
+      channel={channel}
+    />
+  );
+}
+
+function BreakdownView({
+  propertyId,
+  offer,
+  data,
+  night,
+  today,
+  channel,
+}: {
+  propertyId: string;
+  offer: Offer;
+  data: NightBreakdown;
+  night: string;
+  today: string;
+  channel: SalesChannel;
+}) {
   const hrefs = unitHrefs(propertyId);
-  const cell = nightCell(data, model, offer.id, night, today);
-  const units = data.units.filter((unit) => unit.offerId === offer.id);
+  const summary = data.summary;
+  const available = sellableFor(summary, channel);
   const signed = (value: number) => (value ? `−${value}` : "0");
-  const unitsWord = (value: number) =>
-    `${value} ${value === 1 ? "unit" : "units"}`;
-  const title = `${offer.name} · ${dayLabel(night)}`;
+  const unitsWord = (value: number) => plural(value, "unit");
+  const title = `${offerName(offer)} · ${dayLabel(night)}`;
+  const pool = offer.kind === "IDENTICAL_UNIT_POOL";
+  const closed = closedFor(summary, channel);
 
   const header = (
     <>
       <Breadcrumb
-        separator="slash"
         items={[
           { label: "Rooms & Inventory", href: hrefs.calendar },
           { label: title },
@@ -965,7 +724,7 @@ export function UnitBreakdown({
     </>
   );
 
-  if (cell.kind === "past")
+  if (night < today)
     return (
       <PageShell>
         {header}
@@ -975,79 +734,21 @@ export function UnitBreakdown({
       </PageShell>
     );
 
-  if (model === "pool") {
-    const occupied = units.filter((unit) => inHouseStay(data, unit.id)).length;
-    const rows =
-      cell.kind === "today"
-        ? [
-            { label: "Eligible registered units", value: String(units.length) },
-            { label: "Occupied tonight", value: signed(occupied) },
-            {
-              label: "Vacant · Not Ready",
-              value: signed(
-                units.length - occupied - cell.blocked - cell.available,
-              ),
-            },
-            { label: "Distinct physical blocks", value: signed(cell.blocked) },
-            { label: "Ready now", value: unitsWord(cell.available) },
-          ]
-        : [
-            { label: "Eligible registered units", value: String(units.length) },
-            { label: "Confirmed commitments", value: signed(cell.confirmed) },
-            { label: "Active checkout holds", value: signed(cell.holds) },
-            { label: "Distinct physical blocks", value: signed(cell.blocked) },
-            {
-              label: "Available for new bookings",
-              value: unitsWord(cell.available),
-            },
-          ];
-    return (
-      <PageShell>
-        {header}
-        <div className="mt-5 grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.75fr)]">
-          <section className={cn(cardClasses, "min-h-[260px]")}>
-            <h2 className="text-lg font-bold text-ink">Shared pool capacity</h2>
-            <SummaryRows className="mt-2" rows={rows} />
-          </section>
-          <div className="flex flex-col gap-4">
-            <section className={cardClasses}>
-              <h2 className="text-lg font-bold text-ink">Capacity context</h2>
-              <SummaryRows
-                className="mt-2"
-                rows={[
-                  { label: "Selected date", value: fullDayLabel(night) },
-                  { label: "Channel", value: channelLabels[channel] },
-                  { label: "Booking model", value: "Pooled quantity" },
-                  { label: "Physical allocation", value: "At check-in" },
-                ]}
-              />
-            </section>
-            {cell.kind === "today" ? (
-              <Note tone="info" title="Same-day availability">
-                Only vacant Ready units can be sold for arrivals tonight.
-                Allocate the unit at check-in.
-              </Note>
-            ) : (
-              <Note tone="info" title="Future availability is conditional">
-                Example assumes planned maintenance release is reliable.
-                Revalidate actual blocks and full-stay capacity before
-                commitment.
-              </Note>
-            )}
-          </div>
-        </div>
-      </PageShell>
-    );
-  }
-
-  const unit = units[0];
-  const stay = unit
-    ? data.stays.find(
-        (item) => item.unitId === unit.id && stayCovers(item, night),
-      )
-    : undefined;
-  const block = unit ? blockOn(unit, night) : null;
-  const occupiedNow = unit ? inHouseStay(data, unit.id) : null;
+  const capacityRows = [
+    { label: "Eligible registered units", value: String(summary.registered) },
+    { label: "Confirmed commitments", value: signed(summary.booked) },
+    { label: "Active checkout holds", value: signed(summary.held) },
+    { label: "Physical blocks", value: signed(summary.blocked) },
+    ...(night === today
+      ? [{ label: "Ready now", value: unitsWord(summary.readyNow) }]
+      : []),
+    {
+      label: "Available for new bookings",
+      value: closed ? "Sales paused" : unitsWord(available),
+    },
+  ];
+  const stay = data.stays[0];
+  const block = data.blocks[0];
 
   return (
     <PageShell>
@@ -1055,29 +756,29 @@ export function UnitBreakdown({
       <div className="mt-5 grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.75fr)]">
         <section className={cn(cardClasses, "min-h-[260px]")}>
           <h2 className="text-lg font-bold text-ink">
-            Exact physical identity
+            {pool ? "Shared pool capacity" : "Exact physical identity"}
           </h2>
-          <SummaryRows
-            className="mt-2"
-            rows={[
-              { label: "Physical unit", value: unit?.id ?? offer.reference },
-              {
-                label: "Registered eligible capacity",
-                value: String(units.length),
-              },
-              { label: "Confirmed commitment", value: signed(cell.confirmed) },
-              {
-                label: "Active hold / blocks",
-                value: signed(cell.holds + cell.blocked),
-              },
-              {
-                label: "Available for new bookings",
-                value: unitsWord(cell.available),
-              },
-            ]}
-          />
+          <SummaryRows className="mt-2" rows={capacityRows} />
         </section>
         <div className="flex flex-col gap-4">
+          <section className={cardClasses}>
+            <h2 className="text-lg font-bold text-ink">Capacity context</h2>
+            <SummaryRows
+              className="mt-2"
+              rows={[
+                { label: "Selected date", value: longDayLabel(night) },
+                { label: "Channel", value: channelLabels[channel] },
+                {
+                  label: "Booking model",
+                  value: pool ? "Pooled quantity" : offerWords[offer.kind].one,
+                },
+                {
+                  label: "Physical allocation",
+                  value: pool ? "At check-in" : "Fixed unit",
+                },
+              ]}
+            />
+          </section>
           <section className={cardClasses}>
             <h2 className="text-lg font-bold text-ink">
               {block && !stay ? "Source restriction" : "Source commitment"}
@@ -1086,16 +787,25 @@ export function UnitBreakdown({
               <SummaryRows
                 className="mt-2"
                 rows={[
-                  { label: "Reservation", value: stay.reference },
-                  { label: "Guest", value: stay.guest },
-                  { label: "Booked unit", value: `${stay.unitId} · Fixed` },
                   {
-                    label: "Current occupancy",
+                    label: "Reservation",
                     value: (
-                      <Pill tone={occupiedNow ? "blue" : "gray"}>
-                        {occupiedNow ? "Occupied" : "Vacant"}
-                      </Pill>
+                      <Link
+                        href={`${hrefs.reservations}/${stay.reservationId}`}
+                        className={linkClasses}
+                      >
+                        {stay.reference}
+                      </Link>
                     ),
+                  },
+                  { label: "Guest", value: stay.guestName },
+                  {
+                    label: "Booked unit",
+                    value: stay.room?.identifier ?? "Not allocated",
+                  },
+                  {
+                    label: "Stay",
+                    value: <Pill tone="blue">{humanize(stay.stayStatus)}</Pill>,
                   },
                 ]}
               />
@@ -1103,16 +813,15 @@ export function UnitBreakdown({
               <SummaryRows
                 className="mt-2"
                 rows={[
-                  { label: "Reason", value: unitReasonLabels[block.reason] },
+                  { label: "Unit", value: block.room.identifier },
+                  { label: "Reason", value: block.reason },
                   {
                     label: "Blocked nights",
-                    value: spanLabel(block.from, block.until),
+                    value: block.expectedEndDate
+                      ? stayRange(block.startDate, block.expectedEndDate)
+                      : `From ${dayLabel(block.startDate)}`,
                   },
-                  {
-                    label: "Status",
-                    value: block.from <= today ? "Active" : "Scheduled",
-                  },
-                  { label: "Note", value: block.note || "—" },
+                  { label: "Status", value: humanize(block.status) },
                 ]}
               />
             ) : (
@@ -1120,22 +829,33 @@ export function UnitBreakdown({
                 No commitment or restriction on this night.
               </p>
             )}
+            {data.stays.length + data.blocks.length > 1 ? (
+              <p className="mt-2 text-xs text-ink-muted">
+                {plural(data.stays.length, "stay")} ·{" "}
+                {plural(data.blocks.length, "block")} on this night
+              </p>
+            ) : null}
           </section>
-          {stay ? (
-            <Note tone="info" title="Specific unit booked">
-              {stay.unitId} is reserved for {stay.reference}. A future
-              reservation does not make the unit currently occupied. Revalidate
-              all stay nights before commitment.
-            </Note>
-          ) : block ? (
-            <Note tone="info" title="Unit restricted">
-              {unit?.id} can&apos;t take new bookings on this night. Confirm the
-              actual release before reopening the unit.
+          {data.restrictions.length ? (
+            <section className={cardClasses}>
+              <h2 className="text-lg font-bold text-ink">Restrictions</h2>
+              <SummaryRows
+                className="mt-2"
+                rows={data.restrictions.map((item) => ({
+                  label: `${humanize(item.kind)} · ${humanize(item.channel)}`,
+                  value: item.reason,
+                }))}
+              />
+            </section>
+          ) : null}
+          {night === today ? (
+            <Note tone="info" title="Same-day availability">
+              Only vacant Ready units can be sold for arrivals tonight. Allocate
+              the unit at check-in.
             </Note>
           ) : (
-            <Note tone="info" title="Exact unit available">
-              A booking for this night reserves {unit?.id ?? offer.reference}{" "}
-              itself. Revalidate all stay nights before commitment.
+            <Note tone="info" title="Future availability is conditional">
+              Revalidate actual blocks and full-stay capacity before commitment.
             </Note>
           )}
         </div>

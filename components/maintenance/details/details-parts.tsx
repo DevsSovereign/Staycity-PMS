@@ -1,9 +1,13 @@
 import type { ReactNode } from "react";
 import { ArrowRight, Check, Image as ImageIcon, Paperclip } from "lucide-react";
 import Image from "next/image";
-import type { Attachment, IssueEvent } from "@/lib/data/issue-details";
-import { formatStamp } from "@/lib/data/issue-details";
-import type { RoomBlock } from "@/lib/data/maintenance-issues";
+import type { EvidenceFile } from "@/lib/api/operations";
+import {
+  formatSize,
+  formatStamp,
+  type IssueEvent,
+  type RoomBlock,
+} from "@/lib/maintenance/model";
 import { cn } from "@/lib/utils/cn";
 
 export const pillBase =
@@ -13,10 +17,11 @@ export const blockPills: Record<
   RoomBlock,
   { label: string; className: string }
 > = {
-  active: { label: "Active", className: "bg-[#fdecec] text-danger" },
-  scheduled: { label: "Scheduled", className: "bg-brand-50 text-brand-600" },
-  released: { label: "Released", className: "bg-success-50 text-success" },
-  none: { label: "None", className: "bg-[#f2f4f7] text-ink-muted" },
+  ACTIVE: { label: "Active", className: "bg-[#fdecec] text-danger" },
+  SCHEDULED: { label: "Scheduled", className: "bg-brand-50 text-brand-600" },
+  RELEASED: { label: "Released", className: "bg-success-50 text-success" },
+  CANCELLED: { label: "Cancelled", className: "bg-[#f2f4f7] text-ink-muted" },
+  NONE: { label: "None", className: "bg-[#f2f4f7] text-ink-muted" },
 };
 
 export function BlockPill({ status }: { status: RoomBlock }) {
@@ -164,16 +169,11 @@ export function Transition({ from, to }: { from: ReactNode; to: ReactNode }) {
   );
 }
 
-export function formatSize(bytes: number) {
-  if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`;
-  return `${Math.max(1, Math.round(bytes / 1000))} KB`;
-}
-
 export function fileKind(name: string) {
   return name.split(".").pop()?.toUpperCase() ?? "FILE";
 }
 
-export function AttachmentItem({ file }: { file: Attachment }) {
+export function AttachmentItem({ file }: { file: EvidenceFile }) {
   const isImage =
     file.type.startsWith("image/") ||
     /\.(jpe?g|png|gif|webp)$/i.test(file.name);
@@ -249,7 +249,7 @@ export function Timeline({
                 {event.title}
               </p>
               <p className="mt-0.5 text-xs text-ink-muted">
-                {formatStamp(event.at)} · {event.by}
+                {formatStamp(event.at)} · {event.by ?? "—"}
               </p>
             </div>
           </li>

@@ -1,11 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useDeferredValue, useState } from "react";
 import {
   BedDouble,
   ChevronRight,
   Filter,
+  LoaderCircle,
   RefreshCcw,
   Search,
   UserPlus,
@@ -19,129 +20,237 @@ import {
   GuestsEmptyState,
   RelationshipBadge,
   StayStatusBadge,
+  formatGuestDate,
+  relationshipLabel,
 } from "@/components/guests/guests-ui";
-import { useGuests } from "@/components/guests/use-guests";
+import {
+  useGuestCount,
+  useGuestDirectory,
+} from "@/components/guests/use-guests";
 import { Pagination } from "@/components/reservations/pagination";
 import { buttonClasses } from "@/components/ui/button";
+import { LoadError } from "@/components/ui/load-error";
+import { PageSpinner } from "@/components/ui/page-spinner";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import type { UseQueryResult } from "@tanstack/react-query";
 import {
-  formatGuestDate,
-  getGuestSummary,
-  relationshipLabel,
-  stayStatusLabel,
+  guestRelationships,
+  type GuestDirectory,
+  type GuestDirectorySummary,
+  type GuestQuery,
   type GuestRelationship,
-  type GuestStayStatus,
-} from "@/lib/data/guests";
+} from "@/lib/api/guests";
 import { cn } from "@/lib/utils/cn";
 
 const PAGE_SIZE = 8;
 
 type RelationshipFilter = "all" | GuestRelationship;
-type StayFilter = "all" | GuestStayStatus;
+type StayFilter = "all" | "staying" | "not-staying";
 
-export function GuestsOverview({ propertyId }: { propertyId: string }) {
-  const guests = useGuests(propertyId);
+type Filters = {
+  relationship: RelationshipFilter;
+  stay: StayFilter;
+  stayedFrom: string;
+  stayedTo: string;
+};
+
+const noFilters: Filters = {
+  relationship: "all",
+  stay: "all",
+  stayedFrom: "",
+  stayedTo: "",
+};
+
+const selectClasses =
+  "h-10 rounded-lg border border-line bg-surface px-3 text-[13px] text-ink outline-none hover:border-line-strong focus:border-brand-500";
+
+function RelationshipOptions() {
+  return (
+    <>
+      <option value="all">All guests</option>
+      {guestRelationships.map((value) => (
+        <option key={value} value={value}>
+          {relationshipLabel(value)}
+        </option>
+      ))}
+    </>
+  );
+}
+
+function StayOptions() {
+  return (
+    <>
+      <option value="all">All stay statuses</option>
+      <option value="staying">Currently staying</option>
+      <option value="not-staying">No active stay</option>
+    </>
+  );
+}
+
+function CountValue({
+  value,
+  isPending,
+  isError,
+}: {
+  value: number | undefined;
+  isPending: boolean;
+  isError: boolean;
+}) {
+  if (isError) return "Unavailable";
+  if (isPending || value === undefined) {
+    return (
+      <LoaderCircle
+        className="size-5 animate-spin text-brand-500"
+        aria-label="Loading"
+      />
+    );
+  }
+  return value;
+}
+
+function SummaryCard({
+  query,
+  field,
+  directory,
+  ...props
+}: {
+  query: GuestQuery;
+  field: keyof Omit<GuestDirectorySummary, "monthStart">;
+  directory: UseQueryResult<GuestDirectory>;
+  label: string;
+  detail: string;
+  icon: typeof UsersRound;
+  iconClassName: string;
+}) {
+  const summary = directory.data?.summary;
+  const fallback = useGuestCount(query, directory.isSuccess && !summary);
+  const value = summary ? (summary[field] ?? undefined) : fallback.data;
+  return (
+    <GuestSummaryCard
+      {...props}
+      value={
+        <CountValue
+          value={value}
+          isPending={
+            summary ? false : directory.isPending || fallback.isPending
+          }
+          isError={
+            summary
+              ? summary[field] === null
+              : directory.isError || fallback.isError
+          }
+        />
+      }
+    />
+  );
+}
+
+export function GuestsOverview() {
+  const { routeKey, can } = useWorkspace();
   const [query, setQuery] = useState("");
-  const [relationship, setRelationship] = useState<RelationshipFilter>("all");
-  const [stayStatus, setStayStatus] = useState<StayFilter>("all");
+  const search = useDeferredValue(query.trim());
+  const [filters, setFilters] = useState<Filters>(noFilters);
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const [draftRelationship, setDraftRelationship] =
-    useState<RelationshipFilter>("all");
-  const [draftStayStatus, setDraftStayStatus] = useState<StayFilter>("all");
+  const [draft, setDraft] = useState<Filters>(noFilters);
   const [page, setPage] = useState(1);
 
-  const filterKey = `${query}|${relationship}|${stayStatus}`;
+  const filterKey = `${search}|${JSON.stringify(filters)}`;
   const [pageFilterKey, setPageFilterKey] = useState(filterKey);
   if (pageFilterKey !== filterKey) {
     setPageFilterKey(filterKey);
     setPage(1);
   }
 
-  const summary = useMemo(() => getGuestSummary(guests), [guests]);
+  const directoryQuery: GuestQuery = {
+    search: search || undefined,
+    relationship:
+      filters.relationship === "all" ? undefined : filters.relationship,
+    currentlyStaying:
+      filters.stay === "all" ? undefined : filters.stay === "staying",
+    stayedFrom: filters.stayedFrom || undefined,
+    stayedTo: filters.stayedTo || undefined,
+    page,
+    pageSize: PAGE_SIZE,
+  };
 
-  const filtered = useMemo(() => {
-    const term = query.trim().toLowerCase();
-    return guests.filter((guest) => {
-      const matchesRelationship =
-        relationship === "all" || guest.relationship === relationship;
-      const matchesStay =
-        stayStatus === "all" || guest.stayStatus === stayStatus;
-      const matchesQuery =
-        !term ||
-        guest.fullName.toLowerCase().includes(term) ||
-        guest.reference.toLowerCase().includes(term) ||
-        (guest.email?.toLowerCase().includes(term) ?? false) ||
-        (guest.phone?.toLowerCase().includes(term) ?? false) ||
-        guest.reservations.some((item) =>
-          item.reference.toLowerCase().includes(term),
-        );
-      return matchesRelationship && matchesStay && matchesQuery;
-    });
-  }, [guests, query, relationship, stayStatus]);
-
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const directory = useGuestDirectory(directoryQuery);
+  const guests = directory.data?.items ?? [];
+  const pagination = directory.data?.pagination;
+  const total = pagination?.total ?? 0;
+  const totalPages = Math.max(1, pagination?.totalPages ?? 1);
   const currentPage = Math.min(page, totalPages);
-  const pageItems = filtered.slice(
-    (currentPage - 1) * PAGE_SIZE,
-    currentPage * PAGE_SIZE,
-  );
+
+  const filtered =
+    Boolean(search) ||
+    filters.relationship !== "all" ||
+    filters.stay !== "all" ||
+    Boolean(filters.stayedFrom) ||
+    Boolean(filters.stayedTo);
 
   const openFilters = () => {
-    setDraftRelationship(relationship);
-    setDraftStayStatus(stayStatus);
+    setDraft(filters);
     setFiltersOpen(true);
   };
 
   const applyFilters = () => {
-    setRelationship(draftRelationship);
-    setStayStatus(draftStayStatus);
+    setFilters(draft);
     setFiltersOpen(false);
-  };
-
-  const resetFilters = () => {
-    setDraftRelationship("all");
-    setDraftStayStatus("all");
   };
 
   const clearSearch = () => {
     setQuery("");
-    setRelationship("all");
-    setStayStatus("all");
+    setFilters(noFilters);
   };
-
-  const hasGuests = guests.length > 0;
-  const hasMatches = filtered.length > 0;
 
   return (
     <GuestsPageFrame
       title="Guests"
       description="View guest profiles, reservation history and repeat visits at this property."
+      actions={
+        can("guestservice.read") ? (
+          <Link
+            href={`/properties/${routeKey}/guest-services/requests`}
+            className="inline-flex h-10 items-center rounded-lg border border-line bg-surface px-3 text-[13px] font-semibold text-ink hover:bg-canvas"
+          >
+            Guest requests
+          </Link>
+        ) : null
+      }
     >
       <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <GuestSummaryCard
+        <SummaryCard
+          query={{}}
+          field="totalProfiles"
+          directory={directory}
           label="Guest records"
-          value={summary.records}
           detail="All recorded profiles"
           icon={UsersRound}
           iconClassName="bg-brand-50 text-brand-600"
         />
-        <GuestSummaryCard
+        <SummaryCard
+          query={{ relationship: "RETURNING" }}
+          field="returningGuests"
+          directory={directory}
           label="Returning guests"
-          value={summary.returning}
           detail="Two or more actual visits"
           icon={RefreshCcw}
           iconClassName="bg-success-50 text-success"
         />
-        <GuestSummaryCard
+        <SummaryCard
+          query={{ currentlyStaying: true }}
+          field="currentlyStaying"
+          directory={directory}
           label="Currently staying"
-          value={summary.currentlyStaying}
           detail="Identified guests with active stays"
           icon={BedDouble}
           iconClassName="bg-purple-50 text-purple-600"
         />
-        <GuestSummaryCard
-          label="First-time arrivals"
-          value={summary.firstTimeArrivals}
-          detail="First actual visit this month"
+        <SummaryCard
+          query={{ relationship: "FIRST_TIME" }}
+          field="firstTimeGuests"
+          directory={directory}
+          label="First-time guests"
+          detail="One actual visit so far"
           icon={UserPlus}
           iconClassName="bg-amber-50 text-amber-600"
         />
@@ -164,33 +273,31 @@ export function GuestsOverview({ propertyId }: { propertyId: string }) {
 
           <div className="flex flex-wrap items-center gap-2">
             <select
-              value={relationship}
+              value={filters.relationship}
               onChange={(event) =>
-                setRelationship(event.target.value as RelationshipFilter)
+                setFilters({
+                  ...filters,
+                  relationship: event.target.value as RelationshipFilter,
+                })
               }
-              className="h-10 rounded-lg border border-line bg-surface px-3 text-[13px] text-ink outline-none hover:border-line-strong focus:border-brand-500"
+              className={selectClasses}
               aria-label="Relationship"
             >
-              <option value="all">All guests</option>
-              <option value="returning">Returning</option>
-              <option value="first-time">First-time</option>
-              <option value="not-yet-stayed">Not yet stayed</option>
+              <RelationshipOptions />
             </select>
 
             <select
-              value={stayStatus}
+              value={filters.stay}
               onChange={(event) =>
-                setStayStatus(event.target.value as StayFilter)
+                setFilters({
+                  ...filters,
+                  stay: event.target.value as StayFilter,
+                })
               }
-              className="h-10 rounded-lg border border-line bg-surface px-3 text-[13px] text-ink outline-none hover:border-line-strong focus:border-brand-500"
+              className={selectClasses}
               aria-label="Stay status"
             >
-              <option value="all">All stay statuses</option>
-              <option value="currently-staying">Currently staying</option>
-              <option value="arriving-today">Arriving today</option>
-              <option value="upcoming">Upcoming booking</option>
-              <option value="checked-out">Checked out</option>
-              <option value="no-active-stay">No active stay</option>
+              <StayOptions />
             </select>
 
             <div className="relative">
@@ -199,7 +306,10 @@ export function GuestsOverview({ propertyId }: { propertyId: string }) {
                 onClick={openFilters}
                 className={cn(
                   "inline-flex h-10 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-[13px] font-semibold text-ink hover:bg-canvas",
-                  (relationship !== "all" || stayStatus !== "all") &&
+                  (filters.relationship !== "all" ||
+                    filters.stay !== "all" ||
+                    filters.stayedFrom ||
+                    filters.stayedTo) &&
                     "border-brand-200 bg-brand-50 text-brand-700",
                 )}
               >
@@ -227,43 +337,68 @@ export function GuestsOverview({ propertyId }: { propertyId: string }) {
                       Relationship
                     </span>
                     <select
-                      value={draftRelationship}
+                      value={draft.relationship}
                       onChange={(event) =>
-                        setDraftRelationship(
-                          event.target.value as RelationshipFilter,
-                        )
+                        setDraft({
+                          ...draft,
+                          relationship: event.target
+                            .value as RelationshipFilter,
+                        })
                       }
-                      className="h-10 w-full rounded-lg border border-line bg-surface px-3 text-[13px] text-ink outline-none focus:border-brand-500"
+                      className={cn(selectClasses, "w-full")}
                     >
-                      <option value="all">All guests</option>
-                      <option value="returning">Returning</option>
-                      <option value="first-time">First-time</option>
-                      <option value="not-yet-stayed">Not yet stayed</option>
+                      <RelationshipOptions />
                     </select>
                   </label>
-                  <label className="mb-4 block">
+                  <label className="mb-3 block">
                     <span className="mb-1.5 block text-[12px] font-semibold text-ink">
                       Stay status
                     </span>
                     <select
-                      value={draftStayStatus}
+                      value={draft.stay}
                       onChange={(event) =>
-                        setDraftStayStatus(event.target.value as StayFilter)
+                        setDraft({
+                          ...draft,
+                          stay: event.target.value as StayFilter,
+                        })
                       }
-                      className="h-10 w-full rounded-lg border border-line bg-surface px-3 text-[13px] text-ink outline-none focus:border-brand-500"
+                      className={cn(selectClasses, "w-full")}
                     >
-                      <option value="all">All stay statuses</option>
-                      <option value="currently-staying">Currently staying</option>
-                      <option value="arriving-today">Arriving today</option>
-                      <option value="upcoming">Upcoming booking</option>
-                      <option value="checked-out">Checked out</option>
-                      <option value="no-active-stay">No active stay</option>
+                      <StayOptions />
                     </select>
                   </label>
+                  <div className="mb-4 grid grid-cols-2 gap-2">
+                    <label className="block">
+                      <span className="mb-1.5 block text-[12px] font-semibold text-ink">
+                        Stayed from
+                      </span>
+                      <input
+                        type="date"
+                        value={draft.stayedFrom}
+                        onChange={(event) =>
+                          setDraft({ ...draft, stayedFrom: event.target.value })
+                        }
+                        className={cn(selectClasses, "w-full px-2")}
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="mb-1.5 block text-[12px] font-semibold text-ink">
+                        Stayed to
+                      </span>
+                      <input
+                        type="date"
+                        value={draft.stayedTo}
+                        onChange={(event) =>
+                          setDraft({ ...draft, stayedTo: event.target.value })
+                        }
+                        className={cn(selectClasses, "w-full px-2")}
+                      />
+                    </label>
+                  </div>
                   <div className="flex items-center justify-between gap-2">
                     <button
                       type="button"
-                      onClick={resetFilters}
+                      onClick={() => setDraft(noFilters)}
                       className="text-[13px] font-semibold text-brand-600 hover:text-brand-700"
                     >
                       Reset
@@ -285,13 +420,21 @@ export function GuestsOverview({ propertyId }: { propertyId: string }) {
           </div>
         </div>
 
-        {!hasGuests ? (
+        {directory.isError ? (
+          <LoadError
+            error={directory.error}
+            onRetry={() => directory.refetch()}
+            retrying={directory.isFetching}
+          />
+        ) : directory.isPending ? (
+          <PageSpinner />
+        ) : total === 0 && !filtered ? (
           <GuestsEmptyState
             title="No guest records yet"
             description="Guest records appear when reservations are confirmed and named stays are recorded."
           >
             <Link
-              href={`/properties/${propertyId}/reservations`}
+              href={`/properties/${routeKey}/reservations`}
               className={buttonClasses({
                 size: "sm",
                 className: "h-10 px-4 text-[13px]",
@@ -300,7 +443,7 @@ export function GuestsOverview({ propertyId }: { propertyId: string }) {
               Go to Reservations
             </Link>
           </GuestsEmptyState>
-        ) : !hasMatches ? (
+        ) : guests.length === 0 ? (
           <GuestsEmptyState
             icon="search"
             title="No guests match your search"
@@ -323,7 +466,9 @@ export function GuestsOverview({ propertyId }: { propertyId: string }) {
               <table className="min-w-full text-left text-[13px]">
                 <thead className="bg-canvas text-[11px] font-semibold tracking-wide text-ink-muted uppercase">
                   <tr>
-                    <th className="px-4 py-3 font-semibold">Guest / reference</th>
+                    <th className="px-4 py-3 font-semibold">
+                      Guest / reference
+                    </th>
                     <th className="px-4 py-3 font-semibold">Contact</th>
                     <th className="px-4 py-3 font-semibold">Visits</th>
                     <th className="px-4 py-3 font-semibold">Last arrival</th>
@@ -333,7 +478,7 @@ export function GuestsOverview({ propertyId }: { propertyId: string }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {pageItems.map((guest) => (
+                  {guests.map((guest) => (
                     <tr
                       key={guest.id}
                       className="border-t border-line hover:bg-canvas/60"
@@ -345,39 +490,39 @@ export function GuestsOverview({ propertyId }: { propertyId: string }) {
                             <p className="font-semibold text-ink">
                               {guest.fullName}
                             </p>
-                            <p className="text-[12px] text-ink-muted">
-                              {guest.reference}
-                            </p>
+                            {guest.reference ? (
+                              <p className="text-[12px] text-ink-muted">
+                                {guest.reference}
+                              </p>
+                            ) : null}
                           </div>
                         </div>
                       </td>
                       <td className="px-4 py-3">
-                        <p className="text-ink">{guest.email ?? "Not recorded"}</p>
+                        <p className="text-ink">
+                          {guest.email ?? "Not recorded"}
+                        </p>
                         <p className="text-[12px] text-ink-muted">
                           {guest.phone ?? "No phone"}
                         </p>
                       </td>
                       <td className="px-4 py-3 font-semibold text-ink">
-                        {guest.visits}
+                        {guest.visits ?? "—"}
                       </td>
                       <td className="px-4 py-3 text-ink">
                         {formatGuestDate(guest.lastArrival)}
                       </td>
                       <td className="px-4 py-3">
                         <RelationshipBadge value={guest.relationship} />
-                        <span className="sr-only">
-                          {relationshipLabel(guest.relationship)}
-                        </span>
                       </td>
                       <td className="px-4 py-3">
-                        <StayStatusBadge value={guest.stayStatus} />
-                        <span className="sr-only">
-                          {stayStatusLabel(guest.stayStatus)}
-                        </span>
+                        <StayStatusBadge
+                          currentlyStaying={guest.currentlyStaying}
+                        />
                       </td>
                       <td className="px-4 py-3">
                         <Link
-                          href={`/properties/${propertyId}/guest-services/${guest.id}`}
+                          href={`/properties/${routeKey}/guest-services/${guest.id}`}
                           className="inline-flex items-center gap-1 font-semibold text-brand-600 hover:text-brand-700"
                         >
                           View
@@ -393,8 +538,8 @@ export function GuestsOverview({ propertyId }: { propertyId: string }) {
             <div className="flex flex-col gap-3 border-t border-line px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
               <p className="text-[12px] text-ink-muted">
                 Showing {(currentPage - 1) * PAGE_SIZE + 1}–
-                {Math.min(currentPage * PAGE_SIZE, filtered.length)} of{" "}
-                {filtered.length} guests
+                {(currentPage - 1) * PAGE_SIZE + guests.length} of {total}{" "}
+                guests
               </p>
               <Pagination
                 page={currentPage}

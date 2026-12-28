@@ -1,24 +1,40 @@
 "use client";
 
 import { useId, useState } from "react";
-import { ChevronRight, Pencil, Search } from "lucide-react";
+import { Archive, ChevronRight, Lock, Pencil, Search } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import type { HousekeepingState } from "@/lib/data/room-registration";
+import { useMutation } from "@tanstack/react-query";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
 import {
-  currentBlock,
-  inHouseStay,
-  spanLabel,
-  unitReasonShort,
-  type PhysicalUnit,
-  type UnitData,
-  type UnitModel,
-} from "@/lib/data/unit-records";
-import { updateUnit } from "@/lib/rooms/unit-store";
+  inventoryApi,
+  type Activity,
+  type Offer,
+  type Space,
+  type SpaceChangePreview,
+  type SpaceCondition,
+} from "@/lib/api/inventory";
+import { fieldError } from "@/lib/api/errors";
+import { useOperationReference } from "@/lib/api/use-operation";
+import {
+  isOccupiedSpace,
+  spaceOccupancyLabel,
+  isRetiredSpace,
+  itemText,
+  offerName,
+  useActivities,
+  useAllSpaces,
+  useInventoryRefresh,
+  useOffer,
+  useOffers,
+  useSpace,
+} from "@/lib/rooms/inventory";
+import { compareRoomNames, dayLabel, nightSpan } from "@/lib/rooms/format";
 import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
-import { wait } from "@/lib/utils/wait";
-import { Checkbox } from "../ui/checkbox";
+import { FormAlert } from "../ui/form-alert";
+import { OptionSelect } from "../ui/option-select";
+import { LoadError } from "../ui/load-error";
 import {
   Modal,
   ModalButton,
@@ -28,9 +44,13 @@ import {
 } from "../ui/modal";
 import { PageSpinner } from "../ui/page-spinner";
 import { SelectMenu } from "../ui/select-menu";
-import { primaryButton } from "./room-parts";
+import { RestrictionBlockModal } from "./restriction-modals";
+import { outlineButton, primaryButton } from "./room-parts";
 import {
+  ActivityDetailsModal,
+  ActivityRow,
   Breadcrumb,
+  BulletList,
   Note,
   Pill,
   SummaryRows,
@@ -41,12 +61,10 @@ import {
   ConditionPill,
   PageHeader,
   PageShell,
-  UnitNotFound,
   offerWords,
   plural,
   unitHrefs,
-  useUnitContext,
-  type UnitContext,
+  wordsFor,
 } from "./unit-parts";
 
 const occupancyOptions = [
@@ -57,10 +75,10 @@ const occupancyOptions = [
 
 const conditionOptions = [
   { value: "all", label: "All conditions" },
-  { value: "ready", label: "Ready" },
-  { value: "clean", label: "Clean" },
-  { value: "dirty", label: "Dirty" },
-  { value: "not-assessed", label: "Not assessed" },
+  { value: "READY", label: "Ready" },
+  { value: "CLEAN", label: "Clean" },
+  { value: "DIRTY", label: "Dirty" },
+  { value: "NOT_ASSESSED", label: "Not assessed" },
 ];
 
 const blockOptions = [
@@ -69,32 +87,42 @@ const blockOptions = [
   { value: "none", label: "Not blocked" },
 ];
 
-export function relatedRecord(
-  propertyId: string,
-  data: UnitData,
-  unit: PhysicalUnit,
-  today: string,
-) {
+function isBlocked(space: Space) {
+  return space.sellingState === "VACANT_BLOCKED" || Boolean(space.currentBlock);
+}
+
+export function relatedRecord(propertyId: string, space: Space) {
   const hrefs = unitHrefs(propertyId);
-  if (inHouseStay(data, unit.id))
-    return { label: "View stay", href: hrefs.reservations };
-  if (unit.issue) return { label: "View issue", href: hrefs.maintenance };
-  if (currentBlock(unit, today))
-    return { label: "View block", href: hrefs.blocks };
+  if (isOccupiedSpace(space))
+    return {
+      label: "View stay",
+      href: space.currentStay?.reservationId
+        ? `${hrefs.reservations}/${space.currentStay.reservationId}`
+        : hrefs.reservations,
+    };
+  if (isBlocked(space)) return { label: "View block", href: hrefs.blocks };
   return null;
+}
+
+function blockLabel(space: Space) {
+  const block = space.currentBlock;
+  if (!block) return isBlocked(space) ? "Blocked" : null;
+  return block.reason || "Blocked";
+}
+
+function location(space: Space) {
+  return space.building || space.locationNote || space.floor || "—";
 }
 
 export function UnitsTable({
   propertyId,
-  data,
-  today,
   units,
+  offers,
   showType,
 }: {
   propertyId: string;
-  data: UnitData;
-  today: string;
-  units: PhysicalUnit[];
+  units: Space[];
+  offers: Offer[];
   showType?: boolean;
 }) {
   const [search, setSearch] = useState("");
@@ -102,24 +130,25 @@ export function UnitsTable({
   const [condition, setCondition] = useState("all");
   const [block, setBlock] = useState("all");
   const hrefs = unitHrefs(propertyId);
-  const offerName = (id: string) =>
-    data.offers.find((offer) => offer.id === id)?.name ?? "—";
+  const typeName = (space: Space) => {
+    const match = offers.find((offer) => offer.id === space.offerId);
+    return match ? offerName(match) : (space.offer?.name ?? "—");
+  };
 
   const rows = [...units]
-    .sort((a, b) => a.id.localeCompare(b.id))
+    .sort((a, b) => compareRoomNames(a.identifier, b.identifier))
     .map((unit) => ({
       unit,
-      occupied: Boolean(inHouseStay(data, unit.id)),
-      block: currentBlock(unit, today),
-      related: relatedRecord(propertyId, data, unit, today),
+      occupied: isOccupiedSpace(unit),
+      block: blockLabel(unit),
+      related: relatedRecord(propertyId, unit),
     }));
   const query = search.trim().toLowerCase();
   const visible = rows.filter(
     (row) =>
-      (!query || row.unit.id.toLowerCase().includes(query)) &&
+      (!query || row.unit.identifier.toLowerCase().includes(query)) &&
       (occupancy === "all" || (occupancy === "occupied") === row.occupied) &&
-      (condition === "all" ||
-        row.unit.condition === (condition as HousekeepingState)) &&
+      (condition === "all" || row.unit.condition === condition) &&
       (block === "all" || (block === "blocked") === Boolean(row.block)),
   );
   const columns = [
@@ -199,29 +228,26 @@ export function UnitsTable({
                 key={unit.id}
                 className="border-b border-line last:border-b-0"
               >
-                <td className="px-3 py-3 font-semibold text-ink">{unit.id}</td>
-                {showType === false ? null : (
-                  <td className="px-3 py-3 text-ink">
-                    {offerName(unit.offerId)}
-                  </td>
-                )}
-                <td className="px-3 py-3 text-ink">
-                  {unit.location || unit.floor || "—"}
+                <td className="px-3 py-3 font-semibold text-ink">
+                  {unit.identifier}
                 </td>
+                {showType === false ? null : (
+                  <td className="px-3 py-3 text-ink">{typeName(unit)}</td>
+                )}
+                <td className="px-3 py-3 text-ink">{location(unit)}</td>
                 <td className="px-3 py-3">
                   <Pill tone={occupied ? "blue" : "gray"}>
-                    {occupied ? "Occupied" : "Vacant"}
+                    {spaceOccupancyLabel(unit)}
                   </Pill>
                 </td>
                 <td className="px-3 py-3">
-                  <ConditionPill state={unit.condition} />
+                  <ConditionPill
+                    state={unit.condition}
+                    label={unit.conditionLabel}
+                  />
                 </td>
                 <td className="px-3 py-3 text-ink">
-                  {active ? (
-                    <Pill tone="red">{unitReasonShort[active.reason]}</Pill>
-                  ) : (
-                    "None"
-                  )}
+                  {active ? <Pill tone="red">{active}</Pill> : "None"}
                 </td>
                 <td className="px-3 py-3 text-ink">
                   {related ? (
@@ -247,7 +273,9 @@ export function UnitsTable({
                   colSpan={columns.length}
                   className="px-3 py-10 text-center text-[13px] text-ink-muted"
                 >
-                  No units match your search or filters.
+                  {rows.length === 0
+                    ? "No units are registered yet."
+                    : "No units match your search or filters."}
                 </td>
               </tr>
             ) : null}
@@ -262,157 +290,112 @@ export function UnitsTable({
 }
 
 export function EditUnitModal({
-  model,
   unit,
-  offerName,
-  units,
+  offerName: typeName,
   onClose,
-  onSaved,
 }: {
-  model: UnitModel;
-  unit: PhysicalUnit;
+  unit: Space;
   offerName: string;
-  units: PhysicalUnit[];
   onClose: () => void;
-  onSaved?: (id: string) => void;
 }) {
   const id = useId();
-  const context = useUnitContext(model);
-  const [identifier, setIdentifier] = useState(unit.id);
-  const [floor, setFloor] = useState(unit.floor);
-  const [location, setLocation] = useState(unit.location);
-  const [note, setNote] = useState(unit.note);
-  const [reason, setReason] = useState("");
-  const [keepHistory, setKeepHistory] = useState(true);
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const [pending, setPending] = useState(false);
+  const workspace = useWorkspace();
+  const refresh = useInventoryRefresh();
+  const [identifier, setIdentifier] = useState(unit.identifier);
+  const [floor, setFloor] = useState(unit.floor ?? "");
+  const [building, setBuilding] = useState(unit.building ?? "");
+  const [locationNote, setLocationNote] = useState(unit.locationNote ?? "");
+  const [note, setNote] = useState(unit.internalNotes ?? "");
 
-  const save = async () => {
-    const next = identifier.trim().toUpperCase();
-    const found: Record<string, string> = {};
-    if (!next) found.identifier = "Enter a unit identifier.";
-    else if (units.some((item) => item.id === next && item.id !== unit.id))
-      found.identifier = `${next} is already registered at this property.`;
-    if (next !== unit.id && !keepHistory)
-      found.history = "Confirm the existing history stays with this unit.";
-    setErrors(found);
-    if (Object.keys(found).length || !context) return;
-    setPending(true);
-    await wait(700);
-    updateUnit(model, context.today, unit.id, {
-      id: next,
-      floor: floor.trim(),
-      location: location.trim(),
-      note: note.trim(),
-    });
-    toast({
-      title: "Unit details saved",
-      description: `${next} internal details were updated.`,
-    });
-    onSaved?.(next);
-    onClose();
+  const save = useMutation({
+    mutationFn: () =>
+      inventoryApi.updateSpace(workspace.propertyId, unit.id, {
+        identifier: identifier.trim(),
+        floor: floor.trim(),
+        building: building.trim(),
+        locationNote: locationNote.trim(),
+        internalNotes: note.trim(),
+      }),
+    onSuccess: async () => {
+      await refresh();
+      toast({
+        title: "Unit details saved",
+        description: `${identifier.trim()} internal details were updated.`,
+      });
+      onClose();
+    },
+  });
+
+  const field = (
+    key: string,
+    label: string,
+    value: string,
+    set: (value: string) => void,
+    required = false,
+  ) => {
+    const message = fieldError(save.error, key);
+    return (
+      <div>
+        <label htmlFor={`${id}-${key}`} className={modalLabelClasses}>
+          {label} {required ? <span className="text-danger">*</span> : null}
+        </label>
+        <input
+          id={`${id}-${key}`}
+          value={value}
+          required={required}
+          aria-invalid={Boolean(message)}
+          onChange={(event) => set(event.target.value)}
+          className={cn(modalFieldClasses, "aria-invalid:border-danger")}
+        />
+        {message ? <p className="mt-1 text-xs text-danger">{message}</p> : null}
+      </div>
+    );
   };
 
   return (
     <Modal
       onClose={onClose}
-      busy={pending}
+      busy={save.isPending}
       size="md"
       title="Edit unit details"
       description="Update internal operational details for this physical unit."
     >
       <div className="flex flex-col gap-4 border-t border-line pt-4">
-        <Note tone="info" title={`UNIT ${unit.id} · ${offerName}`}>
-          {model === "distinct"
-            ? "Use the unit editor to update the public listing, including photos and amenities."
-            : "Use the unit type editor to update the shared listing, including photos and amenities."}
+        <Note tone="info" title={`UNIT ${unit.identifier} · ${typeName}`}>
+          Use the unit editor to update the public listing, including photos and
+          amenities.
         </Note>
-        <div>
-          <label htmlFor={`${id}-identifier`} className={modalLabelClasses}>
-            Unit identifier <span className="text-danger">*</span>
-          </label>
-          <input
-            id={`${id}-identifier`}
-            value={identifier}
-            aria-invalid={Boolean(errors.identifier)}
-            onChange={(event) => {
-              setIdentifier(event.target.value);
-              setErrors((value) => ({ ...value, identifier: "" }));
-            }}
-            className={cn(modalFieldClasses, "aria-invalid:border-danger")}
-          />
-          {errors.identifier ? (
-            <p className="mt-1 text-xs text-danger">{errors.identifier}</p>
-          ) : null}
-        </div>
-        <div>
-          <label htmlFor={`${id}-floor`} className={modalLabelClasses}>
-            Floor (optional)
-          </label>
-          <input
-            id={`${id}-floor`}
-            value={floor}
-            onChange={(event) => setFloor(event.target.value)}
-            className={modalFieldClasses}
-          />
-        </div>
-        <div>
-          <label htmlFor={`${id}-location`} className={modalLabelClasses}>
-            Location (optional)
-          </label>
-          <input
-            id={`${id}-location`}
-            value={location}
-            onChange={(event) => setLocation(event.target.value)}
-            className={modalFieldClasses}
-          />
-        </div>
-        <div>
-          <label htmlFor={`${id}-note`} className={modalLabelClasses}>
-            Internal note (optional)
-          </label>
-          <input
-            id={`${id}-note`}
-            value={note}
-            onChange={(event) => setNote(event.target.value)}
-            className={modalFieldClasses}
-          />
-        </div>
-        <div>
-          <label htmlFor={`${id}-reason`} className={modalLabelClasses}>
-            Reason for change (optional)
-          </label>
-          <input
-            id={`${id}-reason`}
-            value={reason}
-            placeholder="Add context for the audit history"
-            onChange={(event) => setReason(event.target.value)}
-            className={modalFieldClasses}
-          />
-        </div>
-        <div>
-          <label className="flex items-start gap-2.5 text-xs text-ink-muted">
-            <Checkbox
-              checked={keepHistory}
-              onChange={(event) => {
-                setKeepHistory(event.target.checked);
-                setErrors((value) => ({ ...value, history: "" }));
-              }}
-              className="mt-px"
-            />
-            The unit keeps its {unit.id} history for reservations, housekeeping
-            and audit records.
-          </label>
-          {errors.history ? (
-            <p className="mt-1 text-xs text-danger">{errors.history}</p>
-          ) : null}
-        </div>
+        <FormAlert error={save.error} />
+        {field(
+          "identifier",
+          "Unit identifier",
+          identifier,
+          setIdentifier,
+          true,
+        )}
+        {field("floor", "Floor (optional)", floor, setFloor)}
+        {field("building", "Building (optional)", building, setBuilding)}
+        {field(
+          "locationNote",
+          "Location (optional)",
+          locationNote,
+          setLocationNote,
+        )}
+        {field("internalNotes", "Internal note (optional)", note, setNote)}
       </div>
       <ModalFooter>
-        <ModalButton tone="secondary" onClick={onClose} disabled={pending}>
+        <ModalButton
+          tone="secondary"
+          onClick={onClose}
+          disabled={save.isPending}
+        >
           Cancel
         </ModalButton>
-        <ModalButton onClick={save} pending={pending}>
+        <ModalButton
+          onClick={() => save.mutate()}
+          pending={save.isPending}
+          disabled={!identifier.trim()}
+        >
           Save changes
         </ModalButton>
       </ModalFooter>
@@ -420,84 +403,267 @@ export function EditUnitModal({
   );
 }
 
+function PreviewList({ title, items }: { title: string; items: unknown[] }) {
+  const lines = items.map(itemText).filter(Boolean);
+  if (!lines.length) return null;
+  return (
+    <div className="mt-3">
+      <p className="text-[13px] font-semibold text-ink">{title}</p>
+      <BulletList items={lines} />
+    </div>
+  );
+}
+
+export function RetireUnitModal({
+  unit,
+  onClose,
+  onRetired,
+}: {
+  unit: Space;
+  onClose: () => void;
+  onRetired: () => void;
+}) {
+  const id = useId();
+  const workspace = useWorkspace();
+  const refresh = useInventoryRefresh();
+  const op = useOperationReference("OP-SPACE-RETIRE");
+  const [reason, setReason] = useState("");
+  const [preview, setPreview] = useState<SpaceChangePreview | null>(null);
+
+  const check = useMutation({
+    mutationFn: () =>
+      inventoryApi.previewRetirement(workspace.propertyId, unit.id),
+    onSuccess: setPreview,
+  });
+
+  const retire = useMutation({
+    mutationFn: () =>
+      inventoryApi.retireSpace(workspace.propertyId, unit.id, {
+        reason: reason.trim(),
+        operationReference: op.current(),
+      }),
+    onSuccess: async () => {
+      op.settle();
+      await refresh();
+      toast({
+        title: "Unit retired",
+        description: `${unit.identifier} no longer takes new bookings.`,
+      });
+      onRetired();
+    },
+    onError: (error) => op.settle(error),
+  });
+
+  return (
+    <Modal
+      onClose={onClose}
+      busy={check.isPending || retire.isPending}
+      size="md"
+      title={`Retire unit ${unit.identifier}`}
+      description="Retirement is permanent and removes the unit from future sale."
+    >
+      <div className="flex flex-col gap-3 border-t border-line pt-4">
+        <FormAlert error={retire.error ?? check.error} />
+        {preview ? (
+          <>
+            <PreviewList title="Commitments" items={preview.commitments} />
+            <PreviewList title="Blockers" items={preview.blockers} />
+            {preview.canProceed ? (
+              <div>
+                <label htmlFor={`${id}-reason`} className={modalLabelClasses}>
+                  Reason <span className="text-danger">*</span>
+                </label>
+                <OptionSelect
+                  group="inventory.spaceRetirementReasons"
+                  id={`${id}-reason`}
+                  value={reason}
+                  required
+                  aria-invalid={Boolean(fieldError(retire.error, "reason"))}
+                  onChange={setReason}
+                  placeholder="Select a reason"
+                  className={cn(
+                    modalFieldClasses,
+                    "aria-invalid:border-danger",
+                  )}
+                />
+                {fieldError(retire.error, "reason") ? (
+                  <p className="mt-1 text-xs text-danger">
+                    {fieldError(retire.error, "reason")}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+          </>
+        ) : null}
+      </div>
+      <ModalFooter>
+        <ModalButton
+          tone="secondary"
+          onClick={onClose}
+          disabled={retire.isPending}
+        >
+          Cancel
+        </ModalButton>
+        {preview?.canProceed ? (
+          <ModalButton
+            tone="danger"
+            onClick={() => retire.mutate()}
+            pending={retire.isPending}
+            disabled={!reason.trim()}
+          >
+            Retire unit
+          </ModalButton>
+        ) : (
+          <ModalButton
+            onClick={() => check.mutate()}
+            pending={check.isPending}
+            disabled={Boolean(preview)}
+          >
+            Check impact
+          </ModalButton>
+        )}
+      </ModalFooter>
+    </Modal>
+  );
+}
+
+function UnitHistory({ unitId }: { unitId: string }) {
+  const activities = useActivities({
+    relatedRecordType: "SPACE",
+    relatedRecordId: unitId,
+  });
+  const [open, setOpen] = useState<Activity | null>(null);
+  return (
+    <section className={cn(cardClasses, "mt-4")}>
+      <h2 className="text-lg font-bold text-ink">Unit history</h2>
+      {activities.error ? (
+        <LoadError
+          error={activities.error}
+          onRetry={() => activities.refetch()}
+          retrying={activities.isFetching}
+          className="py-10"
+        />
+      ) : !activities.data ? (
+        <PageSpinner />
+      ) : activities.data.items.length ? (
+        <ul className="mt-2 divide-y divide-line">
+          {activities.data.items.map((activity) => (
+            <ActivityRow
+              key={activity.id}
+              activity={activity}
+              onOpen={() => setOpen(activity)}
+            />
+          ))}
+        </ul>
+      ) : (
+        <p className="mt-3 text-[13px] text-ink-muted">
+          No activity has been recorded for this unit yet.
+        </p>
+      )}
+      {open ? (
+        <ActivityDetailsModal activity={open} onClose={() => setOpen(null)} />
+      ) : null}
+    </section>
+  );
+}
+
 export function UnitRecord({
   propertyId,
-  model,
   unitId,
 }: {
   propertyId: string;
-  model: UnitModel;
   unitId: string;
 }) {
-  const context = useUnitContext(model);
-  if (!context) return <PageSpinner />;
+  const space = useSpace(unitId);
+  const offer = useOffer(space.data?.offerId ?? "");
+  const failed = space.error ?? offer.error;
+  if (failed)
+    return (
+      <LoadError
+        error={failed}
+        onRetry={() => (space.error ? space.refetch() : offer.refetch())}
+        retrying={space.isFetching || offer.isFetching}
+      />
+    );
+  if (!space.data || !offer.data) return <PageSpinner />;
   return (
-    <RecordView
-      propertyId={propertyId}
-      model={model}
-      unitId={unitId}
-      {...context}
-    />
+    <RecordView propertyId={propertyId} unit={space.data} offer={offer.data} />
   );
 }
 
 function RecordView({
   propertyId,
-  model,
-  unitId,
-  data,
-  today,
+  unit,
+  offer,
 }: {
   propertyId: string;
-  model: UnitModel;
-  unitId: string;
-} & UnitContext) {
+  unit: Space;
+  offer: Offer;
+}) {
   const router = useRouter();
-  const [editing, setEditing] = useState(false);
+  const { can } = useWorkspace();
+  const [modal, setModal] = useState<"edit" | "block" | "retire" | null>(null);
   const hrefs = unitHrefs(propertyId);
-  const unit = data.units.find((item) => item.id === unitId);
-  const offer = unit
-    ? data.offers.find((item) => item.id === unit.offerId)
-    : undefined;
-  if (!unit || !offer)
-    return (
-      <UnitNotFound
-        propertyId={propertyId}
-        title="Unit not found"
-        description="This physical unit isn't registered for this property."
-      />
-    );
-
-  const stay = inHouseStay(data, unit.id);
-  const block = currentBlock(unit, today);
-  const related = relatedRecord(propertyId, data, unit, today);
-  const place = [offer.name, unit.location || unit.floor]
+  const name = offerName(offer);
+  const words = offerWords[offer.kind];
+  const occupied = isOccupiedSpace(unit);
+  const block = unit.currentBlock;
+  const blocked = blockLabel(unit);
+  const retired = isRetiredSpace(unit);
+  const related = relatedRecord(propertyId, unit);
+  const place = [name, location(unit) === "—" ? null : location(unit)]
     .filter(Boolean)
     .join(" · ");
+  const canWrite = can("inventory.write") && !retired;
 
   return (
     <PageShell>
       <Breadcrumb
-        separator="slash"
         items={[
           { label: "Rooms & Inventory", href: hrefs.rooms },
-          { label: offerWords[model].many, href: hrefs.offers },
-          { label: offer.name, href: hrefs.offer(offer.id) },
-          { label: `Unit ${unit.id}` },
+          { label: words.many, href: hrefs.offers },
+          { label: name, href: hrefs.offer(offer.id) },
+          { label: `Unit ${unit.identifier}` },
         ]}
       />
       <PageHeader
-        title={`Unit ${unit.id}`}
+        title={`Unit ${unit.identifier}`}
         description={`${place} · Physical unit record`}
         action={
-          <button
-            type="button"
-            onClick={() => setEditing(true)}
-            className={cn(primaryButton, "h-10 px-4 text-[13px]")}
-          >
-            <Pencil className="size-4" aria-hidden="true" />
-            Edit unit details
-          </button>
+          canWrite ? (
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setModal("block")}
+                className={cn(
+                  outlineButton,
+                  "h-10 border-line-strong px-4 text-[13px]",
+                )}
+              >
+                <Lock className="size-4" aria-hidden="true" />
+                Block dates
+              </button>
+              <button
+                type="button"
+                onClick={() => setModal("retire")}
+                className={cn(
+                  outlineButton,
+                  "h-10 border-line-strong px-4 text-[13px]",
+                )}
+              >
+                <Archive className="size-4" aria-hidden="true" />
+                Retire unit
+              </button>
+              <button
+                type="button"
+                onClick={() => setModal("edit")}
+                className={cn(primaryButton, "h-10 px-4 text-[13px]")}
+              >
+                <Pencil className="size-4" aria-hidden="true" />
+                Edit unit details
+              </button>
+            </div>
+          ) : null
         }
       />
 
@@ -508,19 +674,21 @@ function RecordView({
         )}
       >
         <div>
-          <p className="text-base font-bold text-ink">Unit {unit.id}</p>
-          <p className="mt-0.5 text-xs text-ink-muted">
-            {offer.unitType} · {plural(offer.bedrooms, "bedroom")}
-          </p>
+          <p className="text-base font-bold text-ink">Unit {unit.identifier}</p>
+          <p className="mt-0.5 text-xs text-ink-muted">{words.one}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Pill tone={stay ? "blue" : "gray"}>
-            {stay ? "Occupied" : "Vacant"}
+          {retired ? <Pill tone="gray">Retired</Pill> : null}
+          <Pill tone={occupied ? "blue" : "gray"}>
+            {spaceOccupancyLabel(unit)}
           </Pill>
-          {block ? (
-            <Pill tone="red">{unitReasonShort[block.reason]}</Pill>
+          {blocked ? (
+            <Pill tone="red">{blocked}</Pill>
           ) : (
-            <ConditionPill state={unit.condition} />
+            <ConditionPill
+              state={unit.condition as SpaceCondition}
+              label={unit.conditionLabel}
+            />
           )}
         </div>
       </section>
@@ -531,14 +699,12 @@ function RecordView({
           <SummaryRows
             className="mt-2"
             rows={[
-              { label: "Internal identifier", value: unit.id },
-              {
-                label: model === "distinct" ? "Unit offer" : "Unit type",
-                value: offer.name,
-              },
+              { label: "Internal identifier", value: unit.identifier },
+              { label: words.one, value: name },
               { label: "Floor", value: unit.floor || "—" },
-              { label: "Location", value: unit.location || "—" },
-              { label: "Internal note", value: unit.note || "—" },
+              { label: "Building", value: unit.building || "—" },
+              { label: "Location", value: unit.locationNote || "—" },
+              { label: "Internal note", value: unit.internalNotes || "—" },
             ]}
           />
         </section>
@@ -550,33 +716,58 @@ function RecordView({
               {
                 label: "Occupancy",
                 value: (
-                  <Pill tone={stay ? "blue" : "gray"}>
-                    {stay ? "Occupied" : "Vacant"}
+                  <Pill tone={occupied ? "blue" : "gray"}>
+                    {spaceOccupancyLabel(unit)}
                   </Pill>
                 ),
               },
+              ...(unit.currentStay
+                ? [
+                    {
+                      label: "Current stay",
+                      value: [
+                        unit.currentStay.guestName,
+                        unit.currentStay.reference,
+                        `${dayLabel(unit.currentStay.checkInDate)} – ${dayLabel(unit.currentStay.checkOutDate)}`,
+                      ]
+                        .filter(Boolean)
+                        .join(" · "),
+                    },
+                  ]
+                : []),
               {
                 label: "Last condition",
-                value: <ConditionPill state={unit.condition} />,
+                value: (
+                  <ConditionPill
+                    state={unit.condition as SpaceCondition}
+                    label={unit.conditionLabel}
+                  />
+                ),
               },
               {
                 label: "Current block",
                 value: block
-                  ? `${unitReasonShort[block.reason]} · ${spanLabel(block.from, block.until)}`
-                  : "None",
+                  ? `${block.reason} · ${
+                      block.expectedEndDate
+                        ? nightSpan(block.startDate, block.expectedEndDate)
+                        : `From ${dayLabel(block.startDate)}`
+                    }`
+                  : (blocked ?? "None"),
               },
               {
                 label: "Inventory state",
-                value: <Pill tone="blue">Registered</Pill>,
+                value: retired ? (
+                  <Pill tone="gray">Retired</Pill>
+                ) : (
+                  <Pill tone="blue">Registered</Pill>
+                ),
               },
             ]}
           />
           {related ? (
             <div className="mt-2 flex justify-end border-t border-line pt-3">
               <Link href={related.href} className={linkClasses}>
-                {related.label === "View issue"
-                  ? "View maintenance issue"
-                  : related.label}
+                {related.label}
                 <ChevronRight className="size-3.5" aria-hidden="true" />
               </Link>
             </div>
@@ -584,15 +775,30 @@ function RecordView({
         </section>
       </div>
 
-      {editing ? (
+      <UnitHistory unitId={unit.id} />
+
+      {modal === "edit" ? (
         <EditUnitModal
-          model={model}
           unit={unit}
-          offerName={offer.name}
-          units={data.units}
-          onClose={() => setEditing(false)}
-          onSaved={(next) => {
-            if (next !== unit.id) router.replace(hrefs.unit(next));
+          offerName={name}
+          onClose={() => setModal(null)}
+        />
+      ) : null}
+      {modal === "block" ? (
+        <RestrictionBlockModal
+          propertyId={propertyId}
+          initialSpaceId={unit.id}
+          initialOfferId={unit.offerId}
+          onClose={() => setModal(null)}
+        />
+      ) : null}
+      {modal === "retire" ? (
+        <RetireUnitModal
+          unit={unit}
+          onClose={() => setModal(null)}
+          onRetired={() => {
+            setModal(null);
+            router.push(hrefs.offer(offer.id));
           }}
         />
       ) : null}
@@ -600,16 +806,9 @@ function RecordView({
   );
 }
 
-export function PhysicalUnits({
-  propertyId,
-  model,
-}: {
-  propertyId: string;
-  model: UnitModel;
-}) {
-  const context = useUnitContext(model);
+export function PhysicalUnits({ propertyId }: { propertyId: string }) {
+  const offers = useOffers();
   const hrefs = unitHrefs(propertyId);
-  if (!context) return <PageSpinner />;
   return (
     <PageShell>
       <Breadcrumb
@@ -618,10 +817,39 @@ export function PhysicalUnits({
           { label: "Physical units" },
         ]}
       />
+      <UnitsSection propertyId={propertyId} offers={offers} />
+    </PageShell>
+  );
+}
+
+function UnitsSection({
+  propertyId,
+  offers,
+}: {
+  propertyId: string;
+  offers: ReturnType<typeof useOffers>;
+}) {
+  const spaces = useAllSpaces();
+  const failed = offers.error ?? spaces.error;
+  if (failed)
+    return (
+      <LoadError
+        error={failed}
+        onRetry={() => {
+          if (offers.error) offers.refetch();
+          if (spaces.error) spaces.refetch();
+        }}
+        retrying={offers.isFetching || spaces.isFetching}
+      />
+    );
+  if (!offers.data || !spaces.data) return <PageSpinner />;
+  const pool = wordsFor(offers.data).one === "Unit type";
+  return (
+    <>
       <PageHeader
         title="Physical units"
         description={
-          model === "distinct"
+          !pool
             ? "Each registered unit is sold under exactly one unit offer."
             : "Registered units that share each unit type's listing and capacity."
         }
@@ -630,20 +858,19 @@ export function PhysicalUnits({
         <h2 className="text-lg font-bold text-ink">Registered units</h2>
         <UnitsTable
           propertyId={propertyId}
-          data={context.data}
-          today={context.today}
-          units={context.data.units}
+          units={spaces.data}
+          offers={offers.data}
         />
       </section>
       <Note
         tone="info"
-        title={model === "distinct" ? "Exact physical unit" : "Pool allocation"}
+        title={!pool ? "Exact physical unit" : "Pool allocation"}
         className="mt-4"
       >
-        {model === "distinct"
+        {!pool
           ? "A reservation keeps the exact unit it was booked for."
           : "Check capacity for the full stay at booking. Allocate a compatible Ready unit at check-in."}
       </Note>
-    </PageShell>
+    </>
   );
 }

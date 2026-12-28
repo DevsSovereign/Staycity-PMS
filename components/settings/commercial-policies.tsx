@@ -1,3 +1,5 @@
+"use client";
+
 import Link from "next/link";
 import {
   ChevronRight,
@@ -6,17 +8,20 @@ import {
   ReceiptText,
   type LucideIcon,
 } from "lucide-react";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { humanize } from "@/lib/api/labels";
+import { displayValue, listOf, text } from "@/lib/api/settings";
 import { cn } from "@/lib/utils/cn";
 import { focusRing } from "../maintenance/maintenance-parts";
 import {
   CardHeading,
-  Pill,
+  QueryState,
   SettingRows,
   SettingsCard,
   SettingsLink,
   SettingsPage,
 } from "./settings-parts";
-
+import { usePropertySettings } from "./stay-policies";
 const workflows: {
   href: string;
   title: string;
@@ -43,68 +48,97 @@ const workflows: {
   },
 ];
 
-export function CommercialPolicies({ propertyId }: { propertyId: string }) {
+type Section = {
+  key: string;
+  title: string;
+  description: string | null;
+  rows: { label: string; value: string }[];
+  note: string | null;
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function sectionRows(value: unknown): { label: string; value: string }[] {
+  const items = listOf(value, "rules", "items", "terms", "rows");
+  if (items.length) {
+    return items.map((item) => ({
+      label: text(item, "label", "title", "name", "window") ?? "",
+      value: displayValue(item.value ?? item.description ?? item.outcome),
+    }));
+  }
+  if (isRecord(value)) {
+    return Object.entries(value)
+      .filter(
+        ([key]) =>
+          !["title", "label", "description", "note", "managedBy"].includes(key),
+      )
+      .map(([key, item]) => ({
+        label: humanize(key),
+        value: displayValue(item),
+      }));
+  }
+  return [];
+}
+
+function toSections(commercial: unknown): Section[] {
+  if (!isRecord(commercial)) return [];
+  return Object.entries(commercial).map(([key, value]) => ({
+    key,
+    title: text(value, "title", "label") ?? humanize(key),
+    description: text(value, "description", "managedBy"),
+    rows:
+      isRecord(value) || Array.isArray(value)
+        ? sectionRows(value)
+        : [{ label: humanize(key), value: displayValue(value) }],
+    note: text(value, "note"),
+  }));
+}
+
+export function CommercialPolicies() {
+  const { routeKey, can } = useWorkspace();
+  const settingsQuery = usePropertySettings();
+  const sections = settingsQuery.data
+    ? toSections(settingsQuery.data.commercial)
+    : [];
+
   return (
     <SettingsPage
-      propertyId={propertyId}
       crumb="Commercial policies"
       title="Commercial policies"
       description="View applicable platform terms and open the existing commercial workflows."
     >
-      <div className="mt-4 grid gap-3 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
-        <SettingsCard>
+      {!settingsQuery.data ? (
+        <QueryState query={settingsQuery} />
+      ) : sections.length ? (
+        <div className="mt-4 grid gap-3 lg:grid-cols-2">
+          {sections.map((section) => (
+            <SettingsCard key={section.key}>
+              <CardHeading
+                title={section.title}
+                description={section.description ?? undefined}
+              />
+              <SettingRows rows={section.rows} />
+              {section.note ? (
+                <p className="mt-4 text-xs text-ink-muted">{section.note}</p>
+              ) : null}
+            </SettingsCard>
+          ))}
+        </div>
+      ) : (
+        <SettingsCard className="mt-4">
           <CardHeading
             title="Marketplace booking policies"
-            description="Managed by StayCity · Read-only for the property"
+            description="No commercial policies are recorded for this property."
           />
-          <p className="mt-3 text-[13px] font-bold text-ink">
-            Standard cancellation policy
-          </p>
-          <SettingRows
-            rows={[
-              {
-                label: "At least 7 days before check-in",
-                value: "100% accommodation refund",
-              },
-              {
-                label: "48 hours to under 7 days",
-                value: "50% accommodation refund",
-              },
-              { label: "Under 48 hours", value: "No accommodation refund" },
-              { label: "No-show", value: "No accommodation refund" },
-            ]}
-          />
-          <p className="mt-4 text-xs text-ink-muted">
-            Individual reservations retain their booked policy and applicable
-            refundable tax/fee components. Exceptions follow the existing
-            Finance and Support policy.
-          </p>
         </SettingsCard>
-        <SettingsCard>
-          <CardHeading
-            title="Marketplace financial terms"
-            description="Applicable commercial terms; not editable here."
-          />
-          <SettingRows
-            rows={[
-              { label: "Commission", value: "15% of eligible accommodation" },
-              { label: "Separate guest service fee", value: "None" },
-              { label: "Settlement", value: "Eligible daily settlement" },
-              {
-                label: "Payout destination",
-                value: <Pill tone="gray">Host-managed</Pill>,
-              },
-              { label: "Tax treatment", value: "Applicable verified profile" },
-            ]}
-          />
-          <SettingsLink
-            href={`/properties/${propertyId}/finance`}
-            className="mt-4"
-          >
-            View Finance
-          </SettingsLink>
-        </SettingsCard>
-      </div>
+      )}
+      {can("finance.read") ? (
+        <SettingsLink href={`/properties/${routeKey}/finance`} className="mt-4">
+          View Finance
+        </SettingsLink>
+      ) : null}
 
       <SettingsCard className="mt-3">
         <CardHeading
@@ -115,7 +149,7 @@ export function CommercialPolicies({ propertyId }: { propertyId: string }) {
           {workflows.map((item) => (
             <li key={item.title}>
               <Link
-                href={`/properties/${propertyId}/${item.href}`}
+                href={`/properties/${routeKey}/${item.href}`}
                 className={cn(
                   "flex items-center gap-3 rounded-lg bg-[#f0f3f7] px-3 py-2 transition-colors hover:bg-brand-50",
                   focusRing,

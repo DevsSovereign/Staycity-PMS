@@ -1,110 +1,164 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { ChevronRight, Search } from "lucide-react";
-import { FinanceShell } from "@/components/finance/finance-shell";
-import {
-  FinanceAlert,
-  FinanceDetailRow,
-  FinanceDrawer,
-  FinanceEmptyState,
-  FinanceMoney,
-  FinancePill,
-  FinanceStatCard,
-} from "@/components/finance/finance-ui";
-import { Pagination } from "@/components/reservations/pagination";
-import { buttonClasses } from "@/components/ui/button";
+import { useDeferredValue, useState } from "react";
+import Link from "next/link";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { ChevronRight, LoaderCircle, Search } from "lucide-react";
 import {
   formatFinanceDateTime,
   formatMoney,
-  getFinancialIssues,
-  issuesSummary,
+  pageLabel,
+  useFinanceAccess,
+  useFinancePeriod,
+  useInvalidateFinance,
+} from "@/components/finance/finance-data";
+import { FinanceShell } from "@/components/finance/finance-shell";
+import {
+  FinanceActivityList,
+  FinanceAlert,
+  FinanceDetailRow,
+  FinanceDrawer,
+  FinanceListEmpty,
+  FinanceMoney,
+  FinancePill,
+  FinanceQueryState,
+  FinanceStatCard,
+  financeFieldClasses,
+  financeLabelClasses,
+  financeSelectClasses,
+} from "@/components/finance/finance-ui";
+import { Pagination } from "@/components/reservations/pagination";
+import { buttonClasses } from "@/components/ui/button";
+import { FieldError } from "@/components/ui/field-error";
+import { FormAlert } from "@/components/ui/form-alert";
+import { Modal, ModalButton } from "@/components/ui/modal";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { fieldError } from "@/lib/api/errors";
+import {
+  financeApi,
+  financeKeys,
+  issueOwners,
+  issueStatuses,
+  type IssueOwner,
+  type IssueQuery,
   type IssueStatus,
-  type IssueType,
-} from "@/lib/data/finance";
+} from "@/lib/api/finance";
+import { humanize } from "@/lib/api/labels";
+import { useOperationReference } from "@/lib/api/use-operation";
 
 const PAGE_SIZE = 8;
 
-function issueTone(status: IssueStatus) {
-  if (status === "Resolved") return "success" as const;
-  if (status === "Action required") return "danger" as const;
+function issueTone(status: IssueStatus | null) {
+  if (status === "RESOLVED") return "success" as const;
+  if (status === "ACTION_REQUIRED") return "danger" as const;
   return "warning" as const;
 }
 
-export function IssuesView({
-  propertyId,
-  initialIssueId = null,
-}: {
-  propertyId: string;
-  initialIssueId?: string | null;
-}) {
-  const rows = useMemo(() => getFinancialIssues(propertyId), [propertyId]);
+function useIssueCount(query: IssueQuery) {
+  const { propertyId } = useWorkspace();
+  const counted = { ...query, page: 1, pageSize: 1 };
+  return useQuery({
+    queryKey: financeKeys.list(propertyId, "issues", counted),
+    queryFn: () => financeApi.issues(propertyId, counted),
+    select: (data) => data.pagination.total,
+  });
+}
+
+function CountValue({ count }: { count: ReturnType<typeof useIssueCount> }) {
+  if (count.error) return <span className="text-ink-muted">—</span>;
+  if (count.data === undefined) {
+    return (
+      <LoaderCircle
+        className="size-5 animate-spin text-brand-500"
+        aria-label="Loading"
+      />
+    );
+  }
+  return <>{count.data}</>;
+}
+
+export function IssuesView() {
+  const { propertyId } = useWorkspace();
+  const { params } = useFinancePeriod();
+  const { can } = useFinanceAccess();
   const [query, setQuery] = useState("");
-  const [type, setType] = useState<"all" | IssueType>("all");
-  const [status, setStatus] = useState<"all" | IssueStatus>("all");
+  const search = useDeferredValue(query.trim());
+  const [owner, setOwner] = useState<IssueOwner | "">("");
+  const [status, setStatus] = useState<IssueStatus | "">("");
   const [page, setPage] = useState(1);
   const [selectedId, setSelectedId] = useState<string | null>(
-    initialIssueId,
+    params.get("issue"),
   );
+  const [raiseOpen, setRaiseOpen] = useState(false);
 
-  const summary = useMemo(() => issuesSummary(rows), [rows]);
-  const filtered = useMemo(() => {
-    const term = query.trim().toLowerCase();
-    return rows.filter((row) => {
-      const matchesType = type === "all" || row.type === type;
-      const matchesStatus = status === "all" || row.status === status;
-      const matchesQuery =
-        !term ||
-        row.id.toLowerCase().includes(term) ||
-        row.linkedRecord.toLowerCase().includes(term) ||
-        row.type.toLowerCase().includes(term);
-      return matchesType && matchesStatus && matchesQuery;
-    });
-  }, [query, rows, status, type]);
+  const actionRequired = useIssueCount({ status: "ACTION_REQUIRED" });
+  const underReview = useIssueCount({ status: "UNDER_REVIEW" });
+  const staycity = useIssueCount({ owner: "STAYCITY_FINANCE" });
+  const resolved = useIssueCount({ status: "RESOLVED" });
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-  const currentPage = Math.min(page, totalPages);
-  const pageItems = filtered.slice(
-    (currentPage - 1) * PAGE_SIZE,
-    currentPage * PAGE_SIZE,
-  );
-  const selected = rows.find((row) => row.id === selectedId) ?? null;
+  const listQuery = {
+    search: search || undefined,
+    owner: owner || undefined,
+    status: status || undefined,
+    page,
+    pageSize: PAGE_SIZE,
+  };
+  const issues = useQuery({
+    queryKey: financeKeys.list(propertyId, "issues", listQuery),
+    queryFn: () => financeApi.issues(propertyId, listQuery),
+  });
+
+  const filtered = Boolean(search) || Boolean(owner) || Boolean(status);
+  const clear = () => {
+    setQuery("");
+    setOwner("");
+    setStatus("");
+    setPage(1);
+  };
 
   return (
     <FinanceShell
-      propertyId={propertyId}
       title="Financial issues"
       description="Track financial exceptions, linked corrections and StayCity reviews."
       showBack={false}
       actions={
-        <select className="h-10 rounded-lg border border-line bg-surface px-3 text-[13px] shadow-sm">
-          <option>Last 30 days</option>
-        </select>
+        can("finance.issue.report") ? (
+          <button
+            type="button"
+            onClick={() => setRaiseOpen(true)}
+            className={buttonClasses({
+              size: "sm",
+              className: "h-10 px-4 text-[13px]",
+            })}
+          >
+            Raise an issue
+          </button>
+        ) : undefined
       }
     >
       <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <FinanceStatCard
-          label="Open issues"
-          value={summary.open}
+          label="Property action"
+          value={<CountValue count={actionRequired} />}
+          detail="Action required"
+          tone="bg-danger"
+        />
+        <FinanceStatCard
+          label="Under review"
+          value={<CountValue count={underReview} />}
           detail="Not yet resolved"
           tone="bg-amber-500"
         />
         <FinanceStatCard
-          label="Property action"
-          value={summary.propertyAction}
-          detail="Needs property management"
-          tone="bg-danger"
-        />
-        <FinanceStatCard
           label="StayCity review"
-          value={summary.staycityReview}
-          detail="Central finance handling"
+          value={<CountValue count={staycity} />}
+          detail="Owned by StayCity Finance"
           tone="bg-purple-500"
         />
         <FinanceStatCard
           label="Resolved"
-          value={summary.resolved}
-          detail="Closed in current list"
+          value={<CountValue count={resolved} />}
+          detail="Closed issues"
           tone="bg-success"
         />
       </section>
@@ -124,62 +178,49 @@ export function IssuesView({
             />
           </label>
           <select
-            value={type}
-            onChange={(event) =>
-              setType(event.target.value as "all" | IssueType)
-            }
-            className="h-10 rounded-lg border border-line px-3 text-[13px]"
+            value={owner}
+            onChange={(event) => {
+              setOwner(event.target.value as IssueOwner | "");
+              setPage(1);
+            }}
+            className={financeSelectClasses}
+            aria-label="Responsible team"
           >
-            <option value="all">All types</option>
-            <option value="Payment / booking mismatch">
-              Payment / booking mismatch
-            </option>
-            <option value="Payout destination held">
-              Payout destination held
-            </option>
-            <option value="High-value refund">High-value refund</option>
-            <option value="Payout transfer failed">Payout transfer failed</option>
-            <option value="Receipt correction reported">
-              Receipt correction reported
-            </option>
-            <option value="Central financial adjustment">
-              Central financial adjustment
-            </option>
+            <option value="">All teams</option>
+            {issueOwners.map((item) => (
+              <option key={item} value={item}>
+                {humanize(item)}
+              </option>
+            ))}
           </select>
           <select
             value={status}
-            onChange={(event) =>
-              setStatus(event.target.value as "all" | IssueStatus)
-            }
-            className="h-10 rounded-lg border border-line px-3 text-[13px]"
+            onChange={(event) => {
+              setStatus(event.target.value as IssueStatus | "");
+              setPage(1);
+            }}
+            className={financeSelectClasses}
+            aria-label="Status"
           >
-            <option value="all">All statuses</option>
-            <option value="Under review">Under review</option>
-            <option value="Action required">Action required</option>
-            <option value="Resolved">Resolved</option>
+            <option value="">All statuses</option>
+            {issueStatuses.map((item) => (
+              <option key={item} value={item}>
+                {humanize(item)}
+              </option>
+            ))}
           </select>
         </div>
 
-        {pageItems.length === 0 ? (
-          <FinanceEmptyState
+        {!issues.data ? (
+          <FinanceQueryState query={issues} />
+        ) : issues.data.items.length === 0 ? (
+          <FinanceListEmpty
+            filtered={filtered}
             title="No issues match your search"
-            description="Try another keyword or clear filters to see other financial issues."
-          >
-            <button
-              type="button"
-              onClick={() => {
-                setQuery("");
-                setType("all");
-                setStatus("all");
-              }}
-              className={buttonClasses({
-                size: "sm",
-                className: "h-10 px-4 text-[13px]",
-              })}
-            >
-              Clear search
-            </button>
-          </FinanceEmptyState>
+            emptyTitle="No financial issues"
+            emptyDescription="Nothing needs attention right now."
+            onClear={clear}
+          />
         ) : (
           <>
             <div className="overflow-x-auto">
@@ -196,22 +237,35 @@ export function IssuesView({
                   </tr>
                 </thead>
                 <tbody>
-                  {pageItems.map((row) => (
+                  {issues.data.items.map((row) => (
                     <tr key={row.id} className="border-t border-line">
-                      <td className="px-4 py-3 font-semibold">{row.id}</td>
-                      <td className="px-4 py-3">{row.type}</td>
-                      <td className="px-4 py-3">{row.linkedRecord}</td>
+                      <td className="px-4 py-3 font-semibold">
+                        {row.reference || "—"}
+                      </td>
+                      <td className="px-4 py-3">
+                        {row.type ? humanize(row.type) : (row.summary ?? "—")}
+                      </td>
+                      <td className="px-4 py-3">
+                        {row.linkedReference ?? row.reservationReference ?? "—"}
+                      </td>
                       <td className="px-4 py-3">
                         <FinanceMoney
                           amount={row.amount}
-                          tone={row.amount < 0 ? "danger" : "default"}
+                          currency={row.currency}
+                          tone={(row.amount ?? 0) < 0 ? "danger" : "default"}
                         />
                       </td>
-                      <td className="px-4 py-3">{row.responsible}</td>
                       <td className="px-4 py-3">
-                        <FinancePill tone={issueTone(row.status)}>
-                          {row.status}
-                        </FinancePill>
+                        {row.owner ? humanize(row.owner) : "—"}
+                      </td>
+                      <td className="px-4 py-3">
+                        {row.status ? (
+                          <FinancePill tone={issueTone(row.status)}>
+                            {humanize(row.status)}
+                          </FinancePill>
+                        ) : (
+                          "—"
+                        )}
                       </td>
                       <td className="px-4 py-3">
                         <button
@@ -229,13 +283,11 @@ export function IssuesView({
             </div>
             <div className="flex justify-between border-t border-line px-4 py-3">
               <p className="text-[12px] text-ink-muted">
-                Showing {(currentPage - 1) * PAGE_SIZE + 1}–
-                {Math.min(currentPage * PAGE_SIZE, filtered.length)} of{" "}
-                {filtered.length}
+                {pageLabel(issues.data.pagination, issues.data.items.length)}
               </p>
               <Pagination
-                page={currentPage}
-                pageCount={totalPages}
+                page={issues.data.pagination.page}
+                pageCount={Math.max(1, issues.data.pagination.totalPages)}
                 onChange={setPage}
               />
             </div>
@@ -243,150 +295,302 @@ export function IssuesView({
         )}
       </section>
 
-      {selected ? (
-        <FinanceDrawer
-          title="Financial issue details"
-          subtitle={`${selected.id} · ${selected.type}`}
-          badge={
-            <FinancePill tone={issueTone(selected.status)}>
-              {selected.status}
-            </FinancePill>
-          }
-          onClose={() => setSelectedId(null)}
-          footer={
-            <>
-              <button
-                type="button"
-                onClick={() => setSelectedId(null)}
-                className="inline-flex h-10 items-center rounded-lg border border-line px-4 text-[13px] font-semibold"
-              >
-                Close
-              </button>
-              {selected.primaryActionHref ? (
-                <a
-                  href={`/properties/${propertyId}/finance/${selected.primaryActionHref}`}
-                  className={buttonClasses({
-                    size: "sm",
-                    className: "h-10 px-4 text-[13px]",
-                  })}
-                >
-                  {selected.primaryActionLabel ?? "View linked record"}
-                </a>
-              ) : null}
-            </>
-          }
-        >
+      {selectedId ? (
+        <IssueDrawer issueId={selectedId} onClose={() => setSelectedId(null)} />
+      ) : null}
+
+      {raiseOpen ? (
+        <RaiseIssueModal
+          onClose={() => setRaiseOpen(false)}
+          onRaised={(id) => {
+            setRaiseOpen(false);
+            if (id) setSelectedId(id);
+          }}
+        />
+      ) : null}
+    </FinanceShell>
+  );
+}
+
+function IssueDrawer({
+  issueId,
+  onClose,
+}: {
+  issueId: string;
+  onClose: () => void;
+}) {
+  const { propertyId, routeKey } = useWorkspace();
+  const invalidate = useInvalidateFinance();
+  const detail = useQuery({
+    queryKey: financeKeys.detail(propertyId, "issues", issueId),
+    queryFn: () => financeApi.issue(propertyId, issueId),
+  });
+  const [note, setNote] = useState("");
+  const addNote = useMutation({
+    mutationFn: () => financeApi.addIssueNote(propertyId, issueId, note.trim()),
+    onSuccess: () => {
+      setNote("");
+      void invalidate();
+    },
+  });
+  const issue = detail.data;
+  const currency = issue?.currency ?? "NGN";
+
+  return (
+    <FinanceDrawer
+      title="Financial issue details"
+      subtitle={
+        issue
+          ? [issue.reference, issue.type ? humanize(issue.type) : null]
+              .filter(Boolean)
+              .join(" · ")
+          : undefined
+      }
+      badge={
+        issue?.status ? (
+          <FinancePill tone={issueTone(issue.status)}>
+            {humanize(issue.status)}
+          </FinancePill>
+        ) : undefined
+      }
+      onClose={onClose}
+      footer={
+        <>
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex h-10 items-center rounded-lg border border-line px-4 text-[13px] font-semibold"
+          >
+            Close
+          </button>
+          {issue?.reservationId ? (
+            <Link
+              href={`/properties/${routeKey}/reservations/${issue.reservationId}`}
+              className={buttonClasses({
+                size: "sm",
+                className: "h-10 px-4 text-[13px]",
+              })}
+            >
+              View reservation
+            </Link>
+          ) : null}
+        </>
+      }
+    >
+      {!issue ? (
+        <FinanceQueryState query={detail} />
+      ) : (
+        <>
           <p className="text-3xl font-bold text-ink">
-            {formatMoney(selected.amount)}
+            {formatMoney(issue.amount, currency)}
           </p>
-          <p className="mt-1 text-[12px] text-ink-muted">
-            {selected.status === "Action required"
-              ? "Reported discrepancy"
-              : selected.status === "Resolved"
-                ? "Linked adjustment"
-                : "Affected amount"}
-          </p>
+          <p className="mt-1 text-[12px] text-ink-muted">Affected amount</p>
+
+          {issue.summary ? (
+            <p className="mt-4 text-[14px] font-semibold text-ink">
+              {issue.summary}
+            </p>
+          ) : null}
+          {issue.detail ? (
+            <p className="mt-1 text-[13px] text-ink">{issue.detail}</p>
+          ) : null}
 
           <div className="mt-5 rounded-xl border border-line px-3 py-1">
             <p className="pt-2 text-[12px] font-semibold">Issue information</p>
             <FinanceDetailRow
               label="Detected"
-              value={formatFinanceDateTime(selected.detected)}
+              value={formatFinanceDateTime(issue.detectedAt)}
             />
             <FinanceDetailRow
               label="Responsible team"
-              value={selected.responsible}
+              value={issue.owner ? humanize(issue.owner) : "—"}
             />
             <FinanceDetailRow
               label="Linked record"
-              value={selected.linkedRecord}
+              value={issue.linkedReference ?? "—"}
             />
-            {selected.providerOutcome ? (
-              <FinanceDetailRow
-                label="Provider outcome"
-                value={selected.providerOutcome}
-              />
-            ) : null}
-            {selected.reservation ? (
+            {issue.reservationReference ? (
               <FinanceDetailRow
                 label="Reservation"
-                value={selected.reservation}
+                value={issue.reservationReference}
               />
             ) : null}
-            {selected.reason ? (
-              <FinanceDetailRow label="Reason" value={selected.reason} />
+            {issue.blocksSettlement ? (
+              <FinanceDetailRow
+                label="Settlement"
+                value={<FinancePill tone="warning">Payout held</FinancePill>}
+              />
             ) : null}
           </div>
 
-          {selected.impact ? (
-            <div className="mt-4 rounded-xl border border-line px-3 py-1">
-              <p className="pt-2 text-[12px] font-semibold">Financial impact</p>
-              {Object.entries(selected.impact).map(([label, value]) => (
-                <FinanceDetailRow
-                  key={label}
-                  label={label}
-                  value={typeof value === "number" ? formatMoney(value) : value}
-                />
-              ))}
-            </div>
-          ) : null}
-
-          {selected.detail ? (
+          {issue.safeReason || issue.nextAction ? (
             <div className="mt-4">
               <FinanceAlert
                 tone={
-                  selected.status === "Action required" ||
-                  selected.type === "High-value refund"
+                  issue.status === "ACTION_REQUIRED"
                     ? "warning"
-                    : selected.status === "Resolved"
+                    : issue.status === "RESOLVED"
                       ? "success"
                       : "info"
                 }
-                title={
-                  selected.status === "Action required"
-                    ? "Management action required"
-                    : selected.type === "High-value refund"
-                      ? "Central Finance review required"
-                      : selected.status === "Resolved"
-                        ? "Original records retained"
-                        : undefined
-                }
+                title={issue.nextAction ? "Next action" : undefined}
               >
-                {selected.detail}
+                {[issue.safeReason, issue.nextAction].filter(Boolean).join(" ")}
               </FinanceAlert>
             </div>
           ) : null}
 
-          {selected.activities.length > 0 ? (
+          {issue.notes.length > 0 ? (
             <div className="mt-5">
-              <p className="mb-3 text-[12px] font-semibold">Review history</p>
-              <ul className="relative space-y-4 pl-4">
-                <span
-                  aria-hidden="true"
-                  className="absolute top-1.5 bottom-1.5 left-[5px] w-px bg-brand-100"
-                />
-                {selected.activities.map((item, index) => (
-                  <li key={item.id} className="relative">
-                    <span
-                      className={`absolute top-1.5 -left-4 size-2.5 rounded-full ${
-                        index === selected.activities.length - 1
-                          ? "border-2 border-brand-600 bg-surface"
-                          : "bg-brand-600"
-                      }`}
-                    />
-                    <p className="text-[13px] font-semibold text-ink">
-                      {item.label}
-                    </p>
-                    <p className="mt-0.5 text-[12px] text-ink-muted">
-                      {item.meta}
+              <p className="mb-2 text-[12px] font-semibold">Notes</p>
+              <ul className="space-y-3">
+                {issue.notes.map((item) => (
+                  <li key={item.id} className="text-[13px]">
+                    <p className="text-ink">{item.note}</p>
+                    <p className="text-[12px] text-ink-muted">
+                      {[item.authorName, formatFinanceDateTime(item.createdAt)]
+                        .filter((part) => part && part !== "—")
+                        .join(" · ")}
                     </p>
                   </li>
                 ))}
               </ul>
             </div>
           ) : null}
-        </FinanceDrawer>
-      ) : null}
-    </FinanceShell>
+
+          {issue.status !== "RESOLVED" ? (
+            <div className="mt-5 space-y-2">
+              <label className="block">
+                <span className={financeLabelClasses}>Add a note</span>
+                <textarea
+                  value={note}
+                  onChange={(event) => setNote(event.target.value)}
+                  rows={2}
+                  className="w-full rounded-lg border border-line px-3 py-2 text-[13px] outline-none focus:border-brand-500"
+                />
+              </label>
+              <FormAlert error={addNote.error} />
+              <div className="flex justify-end">
+                <ModalButton
+                  disabled={!note.trim()}
+                  pending={addNote.isPending}
+                  onClick={() => addNote.mutate()}
+                >
+                  Add note
+                </ModalButton>
+              </div>
+            </div>
+          ) : null}
+
+          <FinanceActivityList title="Review history" items={issue.history} />
+        </>
+      )}
+    </FinanceDrawer>
+  );
+}
+
+function RaiseIssueModal({
+  onClose,
+  onRaised,
+}: {
+  onClose: () => void;
+  onRaised: (id: string) => void;
+}) {
+  const { propertyId } = useWorkspace();
+  const invalidate = useInvalidateFinance();
+  const op = useOperationReference("OP-ISS");
+  const [summary, setSummary] = useState("");
+  const [detail, setDetail] = useState("");
+  const [amount, setAmount] = useState("");
+  const [linked, setLinked] = useState("");
+  const raise = useMutation({
+    mutationFn: () =>
+      financeApi.raiseIssue(propertyId, {
+        summary: summary.trim(),
+        detail: detail.trim(),
+        affectedAmount: amount === "" ? undefined : Number(amount),
+        linkedReference: linked.trim() || undefined,
+        operationReference: op.current(),
+      }),
+    onSuccess: (data) => {
+      op.settle();
+      void invalidate();
+      onRaised(data.id);
+    },
+    onError: (error) => op.settle(error),
+  });
+
+  return (
+    <Modal
+      onClose={onClose}
+      title="Raise an issue"
+      description="Report a financial problem to the team responsible for it."
+      size="lg"
+      busy={raise.isPending}
+    >
+      <div className="space-y-3.5">
+        <label className="block">
+          <span className={financeLabelClasses}>Summary *</span>
+          <input
+            value={summary}
+            required
+            onChange={(event) => setSummary(event.target.value)}
+            className={financeFieldClasses}
+          />
+          <FieldError
+            id="issue-summary"
+            message={fieldError(raise.error, "summary")}
+          />
+        </label>
+        <label className="block">
+          <span className={financeLabelClasses}>Detail *</span>
+          <textarea
+            value={detail}
+            required
+            onChange={(event) => setDetail(event.target.value)}
+            rows={3}
+            className="w-full rounded-lg border border-line px-3 py-2 text-[13px] outline-none focus:border-brand-500"
+          />
+          <FieldError
+            id="issue-detail"
+            message={fieldError(raise.error, "detail")}
+          />
+        </label>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="block">
+            <span className={financeLabelClasses}>Affected amount</span>
+            <input
+              type="number"
+              min={0}
+              value={amount}
+              onChange={(event) => setAmount(event.target.value)}
+              className={financeFieldClasses}
+            />
+          </label>
+          <label className="block">
+            <span className={financeLabelClasses}>Linked reference</span>
+            <input
+              value={linked}
+              onChange={(event) => setLinked(event.target.value)}
+              placeholder="Payment, refund or payout reference"
+              className={financeFieldClasses}
+            />
+          </label>
+        </div>
+        <FormAlert error={raise.error} />
+        <div className="flex justify-end gap-2 pt-1">
+          <ModalButton tone="secondary" onClick={onClose}>
+            Cancel
+          </ModalButton>
+          <ModalButton
+            disabled={!summary.trim() || !detail.trim()}
+            pending={raise.isPending}
+            onClick={() => raise.mutate()}
+          >
+            Raise issue
+          </ModalButton>
+        </div>
+      </div>
+    </Modal>
   );
 }
