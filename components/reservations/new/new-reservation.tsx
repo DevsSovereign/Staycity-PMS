@@ -223,8 +223,6 @@ function NewReservationForm() {
         checkOutDate: checkOutKey,
         adults,
         children,
-        spaceId: null,
-        nightlyRate: null,
       },
     ],
     payments:
