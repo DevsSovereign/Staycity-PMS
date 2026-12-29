@@ -8,6 +8,9 @@ import {
   SettingsCard,
   SettingsLink,
 } from "../settings/settings-parts";
+import { useSupportChat } from "@/components/support-chat/support-chat-provider";
+import { cn } from "@/lib/utils/cn";
+import { focusRing } from "../maintenance/maintenance-parts";
 import {
   CardHeader,
   HelpPage,
@@ -24,6 +27,7 @@ const caseQuery = { page: 1, pageSize: 20 };
 export function HelpOverview() {
   const { propertyId } = useWorkspace();
   const base = useHelpBase();
+  const chat = useSupportChat();
   const casesQuery = useQuery({
     queryKey: supportKeys.cases(propertyId, caseQuery),
     queryFn: () => supportApi.cases(propertyId, caseQuery),
@@ -58,11 +62,23 @@ export function HelpOverview() {
         <SettingsCard className="flex min-h-[120px] flex-col">
           <CardHeader
             title="Contact Support"
-            description="Get help with a StayCity platform or booking issue."
+            description="Chat with StayCity now, or send a request about a platform or booking issue."
           />
-          <SettingsLink href={`${base}/contact`} className="mt-auto pt-5">
-            Create a support request
-          </SettingsLink>
+          <div className="mt-auto flex flex-wrap items-center gap-x-5 gap-y-2 pt-5">
+            <button
+              type="button"
+              onClick={chat.open}
+              className={cn(
+                "rounded text-xs font-semibold text-brand-600 hover:text-brand-700",
+                focusRing,
+              )}
+            >
+              Chat with us
+            </button>
+            <SettingsLink href={`${base}/contact`}>
+              Create a support request
+            </SettingsLink>
+          </div>
         </SettingsCard>
       </div>
 
