@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { FormAlert } from "@/components/ui/form-alert";
 import { LoadError } from "@/components/ui/load-error";
+import { Paged } from "@/components/ui/paged";
 import { PageSpinner } from "@/components/ui/page-spinner";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import {
@@ -358,16 +359,20 @@ function ReadinessContent({ readiness }: { readiness: ReadinessData }) {
         ))}
       </dl>
       {attention.length > 0 ? (
-        <ul className="mt-5 flex flex-col border-t border-line pt-3">
-          {attention.map((room, index) => (
-            <Row
-              key={room.id ?? room.spaceId ?? index}
-              primary={roomOf(room)}
-              secondary={room.reason ?? room.message ?? undefined}
-              badge={label(room.conditionLabel, room.condition)}
-            />
-          ))}
-        </ul>
+        <Paged rows={attention} pageSize={5}>
+          {(pageRows) => (
+            <ul className="mt-5 flex flex-col border-t border-line pt-3">
+              {pageRows.map((room, index) => (
+                <Row
+                  key={room.id ?? room.spaceId ?? index}
+                  primary={roomOf(room)}
+                  secondary={room.reason ?? room.message ?? undefined}
+                  badge={label(room.conditionLabel, room.condition)}
+                />
+              ))}
+            </ul>
+          )}
+        </Paged>
       ) : null}
     </>
   );
@@ -392,42 +397,50 @@ function MovementsContent({ movements }: { movements: MovementsData }) {
     return <EmptyLine>No guest movements scheduled today.</EmptyLine>;
   }
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full min-w-[460px] border-collapse text-left text-xs">
-        <thead>
-          <tr className="bg-[#eef1f5] text-ink-muted">
-            {["Guest", "Room / type", "Stay", "Status"].map((heading) => (
-              <th key={heading} scope="col" className="px-3 py-2.5 font-medium">
-                {heading}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map(({ row, kind }, index) => (
-            <tr
-              key={`${kind}-${row.stayId ?? row.reservationId ?? index}`}
-              className="border-b border-line"
-            >
-              <td className="px-3 py-3 font-semibold text-ink">
-                {row.guestName ?? ""}
-              </td>
-              <td className="px-3 py-3 text-ink">
-                {row.assignedRoom?.identifier ?? row.offerName ?? ""}
-              </td>
-              <td className="px-3 py-3 text-ink">
-                {row.checkInDate ?? ""} – {row.checkOutDate ?? ""}
-              </td>
-              <td className="px-3 py-3 text-ink">
-                {kind.startsWith("Overdue")
-                  ? kind
-                  : label(row.statusLabel, row.status)}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <Paged rows={rows} pageSize={5}>
+      {(pageRows) => (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[460px] border-collapse text-left text-xs">
+            <thead>
+              <tr className="bg-[#eef1f5] text-ink-muted">
+                {["Guest", "Room / type", "Stay", "Status"].map((heading) => (
+                  <th
+                    key={heading}
+                    scope="col"
+                    className="px-3 py-2.5 font-medium"
+                  >
+                    {heading}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {pageRows.map(({ row, kind }, index) => (
+                <tr
+                  key={`${kind}-${row.stayId ?? row.reservationId ?? index}`}
+                  className="border-b border-line"
+                >
+                  <td className="px-3 py-3 font-semibold text-ink">
+                    {row.guestName ?? ""}
+                  </td>
+                  <td className="px-3 py-3 text-ink">
+                    {row.assignedRoom?.identifier ?? row.offerName ?? ""}
+                  </td>
+                  <td className="px-3 py-3 text-ink">
+                    {row.checkInDate ?? ""} – {row.checkOutDate ?? ""}
+                  </td>
+                  <td className="px-3 py-3 text-ink">
+                    {kind.startsWith("Overdue")
+                      ? kind
+                      : label(row.statusLabel, row.status)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Paged>
   );
 }
 
@@ -438,42 +451,46 @@ function AlertsContent({ alerts }: { alerts: DashboardAlert[] }) {
     return <EmptyLine>Nothing needs attention right now.</EmptyLine>;
   }
   return (
-    <ul className="flex flex-col">
-      {alerts.map((alert, index) => {
-        const level = alert.severity ?? alert.level ?? "";
-        const urgent = urgentLevels.has(level.toUpperCase());
-        const text = alert.message ?? alert.description ?? "";
-        return (
-          <li
-            key={alert.id ?? `${alert.code ?? alert.type}-${index}`}
-            className="flex items-start gap-3 border-b border-line py-3 first:pt-0 last:border-b-0"
-          >
-            <span
-              className={cn(
-                "flex size-7 shrink-0 items-center justify-center rounded-full",
-                urgent
-                  ? "bg-danger/10 text-danger"
-                  : "bg-[#fef3e6] text-[#d27b14]",
-              )}
-            >
-              <CircleAlert
-                className="size-[18px]"
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
-            </span>
-            <div className="min-w-0">
-              {alert.title ? (
-                <p className="text-[13px] font-semibold text-ink">
-                  {alert.title}
-                </p>
-              ) : null}
-              {text ? <p className="text-[13px] text-ink">{text}</p> : null}
-            </div>
-          </li>
-        );
-      })}
-    </ul>
+    <Paged rows={alerts} pageSize={5}>
+      {(pageRows) => (
+        <ul className="flex flex-col">
+          {pageRows.map((alert, index) => {
+            const level = alert.severity ?? alert.level ?? "";
+            const urgent = urgentLevels.has(level.toUpperCase());
+            const text = alert.message ?? alert.description ?? "";
+            return (
+              <li
+                key={alert.id ?? `${alert.code ?? alert.type}-${index}`}
+                className="flex items-start gap-3 border-b border-line py-3 first:pt-0 last:border-b-0"
+              >
+                <span
+                  className={cn(
+                    "flex size-7 shrink-0 items-center justify-center rounded-full",
+                    urgent
+                      ? "bg-danger/10 text-danger"
+                      : "bg-[#fef3e6] text-[#d27b14]",
+                  )}
+                >
+                  <CircleAlert
+                    className="size-[18px]"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                </span>
+                <div className="min-w-0">
+                  {alert.title ? (
+                    <p className="text-[13px] font-semibold text-ink">
+                      {alert.title}
+                    </p>
+                  ) : null}
+                  {text ? <p className="text-[13px] text-ink">{text}</p> : null}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Paged>
   );
 }
 
@@ -482,24 +499,28 @@ function PreparationContent({ queue }: { queue: PreparationEntry[] }) {
     return <EmptyLine>No rooms waiting for preparation.</EmptyLine>;
   }
   return (
-    <ul className="flex flex-col">
-      {queue.map((entry, index) => (
-        <Row
-          key={entry.id ?? index}
-          primary={roomOf(entry)}
-          secondary={
-            [
-              entry.guestName,
-              entry.reservationReference,
-              entry.expectedArrivalTime ?? entry.dueBy,
-            ]
-              .filter(Boolean)
-              .join(" · ") || undefined
-          }
-          badge={label(entry.statusLabel, entry.status)}
-        />
-      ))}
-    </ul>
+    <Paged rows={queue} pageSize={5}>
+      {(pageRows) => (
+        <ul className="flex flex-col">
+          {pageRows.map((entry, index) => (
+            <Row
+              key={entry.id ?? index}
+              primary={roomOf(entry)}
+              secondary={
+                [
+                  entry.guestName,
+                  entry.reservationReference,
+                  entry.expectedArrivalTime ?? entry.dueBy,
+                ]
+                  .filter(Boolean)
+                  .join(" · ") || undefined
+              }
+              badge={label(entry.statusLabel, entry.status)}
+            />
+          ))}
+        </ul>
+      )}
+    </Paged>
   );
 }
 
@@ -508,24 +529,28 @@ function MaintenanceContent({ items }: { items: MaintenanceItem[] }) {
     return <EmptyLine>No open maintenance issues.</EmptyLine>;
   }
   return (
-    <ul className="flex flex-col">
-      {items.map((item, index) => (
-        <Row
-          key={item.id ?? item.reference ?? index}
-          primary={item.title ?? item.reference ?? ""}
-          secondary={
-            [
-              item.reference,
-              roomOf(item) || item.facilityLocation || item.location,
-              label(item.statusLabel, item.status),
-            ]
-              .filter(Boolean)
-              .join(" · ") || undefined
-          }
-          badge={label(item.severityLabel, item.severity) || undefined}
-        />
-      ))}
-    </ul>
+    <Paged rows={items} pageSize={5}>
+      {(pageRows) => (
+        <ul className="flex flex-col">
+          {pageRows.map((item, index) => (
+            <Row
+              key={item.id ?? item.reference ?? index}
+              primary={item.title ?? item.reference ?? ""}
+              secondary={
+                [
+                  item.reference,
+                  roomOf(item) || item.facilityLocation || item.location,
+                  label(item.statusLabel, item.status),
+                ]
+                  .filter(Boolean)
+                  .join(" · ") || undefined
+              }
+              badge={label(item.severityLabel, item.severity) || undefined}
+            />
+          ))}
+        </ul>
+      )}
+    </Paged>
   );
 }
 
@@ -581,31 +606,35 @@ function RecentActivity({ activity }: { activity: Activity[] }) {
       {activity.length === 0 ? (
         <EmptyLine>No recent activity.</EmptyLine>
       ) : (
-        <ul className="flex flex-col">
-          {activity.map((item) => (
-            <li
-              key={item.id}
-              className="border-b border-line py-3 first:pt-0 last:border-b-0"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <p className="text-[13px] font-semibold text-ink">
-                  {item.title}
-                </p>
-                <time
-                  dateTime={item.occurredAt}
-                  className="shrink-0 text-[11px] text-ink-subtle"
+        <Paged rows={activity} pageSize={5}>
+          {(pageRows) => (
+            <ul className="flex flex-col">
+              {pageRows.map((item) => (
+                <li
+                  key={item.id}
+                  className="border-b border-line py-3 first:pt-0 last:border-b-0"
                 >
-                  {dateTimeFormat.format(new Date(item.occurredAt))}
-                </time>
-              </div>
-              {item.description ? (
-                <p className="mt-0.5 text-xs text-ink-muted">
-                  {item.description}
-                </p>
-              ) : null}
-            </li>
-          ))}
-        </ul>
+                  <div className="flex items-start justify-between gap-3">
+                    <p className="text-[13px] font-semibold text-ink">
+                      {item.title}
+                    </p>
+                    <time
+                      dateTime={item.occurredAt}
+                      className="shrink-0 text-[11px] text-ink-subtle"
+                    >
+                      {dateTimeFormat.format(new Date(item.occurredAt))}
+                    </time>
+                  </div>
+                  {item.description ? (
+                    <p className="mt-0.5 text-xs text-ink-muted">
+                      {item.description}
+                    </p>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Paged>
       )}
     </Card>
   );
@@ -638,7 +667,7 @@ function useSectionRetry(propertyId: string): Retry {
 }
 
 export function OperationsDashboard() {
-  const { propertyId, routeKey, actor } = useWorkspace();
+  const { propertyId, routeKey, actor, can } = useWorkspace();
   const today = useToday();
   const retry = useSectionRetry(propertyId);
   const query = useQuery({
@@ -802,7 +831,11 @@ export function OperationsDashboard() {
                 : undefined
             }
             action={
-              <ArrowLink href={`${base}/front-desk`}>View Front Desk</ArrowLink>
+              can("frontdesk.read") ? (
+                <ArrowLink href={`${base}/front-desk`}>
+                  View Front Desk
+                </ArrowLink>
+              ) : undefined
             }
           >
             <SectionBody
@@ -837,9 +870,11 @@ export function OperationsDashboard() {
                 : undefined
             }
             action={
-              <ArrowLink href={`${base}/housekeeping`}>
-                View housekeeping
-              </ArrowLink>
+              can("housekeeping.read") ? (
+                <ArrowLink href={`${base}/housekeeping`}>
+                  View housekeeping
+                </ArrowLink>
+              ) : undefined
             }
           >
             <SectionBody
@@ -860,9 +895,11 @@ export function OperationsDashboard() {
                 : undefined
             }
             action={
-              <ArrowLink href={`${base}/housekeeping`}>
-                View housekeeping
-              </ArrowLink>
+              can("housekeeping.read") ? (
+                <ArrowLink href={`${base}/housekeeping`}>
+                  View housekeeping
+                </ArrowLink>
+              ) : undefined
             }
           >
             <SectionBody
@@ -883,9 +920,11 @@ export function OperationsDashboard() {
                 : undefined
             }
             action={
-              <ArrowLink href={`${base}/maintenance`}>
-                View maintenance
-              </ArrowLink>
+              can("maintenance.read") ? (
+                <ArrowLink href={`${base}/maintenance`}>
+                  View maintenance
+                </ArrowLink>
+              ) : undefined
             }
           >
             <SectionBody
@@ -904,7 +943,9 @@ export function OperationsDashboard() {
               finance?.payoutsExcluded ? "Payouts are not included" : undefined
             }
             action={
-              <ArrowLink href={`${base}/finance`}>View finance</ArrowLink>
+              can("finance.read") ? (
+                <ArrowLink href={`${base}/finance`}>View finance</ArrowLink>
+              ) : undefined
             }
           >
             <SectionBody name="finance" section={financeSection} retry={retry}>

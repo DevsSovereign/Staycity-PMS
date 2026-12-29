@@ -6,6 +6,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { HousekeepingPageFrame } from "@/components/housekeeping/housekeeping-page-frame";
 import { FormAlert } from "@/components/ui/form-alert";
 import { LoadError } from "@/components/ui/load-error";
+import { Paged } from "@/components/ui/paged";
 import { PageSpinner } from "@/components/ui/page-spinner";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { saveFile } from "@/lib/api/client";
@@ -17,6 +18,7 @@ import {
   type HkEvent,
 } from "@/lib/api/operations";
 import { useToday } from "@/lib/hooks/use-today";
+import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
 import { listPageSize } from "./hk-shared";
 
@@ -136,12 +138,17 @@ export function HousekeepingHistory() {
   });
   const exportCsv = useMutation({
     mutationFn: () => housekeepingApi.exportHistory(propertyId),
-    onSuccess: ({ blob, filename }) =>
+    onSuccess: ({ blob, filename }) => {
       saveFile(
         blob,
         filename ??
           `housekeeping-history-${propertyToday ?? new Date().toISOString().slice(0, 10)}.csv`,
-      ),
+      );
+      toast({
+        title: "History exported",
+        description: "Housekeeping history was downloaded as a CSV file.",
+      });
+    },
   });
   const [query, setQuery] = useState("");
   const [dateFilter, setDateFilter] = useState<DateFilter>("all");
@@ -395,84 +402,98 @@ export function HousekeepingHistory() {
           </div>
         ) : null}
 
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[790px] text-left">
-            <thead className="bg-brand-50">
-              <tr>
-                {[
-                  "Date & time",
-                  "Room",
-                  "Activity",
-                  "Cleaner",
-                  "Updated by",
-                  "Action",
-                ].map((heading) => (
-                  <th
-                    key={heading}
-                    scope="col"
-                    className="h-10 px-3 text-xs font-semibold text-ink-muted"
-                  >
-                    {heading}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-line">
-              {filteredActivities.map((activity) => (
-                <tr key={activity.id} className="text-xs text-ink">
-                  <td className="whitespace-nowrap px-3 py-3">
-                    {formatHistoryDate(activity.at)}
-                  </td>
-                  <td className="px-3 py-3">
-                    <span className="whitespace-nowrap">
-                      {roomLabel(activity)}
-                    </span>
-                  </td>
-                  <td className="px-3 py-3">
-                    <span
-                      className={cn(
-                        "whitespace-nowrap rounded-full px-2 py-1",
-                        activityBadgeClass(activity),
-                      )}
-                    >
-                      {activityLabel(activity)}
-                    </span>
-                  </td>
-                  <td className="px-3 py-3">{activity.cleaner ?? "—"}</td>
-                  <td className="whitespace-nowrap px-3 py-3">
-                    {activity.updatedBy ?? "—"}
-                  </td>
-                  <td className="px-3 py-3">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedActivity(activity)}
-                      className="whitespace-nowrap font-semibold text-brand-500 hover:text-brand-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30"
-                    >
-                      View details
-                    </button>
-                  </td>
-                </tr>
-              ))}
-              {filteredActivities.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={6}
-                    className="px-4 py-10 text-center text-xs text-ink-muted"
-                  >
-                    {activities.length
-                      ? "No activities match these filters."
-                      : "No housekeeping activity recorded yet."}
-                  </td>
-                </tr>
-              ) : null}
-            </tbody>
-          </table>
-        </div>
-        <p className="border-t border-line px-3 py-3 text-xs text-ink-muted">
-          Showing{" "}
-          {filteredActivities.length ? `1–${filteredActivities.length}` : "0"}{" "}
-          of {history.data.total} activities
-        </p>
+        <Paged
+          rows={filteredActivities}
+          className="border-t border-line px-4 py-3"
+          resetKey={[
+            searchTerm,
+            dateFilter,
+            customStart,
+            customEnd,
+            activityFilter,
+            roomTypeFilter,
+            cleanerFilter,
+          ].join("|")}
+          summary={(range) =>
+            `Showing ${range} of ${filteredActivities.length} activities${history.data.total > activities.length ? ` (${activities.length} of ${history.data.total} loaded)` : ""}`
+          }
+        >
+          {(pageRows) => (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[790px] text-left">
+                <thead className="bg-brand-50">
+                  <tr>
+                    {[
+                      "Date & time",
+                      "Room",
+                      "Activity",
+                      "Cleaner",
+                      "Updated by",
+                      "Action",
+                    ].map((heading) => (
+                      <th
+                        key={heading}
+                        scope="col"
+                        className="h-10 px-3 text-xs font-semibold text-ink-muted"
+                      >
+                        {heading}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  {pageRows.map((activity) => (
+                    <tr key={activity.id} className="text-xs text-ink">
+                      <td className="whitespace-nowrap px-3 py-3">
+                        {formatHistoryDate(activity.at)}
+                      </td>
+                      <td className="px-3 py-3">
+                        <span className="whitespace-nowrap">
+                          {roomLabel(activity)}
+                        </span>
+                      </td>
+                      <td className="px-3 py-3">
+                        <span
+                          className={cn(
+                            "whitespace-nowrap rounded-full px-2 py-1",
+                            activityBadgeClass(activity),
+                          )}
+                        >
+                          {activityLabel(activity)}
+                        </span>
+                      </td>
+                      <td className="px-3 py-3">{activity.cleaner ?? "—"}</td>
+                      <td className="whitespace-nowrap px-3 py-3">
+                        {activity.updatedBy ?? "—"}
+                      </td>
+                      <td className="px-3 py-3">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedActivity(activity)}
+                          className="whitespace-nowrap font-semibold text-brand-500 hover:text-brand-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30"
+                        >
+                          View details
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {filteredActivities.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={6}
+                        className="px-4 py-10 text-center text-xs text-ink-muted"
+                      >
+                        {activities.length
+                          ? "No activities match these filters."
+                          : "No housekeeping activity recorded yet."}
+                      </td>
+                    </tr>
+                  ) : null}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Paged>
       </section>
 
       {selectedActivity ? (

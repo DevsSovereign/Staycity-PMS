@@ -16,7 +16,7 @@ import {
 } from "./stay-policies";
 import { UserAccount } from "./user-account";
 
-const requiredPermission: Record<string, string> = {
+export const requiredPermission: Record<string, string> = {
   profile: "setup.write",
   "edit-stay-policies": "setup.write",
   "edit-house-rules": "setup.write",

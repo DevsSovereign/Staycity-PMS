@@ -433,15 +433,17 @@ export function GuestsOverview() {
             title="No guest records yet"
             description="Guest records appear when reservations are confirmed and named stays are recorded."
           >
-            <Link
-              href={`/properties/${routeKey}/reservations`}
-              className={buttonClasses({
-                size: "sm",
-                className: "h-10 px-4 text-[13px]",
-              })}
-            >
-              Go to Reservations
-            </Link>
+            {can("reservations.read") ? (
+              <Link
+                href={`/properties/${routeKey}/reservations`}
+                className={buttonClasses({
+                  size: "sm",
+                  className: "h-10 px-4 text-[13px]",
+                })}
+              >
+                Go to Reservations
+              </Link>
+            ) : null}
           </GuestsEmptyState>
         ) : guests.length === 0 ? (
           <GuestsEmptyState

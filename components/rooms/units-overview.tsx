@@ -10,6 +10,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import Link from "next/link";
+import { Paged } from "@/components/ui/paged";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import type {
   InventoryOverview,
@@ -221,7 +222,7 @@ type AttentionItem = {
   unit: string;
   label: string;
   tone: PillTone;
-  href: string;
+  href: string | null;
   action: string;
 };
 
@@ -231,7 +232,11 @@ const conditionTones: Record<string, PillTone> = {
   NOT_ASSESSED: "gray",
 };
 
-function attentionItems(propertyId: string, spaces: Space[]): AttentionItem[] {
+function attentionItems(
+  propertyId: string,
+  spaces: Space[],
+  canViewHousekeeping: boolean,
+): AttentionItem[] {
   const hrefs = unitHrefs(propertyId);
   return [...spaces]
     .sort((a, b) => compareRoomNames(a.identifier, b.identifier))
@@ -258,7 +263,7 @@ function attentionItems(propertyId: string, spaces: Space[]): AttentionItem[] {
                 ? "Inspection"
                 : spaceConditionLabel(space),
             tone: conditionTones[space.condition] ?? "gray",
-            href: hrefs.housekeeping,
+            href: canViewHousekeeping ? hrefs.housekeeping : null,
             action: "View housekeeping",
           },
         ];
@@ -305,14 +310,18 @@ function OverviewView({
   offers: Offer[];
   spaces: Space[];
 }) {
-  const { property } = useWorkspace();
+  const { property, can } = useWorkspace();
   const hrefs = unitHrefs(propertyId);
   const words = wordsFor(offers);
   const pool = words.one === "Unit type";
   const counts = toUnitCounts(overviewCounts(overview));
   const total = overviewTotal(overview);
   const percent = total ? Math.round((counts.occupied / total) * 100) : 0;
-  const attention = attentionItems(propertyId, spaces);
+  const attention = attentionItems(
+    propertyId,
+    spaces,
+    can("housekeeping.read"),
+  );
   const byOffer = overview.offers ?? [];
   const nameOf = (offerId: string, fallback: string) => {
     const match = offers.find((offer) => offer.id === offerId);
@@ -421,143 +430,158 @@ function OverviewView({
               View {words.many.toLowerCase()}
             </Link>
           </div>
-          <div className="mt-4 overflow-x-auto">
-            <table className="w-full min-w-[480px] text-left text-[13px]">
-              <thead>
-                <tr className="bg-canvas text-xs text-ink-muted">
-                  {[
-                    "Type",
-                    "Registered",
-                    "Occupied",
-                    "Ready",
-                    "Not Ready",
-                    "Blocked",
-                  ].map((column, index, all) => (
-                    <th
-                      key={column}
-                      scope="col"
-                      className={cn(
-                        "px-3 py-2.5 font-semibold",
-                        index === 0 && "rounded-l-lg",
-                        index === all.length - 1 && "rounded-r-lg",
-                      )}
-                    >
-                      {column}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {byOffer.map((row) => {
-                  const offerCounts = toUnitCounts(
-                    overviewOfferCounts(row, spaces),
-                  );
-                  return (
-                    <tr
-                      key={row.offerId}
-                      className="border-b border-line last:border-b-0"
-                    >
-                      <td className="px-3 py-3">
-                        <Link
-                          href={hrefs.offer(row.offerId)}
+          <Paged rows={byOffer}>
+            {(pageRows) => (
+              <div className="mt-4 overflow-x-auto">
+                <table className="w-full min-w-[480px] text-left text-[13px]">
+                  <thead>
+                    <tr className="bg-canvas text-xs text-ink-muted">
+                      {[
+                        "Type",
+                        "Registered",
+                        "Occupied",
+                        "Ready",
+                        "Not Ready",
+                        "Blocked",
+                      ].map((column, index, all) => (
+                        <th
+                          key={column}
+                          scope="col"
                           className={cn(
-                            "rounded font-semibold text-brand-600 hover:text-brand-700",
-                            focusRing,
+                            "px-3 py-2.5 font-semibold",
+                            index === 0 && "rounded-l-lg",
+                            index === all.length - 1 && "rounded-r-lg",
                           )}
                         >
-                          {nameOf(row.offerId, row.name)}
-                        </Link>
-                      </td>
-                      <td className="px-3 py-3 text-ink">{row.registered}</td>
-                      <td className="px-3 py-3 text-ink">
-                        {offerCounts.occupied}
-                      </td>
-                      <td className="px-3 py-3 text-ink">
-                        {offerCounts.ready}
-                      </td>
-                      <td className="px-3 py-3 text-ink">
-                        {offerCounts["not-ready"]}
-                      </td>
-                      <td className="px-3 py-3 text-ink">
-                        {offerCounts.blocked}
-                      </td>
+                          {column}
+                        </th>
+                      ))}
                     </tr>
-                  );
-                })}
-                {byOffer.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={6}
-                      className="px-3 py-8 text-center text-xs text-ink-muted"
-                    >
-                      No {words.many.toLowerCase()} are set up at{" "}
-                      {property.name} yet.
-                    </td>
-                  </tr>
-                ) : null}
-              </tbody>
-            </table>
-          </div>
+                  </thead>
+                  <tbody>
+                    {pageRows.map((row) => {
+                      const offerCounts = toUnitCounts(
+                        overviewOfferCounts(row, spaces),
+                      );
+                      return (
+                        <tr
+                          key={row.offerId}
+                          className="border-b border-line last:border-b-0"
+                        >
+                          <td className="px-3 py-3">
+                            <Link
+                              href={hrefs.offer(row.offerId)}
+                              className={cn(
+                                "rounded font-semibold text-brand-600 hover:text-brand-700",
+                                focusRing,
+                              )}
+                            >
+                              {nameOf(row.offerId, row.name)}
+                            </Link>
+                          </td>
+                          <td className="px-3 py-3 text-ink">
+                            {row.registered}
+                          </td>
+                          <td className="px-3 py-3 text-ink">
+                            {offerCounts.occupied}
+                          </td>
+                          <td className="px-3 py-3 text-ink">
+                            {offerCounts.ready}
+                          </td>
+                          <td className="px-3 py-3 text-ink">
+                            {offerCounts["not-ready"]}
+                          </td>
+                          <td className="px-3 py-3 text-ink">
+                            {offerCounts.blocked}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {byOffer.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={6}
+                          className="px-3 py-8 text-center text-xs text-ink-muted"
+                        >
+                          No {words.many.toLowerCase()} are set up at{" "}
+                          {property.name} yet.
+                        </td>
+                      </tr>
+                    ) : null}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Paged>
         </section>
 
         <section className={cardClasses}>
           <h2 className="text-lg font-bold text-ink">
             Units needing attention
           </h2>
-          <div className="mt-4 overflow-x-auto">
-            <table className="w-full min-w-[320px] text-left text-[13px]">
-              <thead>
-                <tr className="bg-canvas text-xs text-ink-muted">
-                  <th
-                    scope="col"
-                    className="rounded-l-lg px-3 py-2.5 font-semibold"
-                  >
-                    Unit
-                  </th>
-                  <th scope="col" className="px-3 py-2.5 font-semibold">
-                    Condition
-                  </th>
-                  <th
-                    scope="col"
-                    className="rounded-r-lg px-3 py-2.5 font-semibold"
-                  >
-                    Action
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {attention.map((item) => (
-                  <tr
-                    key={item.key}
-                    className="border-b border-line last:border-b-0"
-                  >
-                    <td className="px-3 py-3 align-top font-semibold text-ink">
-                      {item.unit}
-                    </td>
-                    <td className="px-3 py-3 align-top text-ink">
-                      <Pill tone={item.tone}>{item.label}</Pill>
-                    </td>
-                    <td className="px-3 py-3 align-top">
-                      <Link href={item.href} className={linkClasses}>
-                        {item.action}
-                        <ChevronRight className="size-3.5" aria-hidden="true" />
-                      </Link>
-                    </td>
-                  </tr>
-                ))}
-                {attention.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={3}
-                      className="px-3 py-8 text-center text-xs text-ink-muted"
-                    >
-                      No units need attention right now.
-                    </td>
-                  </tr>
-                ) : null}
-              </tbody>
-            </table>
-          </div>
+          <Paged rows={attention}>
+            {(pageRows) => (
+              <div className="mt-4 overflow-x-auto">
+                <table className="w-full min-w-[320px] text-left text-[13px]">
+                  <thead>
+                    <tr className="bg-canvas text-xs text-ink-muted">
+                      <th
+                        scope="col"
+                        className="rounded-l-lg px-3 py-2.5 font-semibold"
+                      >
+                        Unit
+                      </th>
+                      <th scope="col" className="px-3 py-2.5 font-semibold">
+                        Condition
+                      </th>
+                      <th
+                        scope="col"
+                        className="rounded-r-lg px-3 py-2.5 font-semibold"
+                      >
+                        Action
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pageRows.map((item) => (
+                      <tr
+                        key={item.key}
+                        className="border-b border-line last:border-b-0"
+                      >
+                        <td className="px-3 py-3 align-top font-semibold text-ink">
+                          {item.unit}
+                        </td>
+                        <td className="px-3 py-3 align-top text-ink">
+                          <Pill tone={item.tone}>{item.label}</Pill>
+                        </td>
+                        <td className="px-3 py-3 align-top">
+                          {item.href ? (
+                            <Link href={item.href} className={linkClasses}>
+                              {item.action}
+                              <ChevronRight
+                                className="size-3.5"
+                                aria-hidden="true"
+                              />
+                            </Link>
+                          ) : null}
+                        </td>
+                      </tr>
+                    ))}
+                    {attention.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={3}
+                          className="px-3 py-8 text-center text-xs text-ink-muted"
+                        >
+                          No units need attention right now.
+                        </td>
+                      </tr>
+                    ) : null}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Paged>
         </section>
       </div>
 

@@ -507,17 +507,6 @@ export const inventoryApi = {
       body,
     }),
 
-  proposeRate: (
-    propertyId: string,
-    offerId: string,
-    body: { nightlyRate: number; weekendRate: number; reason?: string },
-  ) =>
-    request<Undocumented>(`${offer(offerId)}/rate-proposals`, {
-      method: "POST",
-      propertyId,
-      body,
-    }),
-
   updateOfferBookingRules: (
     propertyId: string,
     offerId: string,

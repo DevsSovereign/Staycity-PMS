@@ -250,16 +250,20 @@ function DeparturesView({ today }: { today: string }) {
         <span key="g" className="font-semibold whitespace-nowrap">
           {group.guestName}
         </span>,
-        <Link
-          key="r"
-          href={hrefs.reservation(group.reservationId)}
-          className={cn(
-            "rounded text-brand-500 hover:text-brand-700 hover:underline",
-            focusRing,
-          )}
-        >
-          {group.reference}
-        </Link>,
+        can("reservations.read") ? (
+          <Link
+            key="r"
+            href={hrefs.reservation(group.reservationId)}
+            className={cn(
+              "rounded text-brand-500 hover:text-brand-700 hover:underline",
+              focusRing,
+            )}
+          >
+            {group.reference}
+          </Link>
+        ) : (
+          group.reference
+        ),
         <span key="room" className="whitespace-nowrap">
           {roomsOf(group.rows).join(", ") || "—"}
         </span>,

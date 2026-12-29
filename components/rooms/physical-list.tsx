@@ -401,7 +401,11 @@ function PhysicalRoomList({ propertyId }: Props) {
                             propertyId={propertyId}
                             space={room}
                             onEdit={() => setEditing(room)}
-                            onBlock={() => setBlocking(room)}
+                            onBlock={
+                              can("maintenance.write")
+                                ? () => setBlocking(room)
+                                : undefined
+                            }
                           />
                         )}
                       </div>

@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { ArrowRight, ChevronRight } from "lucide-react";
 import Link from "next/link";
+import { Paged } from "@/components/ui/paged";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import type { Restriction } from "@/lib/api/inventory";
 import { scheduleStatus, type RecordStatus } from "@/lib/api/rates";
@@ -205,68 +206,77 @@ export function TypePricing({ roomTypeId }: { roomTypeId: string }) {
                   </button>
                 ) : null}
               </div>
-              <div className="mt-4 overflow-x-auto">
-                <table className="w-full min-w-[720px] text-left text-[13px]">
-                  <TableHead
-                    columns={[
-                      "Name / reference",
-                      "Stay nights",
-                      "Weekdays",
-                      "Nightly rate",
-                      "Status",
-                      "Action",
-                    ]}
-                  />
-                  <tbody>
-                    {specialRows.map(({ item, status }) => {
-                      const nights = scheduleNights(item);
-                      return (
-                        <tr key={item.id} className="border-b border-line">
-                          <td className={cn(cellClasses, "font-bold text-ink")}>
-                            {item.name ?? "Special rate"}
-                          </td>
-                          <td className={cn(cellClasses, "text-ink")}>
-                            {nights.length === 0
-                              ? "—"
-                              : nights.length === 1
-                                ? longDayLabel(nights[0])
-                                : stayRange(nights[0], nights.at(-1)!)}
-                          </td>
-                          <td className={cn(cellClasses, "text-ink")}>
-                            {weekdaysLabel(item.weekdays)}
-                          </td>
-                          <td className={cn(cellClasses, "text-ink")}>
-                            {formatMoney(item.nightlyRate, offer.currency)}
-                          </td>
-                          <td className={cellClasses}>
-                            <RecordPill status={status} />
-                          </td>
-                          <td className={cellClasses}>
-                            <Link
-                              href={hrefs.special(item.id)}
-                              aria-label={`View ${item.name ?? "special rate"}`}
-                              className={linkClasses}
-                            >
-                              View
-                              <ChevronRight
-                                className="size-3.5"
-                                aria-hidden="true"
-                              />
-                            </Link>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                    {schedules.error ? (
-                      <ErrorRow colSpan={6} query={schedules} />
-                    ) : schedules.data && specialRows.length === 0 ? (
-                      <EmptyRow colSpan={6}>
-                        No special rates scheduled.
-                      </EmptyRow>
-                    ) : null}
-                  </tbody>
-                </table>
-              </div>
+              <Paged rows={specialRows}>
+                {(pageRows) => (
+                  <div className="mt-4 overflow-x-auto">
+                    <table className="w-full min-w-[720px] text-left text-[13px]">
+                      <TableHead
+                        columns={[
+                          "Name / reference",
+                          "Stay nights",
+                          "Weekdays",
+                          "Nightly rate",
+                          "Status",
+                          "Action",
+                        ]}
+                      />
+                      <tbody>
+                        {pageRows.map(({ item, status }) => {
+                          const nights = scheduleNights(item);
+                          return (
+                            <tr key={item.id} className="border-b border-line">
+                              <td
+                                className={cn(
+                                  cellClasses,
+                                  "font-bold text-ink",
+                                )}
+                              >
+                                {item.name ?? "Special rate"}
+                              </td>
+                              <td className={cn(cellClasses, "text-ink")}>
+                                {nights.length === 0
+                                  ? "—"
+                                  : nights.length === 1
+                                    ? longDayLabel(nights[0])
+                                    : stayRange(nights[0], nights.at(-1)!)}
+                              </td>
+                              <td className={cn(cellClasses, "text-ink")}>
+                                {weekdaysLabel(item.weekdays)}
+                              </td>
+                              <td className={cn(cellClasses, "text-ink")}>
+                                {formatMoney(item.nightlyRate, offer.currency)}
+                              </td>
+                              <td className={cellClasses}>
+                                <RecordPill status={status} />
+                              </td>
+                              <td className={cellClasses}>
+                                <Link
+                                  href={hrefs.special(item.id)}
+                                  aria-label={`View ${item.name ?? "special rate"}`}
+                                  className={linkClasses}
+                                >
+                                  View
+                                  <ChevronRight
+                                    className="size-3.5"
+                                    aria-hidden="true"
+                                  />
+                                </Link>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {schedules.error ? (
+                          <ErrorRow colSpan={6} query={schedules} />
+                        ) : schedules.data && specialRows.length === 0 ? (
+                          <EmptyRow colSpan={6}>
+                            No special rates scheduled.
+                          </EmptyRow>
+                        ) : null}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </Paged>
               <div className="mt-4 flex justify-end">
                 <Link
                   href={`${hrefs.history}?kind=special`}
@@ -308,94 +318,105 @@ export function TypePricing({ roomTypeId }: { roomTypeId: string }) {
                   </div>
                 ) : null}
               </div>
-              <div className="mt-4 overflow-x-auto">
-                <table className="w-full min-w-[720px] text-left text-[13px]">
-                  <TableHead
-                    columns={[
-                      "Rule",
-                      "Arrival dates",
-                      "Booking scope",
-                      "Minimum nights",
-                      "Status",
-                      "Action",
-                    ]}
-                  />
-                  <tbody>
-                    <tr className="border-b border-line">
-                      <td className={cn(cellClasses, "font-bold text-ink")}>
-                        Standard minimum
-                      </td>
-                      <td className={cn(cellClasses, "text-ink")}>
-                        All other arrival dates
-                      </td>
-                      <td className={cn(cellClasses, "text-ink")}>
-                        Direct + Marketplace
-                      </td>
-                      <td className={cn(cellClasses, "text-ink")}>
-                        {standardMinimum ? nightsWord(standardMinimum) : "—"}
-                      </td>
-                      <td className={cellClasses}>
-                        <RecordPill status="effective" />
-                      </td>
-                      <td className={cellClasses}>
-                        {canWrite ? (
-                          <button
-                            type="button"
-                            aria-label="Edit standard minimum"
-                            onClick={() => setModal({ kind: "minimum" })}
-                            className={linkClasses}
-                          >
-                            Edit
-                            <ChevronRight
-                              className="size-3.5"
-                              aria-hidden="true"
-                            />
-                          </button>
-                        ) : null}
-                      </td>
-                    </tr>
-                    {overrideRows.map(({ item, status }) => {
-                      const dates = restrictionDates(item);
-                      return (
-                        <tr key={item.id} className="border-b border-line">
+              <Paged rows={overrideRows}>
+                {(pageRows) => (
+                  <div className="mt-4 overflow-x-auto">
+                    <table className="w-full min-w-[720px] text-left text-[13px]">
+                      <TableHead
+                        columns={[
+                          "Rule",
+                          "Arrival dates",
+                          "Booking scope",
+                          "Minimum nights",
+                          "Status",
+                          "Action",
+                        ]}
+                      />
+                      <tbody>
+                        <tr className="border-b border-line">
                           <td className={cn(cellClasses, "font-bold text-ink")}>
-                            {item.reason}
+                            Standard minimum
                           </td>
                           <td className={cn(cellClasses, "text-ink")}>
-                            {rangesLabel(dates)}{" "}
-                            {shiftDay(item.endDate, -1).slice(0, 4)}
+                            All other arrival dates
                           </td>
                           <td className={cn(cellClasses, "text-ink")}>
-                            {channelLabel(item.channel)}
+                            Direct + Marketplace
                           </td>
                           <td className={cn(cellClasses, "text-ink")}>
-                            {item.nights ? nightsWord(item.nights) : "—"}
+                            {standardMinimum
+                              ? nightsWord(standardMinimum)
+                              : "—"}
                           </td>
                           <td className={cellClasses}>
-                            <RecordPill status={status} />
+                            <RecordPill status="effective" />
                           </td>
                           <td className={cellClasses}>
-                            <Link
-                              href={hrefs.override(item.id)}
-                              aria-label={`View ${item.reason}`}
-                              className={linkClasses}
-                            >
-                              View
-                              <ChevronRight
-                                className="size-3.5"
-                                aria-hidden="true"
-                              />
-                            </Link>
+                            {canWrite ? (
+                              <button
+                                type="button"
+                                aria-label="Edit standard minimum"
+                                onClick={() => setModal({ kind: "minimum" })}
+                                className={linkClasses}
+                              >
+                                Edit
+                                <ChevronRight
+                                  className="size-3.5"
+                                  aria-hidden="true"
+                                />
+                              </button>
+                            ) : null}
                           </td>
                         </tr>
-                      );
-                    })}
-                    {overrides.error ? (
-                      <ErrorRow colSpan={6} query={overrides} />
-                    ) : null}
-                  </tbody>
-                </table>
-              </div>
+                        {pageRows.map(({ item, status }) => {
+                          const dates = restrictionDates(item);
+                          return (
+                            <tr key={item.id} className="border-b border-line">
+                              <td
+                                className={cn(
+                                  cellClasses,
+                                  "font-bold text-ink",
+                                )}
+                              >
+                                {item.reason}
+                              </td>
+                              <td className={cn(cellClasses, "text-ink")}>
+                                {rangesLabel(dates)}{" "}
+                                {shiftDay(item.endDate, -1).slice(0, 4)}
+                              </td>
+                              <td className={cn(cellClasses, "text-ink")}>
+                                {channelLabel(item.channel)}
+                              </td>
+                              <td className={cn(cellClasses, "text-ink")}>
+                                {item.nights ? nightsWord(item.nights) : "—"}
+                              </td>
+                              <td className={cellClasses}>
+                                <RecordPill status={status} />
+                              </td>
+                              <td className={cellClasses}>
+                                <Link
+                                  href={hrefs.override(item.id)}
+                                  aria-label={`View ${item.reason}`}
+                                  className={linkClasses}
+                                >
+                                  View
+                                  <ChevronRight
+                                    className="size-3.5"
+                                    aria-hidden="true"
+                                  />
+                                </Link>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {overrides.error ? (
+                          <ErrorRow colSpan={6} query={overrides} />
+                        ) : null}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </Paged>
               <div className="mt-4 flex justify-end">
                 <Link href={hrefs.restrictions} className={linkClasses}>
                   View booking restrictions

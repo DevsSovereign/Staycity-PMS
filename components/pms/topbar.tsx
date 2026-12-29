@@ -21,6 +21,7 @@ import {
 import { describeRoles, propertyHref } from "@/lib/api/workspace";
 import { cn } from "@/lib/utils/cn";
 import { NotificationsPanel } from "./notifications-panel";
+import { ChatLauncher } from "@/components/support-chat/chat-launcher";
 
 const UNREAD_POLL_MS = 60_000;
 
@@ -118,6 +119,7 @@ export function Topbar({ onOpenNav }: { onOpenNav: () => void }) {
       </div>
 
       <div className="flex shrink-0 items-center gap-3 sm:gap-4">
+        <ChatLauncher />
         <button
           type="button"
           aria-label={

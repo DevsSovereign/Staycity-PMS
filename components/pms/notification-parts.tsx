@@ -15,12 +15,14 @@ import {
 } from "lucide-react";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { humanize } from "@/lib/api/labels";
+import { requiredPermissions } from "@/lib/navigation/route-access";
 import {
   notificationKeys,
   notificationsApi,
   type HmsNotification,
   type MarkRead,
 } from "@/lib/api/notifications";
+import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
 
 export const focusRing =
@@ -98,10 +100,21 @@ const dateFormat = new Intl.DateTimeFormat("en-GB", {
   year: "numeric",
 });
 
-function linkFor(item: HmsNotification, routeKey: string) {
+function linkFor(
+  item: HmsNotification,
+  routeKey: string,
+  can: (permission: string) => boolean,
+) {
   const raw =
     item.link?.href ?? item.link?.path ?? item.href ?? item.actionUrl ?? null;
   if (!raw) return null;
+  if (!/^https?:/.test(raw)) {
+    const path = raw
+      .replace(/^\/properties\/[^/]+\/?/, "")
+      .replace(/^\//, "")
+      .split(/[?#]/)[0];
+    if (!requiredPermissions(path).every(can)) return null;
+  }
   const href =
     raw.startsWith("/") || /^https?:/.test(raw)
       ? raw
@@ -112,6 +125,7 @@ function linkFor(item: HmsNotification, routeKey: string) {
 export function toNotificationView(
   item: HmsNotification,
   routeKey: string,
+  can: (permission: string) => boolean,
 ): NotificationView {
   const tag =
     item.severity ??
@@ -126,7 +140,7 @@ export function toNotificationView(
     category: (item.category ?? "").toUpperCase(),
     tag,
     read: item.read ?? Boolean(item.readAt),
-    link: linkFor(item, routeKey),
+    link: linkFor(item, routeKey, can),
   };
 }
 
@@ -202,6 +216,10 @@ export function useMarkNotificationsRead() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (body: MarkRead) => notificationsApi.markRead(propertyId, body),
+    onSuccess: (_, body) => {
+      if ("all" in body && body.all)
+        toast({ title: "All notifications marked as read" });
+    },
     onSettled: () =>
       queryClient.invalidateQueries({
         queryKey: notificationKeys.all(propertyId),

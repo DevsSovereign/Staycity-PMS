@@ -341,6 +341,9 @@ export function toHkRoom(value: unknown): HkRoom {
       "assignedToId",
       "task.assignedToId",
       "openTask.assignedToId",
+      "assignedTo.id",
+      "task.assignedTo.id",
+      "openTask.assignedTo.id",
       "assignee.id",
     ),
     assigneeName: text(
@@ -348,6 +351,9 @@ export function toHkRoom(value: unknown): HkRoom {
       "assignedToName",
       "task.assignedToName",
       "openTask.assignedToName",
+      "assignedTo.name",
+      "task.assignedTo.name",
+      "openTask.assignedTo.name",
       "assignee.fullName",
       "assignee.name",
     ),
@@ -417,6 +423,8 @@ export function toHkEvent(value: unknown, index = 0): HkEvent {
       "assignedToName",
       "cleanerName",
       "context.assignedToName",
+      "assignedTo.name",
+      "context.assignedTo.name",
       "context.cleanerName",
     ),
     updatedBy:

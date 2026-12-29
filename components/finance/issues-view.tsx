@@ -45,6 +45,7 @@ import {
 } from "@/lib/api/finance";
 import { humanize } from "@/lib/api/labels";
 import { useOperationReference } from "@/lib/api/use-operation";
+import { toast } from "@/lib/toast/toast-store";
 
 const PAGE_SIZE = 8;
 
@@ -319,7 +320,7 @@ function IssueDrawer({
   issueId: string;
   onClose: () => void;
 }) {
-  const { propertyId, routeKey } = useWorkspace();
+  const { propertyId, routeKey, can } = useWorkspace();
   const invalidate = useInvalidateFinance();
   const detail = useQuery({
     queryKey: financeKeys.detail(propertyId, "issues", issueId),
@@ -331,6 +332,10 @@ function IssueDrawer({
     onSuccess: () => {
       setNote("");
       void invalidate();
+      toast({
+        title: "Note added",
+        description: "Your note was added to the issue.",
+      });
     },
   });
   const issue = detail.data;
@@ -363,7 +368,7 @@ function IssueDrawer({
           >
             Close
           </button>
-          {issue?.reservationId ? (
+          {issue?.reservationId && can("reservations.read") ? (
             <Link
               href={`/properties/${routeKey}/reservations/${issue.reservationId}`}
               className={buttonClasses({
@@ -458,7 +463,7 @@ function IssueDrawer({
             </div>
           ) : null}
 
-          {issue.status !== "RESOLVED" ? (
+          {issue.status !== "RESOLVED" && can("finance.issue.report") ? (
             <div className="mt-5 space-y-2">
               <label className="block">
                 <span className={financeLabelClasses}>Add a note</span>
@@ -515,6 +520,7 @@ function RaiseIssueModal({
     onSuccess: (data) => {
       op.settle();
       void invalidate();
+      toast({ title: "Issue raised" });
       onRaised(data.id);
     },
     onError: (error) => op.settle(error),

@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { LoadError } from "@/components/ui/load-error";
+import { Paged } from "@/components/ui/paged";
 import { PageSpinner } from "@/components/ui/page-spinner";
 import { SelectMenu } from "@/components/ui/select-menu";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
@@ -63,7 +64,7 @@ function Stat({
 }
 
 export function TeamView() {
-  const { routeKey } = useWorkspace();
+  const { routeKey, can } = useWorkspace();
   const roster = useTechnicians();
   const issueList = useIssueList();
   const [search, setSearch] = useState("");
@@ -112,12 +113,12 @@ export function TeamView() {
         rolesOf(item.roles).toLowerCase().includes(term)),
   );
 
-  const addButton = (
+  const addButton = can("staff.read") ? (
     <Link href={staffHref} className={primaryButton}>
       <Users className="size-4" />
       Manage in Staff
     </Link>
-  );
+  ) : null;
 
   return (
     <>
@@ -237,104 +238,112 @@ export function TeamView() {
             className="py-12"
           />
         ) : technicians.length ? (
-          <div className="mt-4 overflow-x-auto">
-            <table className="w-full min-w-[760px] text-left text-[13px]">
-              <thead className="bg-brand-50/70">
-                <tr>
-                  {columns.map((column) => (
-                    <th
-                      key={column}
-                      scope="col"
-                      className="h-10 px-3 text-xs font-semibold whitespace-nowrap text-ink first:rounded-l-lg first:pl-4 last:rounded-r-lg last:text-right"
-                    >
-                      {column}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line border-b border-line">
-                {visible.length ? (
-                  visible.map((technician) => {
-                    const index = technicians.indexOf(technician);
-                    const open = openFor(technician.staffIdentityId);
-                    return (
-                      <tr key={technician.staffIdentityId}>
-                        <td className={cell}>
-                          <span className="flex items-center gap-3">
-                            <TechnicianAvatar
-                              name={technician.fullName}
-                              index={index}
-                            />
-                            <span className="font-bold text-ink">
-                              {technician.fullName}
-                            </span>
-                          </span>
-                        </td>
-                        <td className={cn(cell, "text-ink")}>
-                          {rolesOf(technician.roles) || "—"}
-                        </td>
-                        <td className={cell}>
-                          {open ? (
-                            <Link
-                              href={`${issuesHref}?technician=${technician.staffIdentityId}&status=open`}
+          <Paged rows={visible} resetKey={`${term}|${status}`}>
+            {(pageRows) => (
+              <div className="mt-4 overflow-x-auto">
+                <table className="w-full min-w-[760px] text-left text-[13px]">
+                  <thead className="bg-brand-50/70">
+                    <tr>
+                      {columns.map((column) => (
+                        <th
+                          key={column}
+                          scope="col"
+                          className="h-10 px-3 text-xs font-semibold whitespace-nowrap text-ink first:rounded-l-lg first:pl-4 last:rounded-r-lg last:text-right"
+                        >
+                          {column}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line border-b border-line">
+                    {visible.length ? (
+                      pageRows.map((technician) => {
+                        const index = technicians.indexOf(technician);
+                        const open = openFor(technician.staffIdentityId);
+                        return (
+                          <tr key={technician.staffIdentityId}>
+                            <td className={cell}>
+                              <span className="flex items-center gap-3">
+                                <TechnicianAvatar
+                                  name={technician.fullName}
+                                  index={index}
+                                />
+                                <span className="font-bold text-ink">
+                                  {technician.fullName}
+                                </span>
+                              </span>
+                            </td>
+                            <td className={cn(cell, "text-ink")}>
+                              {rolesOf(technician.roles) || "—"}
+                            </td>
+                            <td className={cell}>
+                              {open ? (
+                                <Link
+                                  href={`${issuesHref}?technician=${technician.staffIdentityId}&status=open`}
+                                  className={cn(
+                                    "rounded font-semibold text-brand-600 underline underline-offset-2 hover:text-brand-700",
+                                    focusRing,
+                                  )}
+                                >
+                                  {open} {open === 1 ? "issue" : "issues"}
+                                </Link>
+                              ) : (
+                                <span className="text-ink-muted">0 issues</span>
+                              )}
+                            </td>
+                            <td className={cell}>
+                              <TechnicianStatusPill
+                                status={technician.status}
+                              />
+                            </td>
+                            <td className={cn(cell, "text-right")}>
+                              {can("staff.read") ? (
+                                <Link
+                                  href={staffHref}
+                                  className={cn(
+                                    "rounded text-[13px] font-semibold text-brand-600 hover:text-brand-700",
+                                    focusRing,
+                                  )}
+                                >
+                                  Manage in Staff
+                                </Link>
+                              ) : null}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    ) : (
+                      <tr>
+                        <td colSpan={columns.length}>
+                          <div className="flex flex-col items-center px-4 py-10 text-center">
+                            <p className="text-sm font-bold text-ink">
+                              No technicians found
+                            </p>
+                            <p className="mt-1 text-[13px] text-ink-muted">
+                              Try a different search or status.
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSearch("");
+                                setStatus("all");
+                              }}
                               className={cn(
-                                "rounded font-semibold text-brand-600 underline underline-offset-2 hover:text-brand-700",
+                                "mt-3 rounded text-[13px] font-semibold text-brand-600 hover:text-brand-700",
                                 focusRing,
                               )}
                             >
-                              {open} {open === 1 ? "issue" : "issues"}
-                            </Link>
-                          ) : (
-                            <span className="text-ink-muted">0 issues</span>
-                          )}
-                        </td>
-                        <td className={cell}>
-                          <TechnicianStatusPill status={technician.status} />
-                        </td>
-                        <td className={cn(cell, "text-right")}>
-                          <Link
-                            href={staffHref}
-                            className={cn(
-                              "rounded text-[13px] font-semibold text-brand-600 hover:text-brand-700",
-                              focusRing,
-                            )}
-                          >
-                            Manage in Staff
-                          </Link>
+                              Clear search and status
+                            </button>
+                          </div>
                         </td>
                       </tr>
-                    );
-                  })
-                ) : (
-                  <tr>
-                    <td colSpan={columns.length}>
-                      <div className="flex flex-col items-center px-4 py-10 text-center">
-                        <p className="text-sm font-bold text-ink">
-                          No technicians found
-                        </p>
-                        <p className="mt-1 text-[13px] text-ink-muted">
-                          Try a different search or status.
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSearch("");
-                            setStatus("all");
-                          }}
-                          className={cn(
-                            "mt-3 rounded text-[13px] font-semibold text-brand-600 hover:text-brand-700",
-                            focusRing,
-                          )}
-                        >
-                          Clear search and status
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Paged>
         ) : (
           <div className="flex flex-col items-center border-b border-line px-4 py-12 text-center">
             <span className="flex size-16 items-center justify-center rounded-full bg-brand-50 text-brand-500">
@@ -347,7 +356,7 @@ export function TeamView() {
               Give staff the Maintenance role in Staff to assign them
               maintenance issues.
             </p>
-            <div className="mt-5">{addButton}</div>
+            {addButton ? <div className="mt-5">{addButton}</div> : null}
           </div>
         )}
 

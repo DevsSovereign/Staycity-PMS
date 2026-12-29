@@ -183,8 +183,12 @@ export function IssueDetailsView({ issueId }: { issueId: string }) {
   const detail: IssueRecord = query.data;
   const maintenanceHref = `/properties/${routeKey}/maintenance`;
   const roomHref = detail.spaceId
-    ? `/properties/${routeKey}/housekeeping/rooms/${detail.spaceId}`
-    : `/properties/${routeKey}/rooms`;
+    ? can("housekeeping.read")
+      ? `/properties/${routeKey}/housekeeping/rooms/${detail.spaceId}`
+      : null
+    : can("inventory.read")
+      ? `/properties/${routeKey}/rooms`
+      : null;
   const issuesHref = `${maintenanceHref}/issues`;
   const canWrite = can("maintenance.write");
   const isRoom = detail.locationType === "SPACE";
@@ -827,19 +831,20 @@ function ImpactCard({
   isRoom: boolean;
   resolved: boolean;
   otherBlocks: number;
-  roomHref: string;
+  roomHref: string | null;
   onBlock: () => void;
   onExtend: () => void;
   onRelease: () => void;
 }) {
   const block = detail.block;
   const location = detail.location;
-  const viewRoom = (icon: ReactNode = <ChevronRight className="size-4" />) => (
-    <Link href={roomHref} className={textLink}>
-      View room
-      {icon}
-    </Link>
-  );
+  const viewRoom = (icon: ReactNode = <ChevronRight className="size-4" />) =>
+    roomHref ? (
+      <Link href={roomHref} className={textLink}>
+        View room
+        {icon}
+      </Link>
+    ) : null;
   const blockButton = (
     <button type="button" onClick={onBlock} className={smallButton}>
       Block room

@@ -1,6 +1,7 @@
 "use client";
 
 import { useOptionLabel } from "@/lib/api/use-options";
+import { Paged } from "@/components/ui/paged";
 import { OptionLabel } from "@/components/ui/option-select";
 import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -52,6 +53,7 @@ import { PageSpinner } from "../ui/page-spinner";
 import { SelectMenu } from "../ui/select-menu";
 import { focusRing } from "../maintenance/maintenance-parts";
 import { AvailabilityCalendar, isOpenBlock } from "./availability-calendar";
+import { OpeningCalendarNotice } from "./calendar-modals";
 import { RestrictionBlockModal } from "./restriction-modals";
 import { primaryButton } from "./room-parts";
 import { UnitCalendar } from "./unit-calendar";
@@ -366,6 +368,14 @@ function NightlyView({ propertyId, today }: CalendarProps & { today: string }) {
         ) : null}
       </header>
 
+      <OpeningCalendarNotice
+        onBlockDates={
+          workspace.can("maintenance.write")
+            ? () => setBlocking(true)
+            : undefined
+        }
+      />
+
       <section className={cn(cardClasses, "mt-6")}>
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
@@ -445,122 +455,126 @@ function NightlyView({ propertyId, today }: CalendarProps & { today: string }) {
               : "No availability for this room type."}
           </EmptyNote>
         ) : (
-          <div className="mt-4 overflow-x-auto">
-            <table className="w-full min-w-[860px] table-fixed border-separate border-spacing-y-0 text-left text-[13px]">
-              <colgroup>
-                <col className="w-[180px]" />
-                {days.map((day) => (
-                  <col key={day.getTime()} />
-                ))}
-              </colgroup>
-              <thead>
-                <tr className="bg-canvas text-xs text-ink-muted">
-                  <th
-                    scope="col"
-                    className="rounded-l-lg px-3 py-3 font-semibold"
-                  >
-                    Room type
-                  </th>
-                  {days.map((day, index) => {
-                    const isToday = toDateKey(day) === today;
-                    return (
+          <Paged rows={rows} resetKey={typeFilter}>
+            {(pageRows) => (
+              <div className="mt-4 overflow-x-auto">
+                <table className="w-full min-w-[860px] table-fixed border-separate border-spacing-y-0 text-left text-[13px]">
+                  <colgroup>
+                    <col className="w-[180px]" />
+                    {days.map((day) => (
+                      <col key={day.getTime()} />
+                    ))}
+                  </colgroup>
+                  <thead>
+                    <tr className="bg-canvas text-xs text-ink-muted">
                       <th
-                        key={day.getTime()}
                         scope="col"
-                        className={cn(
-                          "px-1 py-3 text-center font-normal",
-                          index === days.length - 1 && "rounded-r-lg",
-                        )}
+                        className="rounded-l-lg px-3 py-3 font-semibold"
                       >
-                        <span className="block text-[11px]">
-                          {weekdayShort.format(day)}
-                        </span>
-                        <span
-                          className={cn(
-                            "mt-0.5 block text-[13px] font-bold",
-                            isToday ? "text-brand-600" : "text-ink",
-                          )}
-                        >
-                          {day.getDate()}
-                        </span>
+                        Room type
                       </th>
-                    );
-                  })}
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((row) => {
-                  const name = nameOf(row.offerId, row.offerName);
-                  const registered = row.days[0]?.registered ?? 0;
-                  return (
-                    <tr key={row.offerId}>
-                      <th
-                        scope="row"
-                        className="border-b border-line px-3 py-2 text-left align-middle font-normal"
-                      >
-                        <span className="block text-[13px] font-bold text-ink">
-                          {name}
-                        </span>
-                        <span className="mt-0.5 block text-xs text-ink-muted">
-                          {plural(registered, "registered room")}
-                        </span>
-                      </th>
-                      {days.map((day) => {
-                        const night = toDateKey(day);
-                        const cell = row.days.find(
-                          (item) => item.date === night,
-                        );
-                        const past = night < today;
-                        if (past || !cell)
-                          return (
-                            <td
-                              key={night}
-                              className="border-b border-line px-[3px] py-2"
-                            >
-                              <span
-                                aria-label={`${name}, ${dayMonth.format(day)}: ${past ? "past night" : "unavailable"}`}
-                                className="flex h-[58px] items-center justify-center rounded-lg bg-canvas text-sm font-semibold text-ink-placeholder"
-                              >
-                                —
-                              </span>
-                            </td>
-                          );
-                        const available = sellableFor(cell, channel);
-                        const note = cellNote(cell, channel);
-                        const label = `${name}, ${dayMonth.format(day)}: ${available} available${note ? `, ${note}` : ""}`;
+                      {days.map((day, index) => {
+                        const isToday = toDateKey(day) === today;
                         return (
-                          <td
-                            key={night}
-                            className="border-b border-line px-[3px] py-2"
+                          <th
+                            key={day.getTime()}
+                            scope="col"
+                            className={cn(
+                              "px-1 py-3 text-center font-normal",
+                              index === days.length - 1 && "rounded-r-lg",
+                            )}
                           >
-                            <Link
-                              href={`${roomsHref}/calendar/${row.offerId}/${night}?channel=${channel}`}
-                              aria-label={label}
+                            <span className="block text-[11px]">
+                              {weekdayShort.format(day)}
+                            </span>
+                            <span
                               className={cn(
-                                "flex h-[58px] flex-col items-center justify-center rounded-lg border border-transparent transition-colors hover:border-brand-500 focus-visible:border-brand-500 focus-visible:outline-none",
-                                available > 0
-                                  ? "bg-success-50 text-success"
-                                  : "bg-[#fef3e6] text-[#b25e09]",
+                                "mt-0.5 block text-[13px] font-bold",
+                                isToday ? "text-brand-600" : "text-ink",
                               )}
                             >
-                              <span className="text-lg leading-none font-bold">
-                                {available}
-                              </span>
-                              {note ? (
-                                <span className="mt-1.5 px-1 text-center text-[10px] leading-tight font-semibold">
-                                  {note}
-                                </span>
-                              ) : null}
-                            </Link>
-                          </td>
+                              {day.getDate()}
+                            </span>
+                          </th>
                         );
                       })}
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                  </thead>
+                  <tbody>
+                    {pageRows.map((row) => {
+                      const name = nameOf(row.offerId, row.offerName);
+                      const registered = row.days[0]?.registered ?? 0;
+                      return (
+                        <tr key={row.offerId}>
+                          <th
+                            scope="row"
+                            className="border-b border-line px-3 py-2 text-left align-middle font-normal"
+                          >
+                            <span className="block text-[13px] font-bold text-ink">
+                              {name}
+                            </span>
+                            <span className="mt-0.5 block text-xs text-ink-muted">
+                              {plural(registered, "registered room")}
+                            </span>
+                          </th>
+                          {days.map((day) => {
+                            const night = toDateKey(day);
+                            const cell = row.days.find(
+                              (item) => item.date === night,
+                            );
+                            const past = night < today;
+                            if (past || !cell)
+                              return (
+                                <td
+                                  key={night}
+                                  className="border-b border-line px-[3px] py-2"
+                                >
+                                  <span
+                                    aria-label={`${name}, ${dayMonth.format(day)}: ${past ? "past night" : "unavailable"}`}
+                                    className="flex h-[58px] items-center justify-center rounded-lg bg-canvas text-sm font-semibold text-ink-placeholder"
+                                  >
+                                    —
+                                  </span>
+                                </td>
+                              );
+                            const available = sellableFor(cell, channel);
+                            const note = cellNote(cell, channel);
+                            const label = `${name}, ${dayMonth.format(day)}: ${available} available${note ? `, ${note}` : ""}`;
+                            return (
+                              <td
+                                key={night}
+                                className="border-b border-line px-[3px] py-2"
+                              >
+                                <Link
+                                  href={`${roomsHref}/calendar/${row.offerId}/${night}?channel=${channel}`}
+                                  aria-label={label}
+                                  className={cn(
+                                    "flex h-[58px] flex-col items-center justify-center rounded-lg border border-transparent transition-colors hover:border-brand-500 focus-visible:border-brand-500 focus-visible:outline-none",
+                                    available > 0
+                                      ? "bg-success-50 text-success"
+                                      : "bg-[#fef3e6] text-[#b25e09]",
+                                  )}
+                                >
+                                  <span className="text-lg leading-none font-bold">
+                                    {available}
+                                  </span>
+                                  {note ? (
+                                    <span className="mt-1.5 px-1 text-center text-[10px] leading-tight font-semibold">
+                                      {note}
+                                    </span>
+                                  ) : null}
+                                </Link>
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Paged>
         )}
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
           <p className="text-ink-muted">
@@ -583,13 +597,15 @@ function NightlyView({ propertyId, today }: CalendarProps & { today: string }) {
                 Selected date range · upcoming and current stays.
               </p>
             </div>
-            <Link
-              href={`/properties/${propertyId}/reservations`}
-              className={linkClasses}
-            >
-              View reservations
-              <ArrowRight className="size-3.5" aria-hidden="true" />
-            </Link>
+            {workspace.can("reservations.read") ? (
+              <Link
+                href={`/properties/${propertyId}/reservations`}
+                className={linkClasses}
+              >
+                View reservations
+                <ArrowRight className="size-3.5" aria-hidden="true" />
+              </Link>
+            ) : null}
           </div>
           {reservations.error ? (
             <LoadError
@@ -601,26 +617,37 @@ function NightlyView({ propertyId, today }: CalendarProps & { today: string }) {
           ) : reservations.isPending ? (
             <PageSpinner />
           ) : stays.length ? (
-            <ul className="mt-3 divide-y divide-line">
-              {stays.map((stay) => (
-                <li key={stay.stayId} className="py-3">
-                  <Link
-                    href={`/properties/${propertyId}/reservations/${stay.reservationId}`}
-                    className={cn(
-                      "rounded text-[13px] font-semibold text-ink hover:text-brand-600",
-                      focusRing,
-                    )}
-                  >
-                    {stay.guestName} · {stay.reference}
-                  </Link>
-                  <p className="mt-1 text-xs text-ink-muted">
-                    {stay.offerName}
-                    {stay.room ? ` · Room ${stay.room.identifier}` : ""} ·{" "}
-                    {stayRange(stay.from, stay.until)}
-                  </p>
-                </li>
-              ))}
-            </ul>
+            <Paged rows={stays} pageSize={5}>
+              {(pageRows) => (
+                <ul className="mt-3 divide-y divide-line">
+                  {pageRows.map((stay) => (
+                    <li key={stay.stayId} className="py-3">
+                      {workspace.can("reservations.read") ? (
+                        <Link
+                          href={`/properties/${propertyId}/reservations/${stay.reservationId}`}
+                          className={cn(
+                            "rounded text-[13px] font-semibold text-ink hover:text-brand-600",
+                            focusRing,
+                          )}
+                        >
+                          {stay.guestName} · {stay.reference}
+                        </Link>
+                      ) : (
+                        <p className="text-[13px] font-semibold text-ink">
+                          {stay.guestName} · {stay.reference}
+                        </p>
+                      )}
+                      <p className="mt-1 text-xs text-ink-muted">
+                        {stay.offerName}
+                        {stay.room
+                          ? ` · Room ${stay.room.identifier}`
+                          : ""} · {stayRange(stay.from, stay.until)}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Paged>
           ) : (
             <EmptyNote>No reservations in the selected dates.</EmptyNote>
           )}
@@ -715,7 +742,7 @@ export function AvailabilityBreakdown({
   night: string;
   channel: SalesChannel;
 }) {
-  const { propertyId: apiId } = useWorkspace();
+  const { propertyId: apiId, can } = useWorkspace();
   const today = useToday();
   const valid = /^\d{4}-\d{2}-\d{2}$/.test(night);
   const roomsHref = `/properties/${propertyId}/rooms`;
@@ -823,12 +850,14 @@ export function AvailabilityBreakdown({
             {snapshot}.
           </p>
         </div>
-        <Link
-          href={`/properties/${propertyId}/reservations`}
-          className={cn(primaryButton, "h-10 px-4 text-[13px]")}
-        >
-          View source records
-        </Link>
+        {can("reservations.read") ? (
+          <Link
+            href={`/properties/${propertyId}/reservations`}
+            className={cn(primaryButton, "h-10 px-4 text-[13px]")}
+          >
+            View source records
+          </Link>
+        ) : null}
       </header>
 
       <div className="mt-6 grid items-start gap-5 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
@@ -840,28 +869,38 @@ export function AvailabilityBreakdown({
           <section className={cardClasses}>
             <h2 className="text-lg font-bold text-ink">Stays</h2>
             {data.stays.length ? (
-              <ul className="mt-2 divide-y divide-line">
-                {data.stays.map((stay) => (
-                  <li key={stay.stayId} className="py-3">
-                    <Link
-                      href={`/properties/${propertyId}/reservations/${stay.reservationId}`}
-                      className={cn(
-                        "rounded text-[13px] font-semibold text-ink hover:text-brand-600",
-                        focusRing,
-                      )}
-                    >
-                      {stay.guestName} · {stay.reference}
-                    </Link>
-                    <p className="mt-1 text-xs text-ink-muted">
-                      {stayRange(stay.checkInDate, stay.checkOutDate)}
-                      {stay.room
-                        ? ` · Room ${stay.room.identifier}`
-                        : ""} · {humanize(stay.reservationStatus)} ·{" "}
-                      {humanize(stay.source)}
-                    </p>
-                  </li>
-                ))}
-              </ul>
+              <Paged rows={data.stays} pageSize={5}>
+                {(pageRows) => (
+                  <ul className="mt-2 divide-y divide-line">
+                    {pageRows.map((stay) => (
+                      <li key={stay.stayId} className="py-3">
+                        {can("reservations.read") ? (
+                          <Link
+                            href={`/properties/${propertyId}/reservations/${stay.reservationId}`}
+                            className={cn(
+                              "rounded text-[13px] font-semibold text-ink hover:text-brand-600",
+                              focusRing,
+                            )}
+                          >
+                            {stay.guestName} · {stay.reference}
+                          </Link>
+                        ) : (
+                          <p className="text-[13px] font-semibold text-ink">
+                            {stay.guestName} · {stay.reference}
+                          </p>
+                        )}
+                        <p className="mt-1 text-xs text-ink-muted">
+                          {stayRange(stay.checkInDate, stay.checkOutDate)}
+                          {stay.room
+                            ? ` · Room ${stay.room.identifier}`
+                            : ""} · {humanize(stay.reservationStatus)} ·{" "}
+                          {humanize(stay.source)}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </Paged>
             ) : (
               <EmptyNote>No stays on this night.</EmptyNote>
             )}

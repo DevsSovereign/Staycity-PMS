@@ -8,6 +8,7 @@ import {
   Users,
   type LucideIcon,
 } from "lucide-react";
+import { requiredPermissions } from "@/lib/navigation/route-access";
 
 export type Tone = "success" | "warning" | "danger" | "neutral";
 
@@ -51,9 +52,14 @@ const destinations: Record<string, { path: string; action: string }> = {
   MAINTENANCE: { path: "maintenance", action: "Open Maintenance" },
 };
 
-export function destinationLink(destination: string, routeKey: string) {
+export function destinationLink(
+  destination: string,
+  routeKey: string,
+  can: (permission: string) => boolean,
+) {
   const target = destinations[destination];
   if (!target) return null;
+  if (!requiredPermissions(target.path).every(can)) return null;
   return {
     href: `/properties/${routeKey}/${target.path}`,
     action: target.action,

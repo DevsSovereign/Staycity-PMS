@@ -11,6 +11,7 @@ import {
   Search,
 } from "lucide-react";
 import Link from "next/link";
+import { Paged } from "@/components/ui/paged";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import type { Offer } from "@/lib/api/inventory";
 import { humanize } from "@/lib/api/labels";
@@ -200,81 +201,93 @@ function RoomTypeList({
           />
         </div>
 
-        <div className="mt-4 overflow-x-auto">
-          <table className="w-full min-w-[820px] text-left text-[13px]">
-            <thead>
-              <tr className="bg-canvas text-xs text-ink-muted">
-                {columns.map((column, index) => (
-                  <th
-                    key={column}
-                    scope="col"
-                    className={cn(
-                      "px-3 py-2.5 font-semibold",
-                      index === 0 && "rounded-l-lg",
-                      index === columns.length - 1 && "rounded-r-lg text-right",
-                      column === "Registered" && "text-center",
-                    )}
-                  >
-                    {column}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {visible.map((row) => (
-                <tr
-                  key={row.id}
-                  className="border-b border-line last:border-b-0"
-                >
-                  <td className="px-3 py-4 font-semibold text-ink">
-                    {row.name}
-                  </td>
-                  <td className="px-3 py-4 text-ink">
-                    {guestCapacity(row.form)}
-                  </td>
-                  <td className="px-3 py-4 text-ink">{bedSummary(row.form)}</td>
-                  <td className="px-3 py-4 text-center text-ink">
-                    {row.registered}
-                  </td>
-                  <td className="px-3 py-4 font-semibold text-ink">
-                    {formatMoney(row.offer.nightlyRate, row.offer.currency) ??
-                      "—"}
-                  </td>
-                  <td className="px-3 py-4">
-                    <StatusBadge offer={row.offer} />
-                  </td>
-                  <td className="px-3 py-4 text-right">
-                    <Link
-                      href={`${roomsHref}/types/${row.id}`}
-                      className={cn(
-                        "inline-flex items-center gap-1 rounded text-[13px] font-semibold whitespace-nowrap text-brand-600 hover:text-brand-700",
-                        focusRing,
-                      )}
+        <Paged
+          rows={visible}
+          resetKey={`${query}|${status}`}
+          summary={(range) =>
+            `Showing ${range} of ${plural(visible.length, "result")}`
+          }
+        >
+          {(pageRows) => (
+            <div className="mt-4 overflow-x-auto">
+              <table className="w-full min-w-[820px] text-left text-[13px]">
+                <thead>
+                  <tr className="bg-canvas text-xs text-ink-muted">
+                    {columns.map((column, index) => (
+                      <th
+                        key={column}
+                        scope="col"
+                        className={cn(
+                          "px-3 py-2.5 font-semibold",
+                          index === 0 && "rounded-l-lg",
+                          index === columns.length - 1 &&
+                            "rounded-r-lg text-right",
+                          column === "Registered" && "text-center",
+                        )}
+                      >
+                        {column}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {pageRows.map((row) => (
+                    <tr
+                      key={row.id}
+                      className="border-b border-line last:border-b-0"
                     >
-                      View details
-                      <ChevronRight className="size-4" aria-hidden="true" />
-                    </Link>
-                  </td>
-                </tr>
-              ))}
-              {visible.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={columns.length}
-                    className="px-3 py-10 text-center text-[13px] text-ink-muted"
-                  >
-                    {rows.length
-                      ? "No room types match your search or filter."
-                      : "No room types have been set up yet."}
-                  </td>
-                </tr>
-              ) : null}
-            </tbody>
-          </table>
-        </div>
-        <p className="mt-4 text-xs text-ink-muted">
-          Showing {plural(visible.length, "result")}
-        </p>
+                      <td className="px-3 py-4 font-semibold text-ink">
+                        {row.name}
+                      </td>
+                      <td className="px-3 py-4 text-ink">
+                        {guestCapacity(row.form)}
+                      </td>
+                      <td className="px-3 py-4 text-ink">
+                        {bedSummary(row.form)}
+                      </td>
+                      <td className="px-3 py-4 text-center text-ink">
+                        {row.registered}
+                      </td>
+                      <td className="px-3 py-4 font-semibold text-ink">
+                        {formatMoney(
+                          row.offer.nightlyRate,
+                          row.offer.currency,
+                        ) ?? "—"}
+                      </td>
+                      <td className="px-3 py-4">
+                        <StatusBadge offer={row.offer} />
+                      </td>
+                      <td className="px-3 py-4 text-right">
+                        <Link
+                          href={`${roomsHref}/types/${row.id}`}
+                          className={cn(
+                            "inline-flex items-center gap-1 rounded text-[13px] font-semibold whitespace-nowrap text-brand-600 hover:text-brand-700",
+                            focusRing,
+                          )}
+                        >
+                          View details
+                          <ChevronRight className="size-4" aria-hidden="true" />
+                        </Link>
+                      </td>
+                    </tr>
+                  ))}
+                  {visible.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={columns.length}
+                        className="px-3 py-10 text-center text-[13px] text-ink-muted"
+                      >
+                        {rows.length
+                          ? "No room types match your search or filter."
+                          : "No room types have been set up yet."}
+                      </td>
+                    </tr>
+                  ) : null}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Paged>
       </section>
     </div>
   );

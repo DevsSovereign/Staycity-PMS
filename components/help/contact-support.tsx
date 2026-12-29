@@ -292,7 +292,7 @@ export function ContactSupport() {
 function ContactForm({ options }: { options: SupportOptions }) {
   const router = useRouter();
   const queryClient = useQueryClient();
-  const { propertyId, routeKey, property, actor, email, roles } =
+  const { propertyId, routeKey, property, actor, email, roles, can } =
     useWorkspace();
   const base = useHelpBase();
   const op = useOperationReference("OP-CASE");
@@ -673,14 +673,14 @@ function ContactForm({ options }: { options: SupportOptions }) {
                   title="My account"
                   description="Go to your personal settings"
                 />
-              ) : (
+              ) : can("reservations.read") ? (
                 <LinkTile
                   href={`/properties/${routeKey}/reservations`}
                   icon={ReceiptText}
                   title="Open reservations"
                   description="Find the source record"
                 />
-              )}
+              ) : null}
             </div>
             {personal ? null : (
               <SettingsLink href={`${base}/centre`} className="mt-4">

@@ -25,6 +25,7 @@ import {
   text,
 } from "@/lib/front-desk/format";
 import { useRefreshDesk } from "@/lib/front-desk/queries";
+import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
 import {
   DeskDialog,
@@ -144,6 +145,10 @@ export function EditGuestDetailsModal({
       }),
     onSuccess: async () => {
       await refresh();
+      toast({
+        title: "Guest details updated",
+        description: `${name.trim()}'s details were saved.`,
+      });
       onClose();
     },
   });
@@ -286,6 +291,7 @@ export function RecordRequestModal({
     onSuccess: async () => {
       op.settle();
       await refresh();
+      toast({ title: "Guest request recorded", description: subject.trim() });
       onClose();
     },
     onError: (error) => op.settle(error),
@@ -461,6 +467,7 @@ export function RequestDetailsModal({
       }),
     onSuccess: async () => {
       await refresh();
+      toast({ title: "Guest request updated", description: request.reference });
       onClose();
     },
   });

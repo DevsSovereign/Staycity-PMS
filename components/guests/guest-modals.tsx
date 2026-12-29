@@ -23,6 +23,7 @@ import { LoadError } from "@/components/ui/load-error";
 import { Modal, ModalButton } from "@/components/ui/modal";
 import { PageSpinner } from "@/components/ui/page-spinner";
 import { PhoneNumberInput } from "@/components/settings/phone-number-input";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { fieldError } from "@/lib/api/errors";
 import type {
   GuestBooking,
@@ -54,6 +55,8 @@ export function GuestNotesModal({
   guest: GuestProfile;
   onClose: () => void;
 }) {
+  const { can } = useWorkspace();
+  const writable = can("guestservice.write");
   const [includeCorrected, setIncludeCorrected] = useState(false);
   const notes = useGuestNotes(guest.id, includeCorrected);
   const [mode, setMode] = useState<NotesMode>({ kind: "list" });
@@ -143,7 +146,7 @@ export function GuestNotesModal({
                     <span className="shrink-0 rounded-full bg-canvas px-2 py-0.5 text-[11px] font-semibold text-ink-muted">
                       Corrected
                     </span>
-                  ) : (
+                  ) : writable ? (
                     <button
                       type="button"
                       onClick={() => setMode({ kind: "correct", note })}
@@ -151,7 +154,7 @@ export function GuestNotesModal({
                     >
                       Correct
                     </button>
-                  )}
+                  ) : null}
                 </div>
                 <p className="mt-2 text-[11px] text-ink-muted">
                   {[
@@ -175,15 +178,17 @@ export function GuestNotesModal({
         )}
 
         <div className="flex justify-end gap-2">
-          <ModalButton
-            tone="secondary"
-            onClick={() => {
-              setSaved(false);
-              setMode({ kind: "add" });
-            }}
-          >
-            Add note
-          </ModalButton>
+          {writable ? (
+            <ModalButton
+              tone="secondary"
+              onClick={() => {
+                setSaved(false);
+                setMode({ kind: "add" });
+              }}
+            >
+              Add note
+            </ModalButton>
+          ) : null}
           <ModalButton onClick={onClose}>Done</ModalButton>
         </div>
       </div>

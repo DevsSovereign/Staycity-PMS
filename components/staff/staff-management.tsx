@@ -49,6 +49,7 @@ import {
   type StaffQuery,
 } from "@/lib/api/staff";
 import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
+import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
 
 type StaffTab = "all" | GrantStatus;
@@ -107,7 +108,6 @@ export function StaffManagement() {
     kind: StaffActionKind;
     member: StaffGrant;
   } | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   const inviteHref = `/properties/${routeKey}/staff/invite`;
@@ -150,7 +150,7 @@ export function StaffManagement() {
   const onCompleted = (kind: StaffActionKind, member: StaffGrant) => {
     setDialog(null);
     if (kind === "resend") setSuccessMessage(staffActionToast(kind, member));
-    else setToast(staffActionToast(kind, member));
+    else toast({ title: staffActionToast(kind, member) });
   };
 
   useEffect(() => {
@@ -165,12 +165,6 @@ export function StaffManagement() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [dialog, successMessage, filtersOpen, openMenuId]);
-
-  useEffect(() => {
-    if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 2800);
-    return () => window.clearTimeout(timer);
-  }, [toast]);
 
   const tabs: { id: StaffTab; label: string; count?: number }[] = [
     { id: "all", label: "All Staff", count: summary?.totalStaff },
@@ -667,15 +661,6 @@ export function StaffManagement() {
 
       {successMessage ? (
         <InvitationSentDialog message={successMessage} onClose={closeDialog} />
-      ) : null}
-
-      {toast ? (
-        <div
-          role="status"
-          className="fixed right-4 bottom-4 z-50 rounded-lg border border-line bg-surface px-4 py-3 text-xs font-semibold text-ink shadow-lg"
-        >
-          {toast}
-        </div>
       ) : null}
     </StaffPageFrame>
   );

@@ -327,10 +327,11 @@ export function CheckOutFlow({
     await details.refetch();
     await refresh();
     if (standalone) {
-      toast({ title });
+      toast({ title, description: text });
       onClose();
       return;
     }
+    toast({ title, description: text });
     setStep({ kind: "review", notice: { title, text } });
   };
 

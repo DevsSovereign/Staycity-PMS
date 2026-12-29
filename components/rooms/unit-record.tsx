@@ -5,6 +5,7 @@ import { Archive, ChevronRight, Lock, Pencil, Search } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMutation } from "@tanstack/react-query";
+import { Paged } from "@/components/ui/paged";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import {
   inventoryApi,
@@ -91,15 +92,21 @@ function isBlocked(space: Space) {
   return space.sellingState === "VACANT_BLOCKED" || Boolean(space.currentBlock);
 }
 
-export function relatedRecord(propertyId: string, space: Space) {
+export function relatedRecord(
+  propertyId: string,
+  space: Space,
+  canViewStay: boolean,
+) {
   const hrefs = unitHrefs(propertyId);
   if (isOccupiedSpace(space))
-    return {
-      label: "View stay",
-      href: space.currentStay?.reservationId
-        ? `${hrefs.reservations}/${space.currentStay.reservationId}`
-        : hrefs.reservations,
-    };
+    return canViewStay
+      ? {
+          label: "View stay",
+          href: space.currentStay?.reservationId
+            ? `${hrefs.reservations}/${space.currentStay.reservationId}`
+            : hrefs.reservations,
+        }
+      : null;
   if (isBlocked(space)) return { label: "View block", href: hrefs.blocks };
   return null;
 }
@@ -129,6 +136,7 @@ export function UnitsTable({
   const [occupancy, setOccupancy] = useState("all");
   const [condition, setCondition] = useState("all");
   const [block, setBlock] = useState("all");
+  const { can } = useWorkspace();
   const hrefs = unitHrefs(propertyId);
   const typeName = (space: Space) => {
     const match = offers.find((offer) => offer.id === space.offerId);
@@ -141,7 +149,7 @@ export function UnitsTable({
       unit,
       occupied: isOccupiedSpace(unit),
       block: blockLabel(unit),
-      related: relatedRecord(propertyId, unit),
+      related: relatedRecord(propertyId, unit, can("reservations.read")),
     }));
   const query = search.trim().toLowerCase();
   const visible = rows.filter(
@@ -203,88 +211,98 @@ export function UnitsTable({
         />
       </div>
 
-      <div className="mt-4 overflow-x-auto">
-        <table className="w-full min-w-[820px] text-left text-[13px]">
-          <thead>
-            <tr className="bg-canvas text-xs text-ink-muted">
-              {columns.map((column, index) => (
-                <th
-                  key={column}
-                  scope="col"
-                  className={cn(
-                    "px-3 py-2.5 font-semibold whitespace-nowrap",
-                    index === 0 && "rounded-l-lg",
-                    index === columns.length - 1 && "rounded-r-lg",
-                  )}
-                >
-                  {column}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {visible.map(({ unit, occupied, block: active, related }) => (
-              <tr
-                key={unit.id}
-                className="border-b border-line last:border-b-0"
-              >
-                <td className="px-3 py-3 font-semibold text-ink">
-                  {unit.identifier}
-                </td>
-                {showType === false ? null : (
-                  <td className="px-3 py-3 text-ink">{typeName(unit)}</td>
-                )}
-                <td className="px-3 py-3 text-ink">{location(unit)}</td>
-                <td className="px-3 py-3">
-                  <Pill tone={occupied ? "blue" : "gray"}>
-                    {spaceOccupancyLabel(unit)}
-                  </Pill>
-                </td>
-                <td className="px-3 py-3">
-                  <ConditionPill
-                    state={unit.condition}
-                    label={unit.conditionLabel}
-                  />
-                </td>
-                <td className="px-3 py-3 text-ink">
-                  {active ? <Pill tone="red">{active}</Pill> : "None"}
-                </td>
-                <td className="px-3 py-3 text-ink">
-                  {related ? (
-                    <Link href={related.href} className={linkClasses}>
-                      {related.label}
-                      <ChevronRight className="size-3.5" aria-hidden="true" />
-                    </Link>
-                  ) : (
-                    "—"
-                  )}
-                </td>
-                <td className="px-3 py-3">
-                  <Link href={hrefs.unit(unit.id)} className={linkClasses}>
-                    View details
-                    <ChevronRight className="size-3.5" aria-hidden="true" />
-                  </Link>
-                </td>
-              </tr>
-            ))}
-            {visible.length === 0 ? (
-              <tr>
-                <td
-                  colSpan={columns.length}
-                  className="px-3 py-10 text-center text-[13px] text-ink-muted"
-                >
-                  {rows.length === 0
-                    ? "No units are registered yet."
-                    : "No units match your search or filters."}
-                </td>
-              </tr>
-            ) : null}
-          </tbody>
-        </table>
-      </div>
-      <p className="mt-4 text-xs text-ink-muted">
-        Showing {visible.length} of {plural(rows.length, "unit")}
-      </p>
+      <Paged
+        rows={visible}
+        resetKey={[query, occupancy, condition, block].join("|")}
+        summary={(range) =>
+          `Showing ${range} of ${plural(visible.length, "unit")}`
+        }
+      >
+        {(pageRows) => (
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full min-w-[820px] text-left text-[13px]">
+              <thead>
+                <tr className="bg-canvas text-xs text-ink-muted">
+                  {columns.map((column, index) => (
+                    <th
+                      key={column}
+                      scope="col"
+                      className={cn(
+                        "px-3 py-2.5 font-semibold whitespace-nowrap",
+                        index === 0 && "rounded-l-lg",
+                        index === columns.length - 1 && "rounded-r-lg",
+                      )}
+                    >
+                      {column}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {pageRows.map(({ unit, occupied, block: active, related }) => (
+                  <tr
+                    key={unit.id}
+                    className="border-b border-line last:border-b-0"
+                  >
+                    <td className="px-3 py-3 font-semibold text-ink">
+                      {unit.identifier}
+                    </td>
+                    {showType === false ? null : (
+                      <td className="px-3 py-3 text-ink">{typeName(unit)}</td>
+                    )}
+                    <td className="px-3 py-3 text-ink">{location(unit)}</td>
+                    <td className="px-3 py-3">
+                      <Pill tone={occupied ? "blue" : "gray"}>
+                        {spaceOccupancyLabel(unit)}
+                      </Pill>
+                    </td>
+                    <td className="px-3 py-3">
+                      <ConditionPill
+                        state={unit.condition}
+                        label={unit.conditionLabel}
+                      />
+                    </td>
+                    <td className="px-3 py-3 text-ink">
+                      {active ? <Pill tone="red">{active}</Pill> : "None"}
+                    </td>
+                    <td className="px-3 py-3 text-ink">
+                      {related ? (
+                        <Link href={related.href} className={linkClasses}>
+                          {related.label}
+                          <ChevronRight
+                            className="size-3.5"
+                            aria-hidden="true"
+                          />
+                        </Link>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                    <td className="px-3 py-3">
+                      <Link href={hrefs.unit(unit.id)} className={linkClasses}>
+                        View details
+                        <ChevronRight className="size-3.5" aria-hidden="true" />
+                      </Link>
+                    </td>
+                  </tr>
+                ))}
+                {visible.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={columns.length}
+                      className="px-3 py-10 text-center text-[13px] text-ink-muted"
+                    >
+                      {rows.length === 0
+                        ? "No units are registered yet."
+                        : "No units match your search or filters."}
+                    </td>
+                  </tr>
+                ) : null}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Paged>
     </>
   );
 }
@@ -610,11 +628,12 @@ function RecordView({
   const block = unit.currentBlock;
   const blocked = blockLabel(unit);
   const retired = isRetiredSpace(unit);
-  const related = relatedRecord(propertyId, unit);
+  const related = relatedRecord(propertyId, unit, can("reservations.read"));
   const place = [name, location(unit) === "—" ? null : location(unit)]
     .filter(Boolean)
     .join(" · ");
   const canWrite = can("inventory.write") && !retired;
+  const canBlock = can("maintenance.write") && !retired;
 
   return (
     <PageShell>
@@ -630,38 +649,44 @@ function RecordView({
         title={`Unit ${unit.identifier}`}
         description={`${place} · Physical unit record`}
         action={
-          canWrite ? (
+          canWrite || canBlock ? (
             <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => setModal("block")}
-                className={cn(
-                  outlineButton,
-                  "h-10 border-line-strong px-4 text-[13px]",
-                )}
-              >
-                <Lock className="size-4" aria-hidden="true" />
-                Block dates
-              </button>
-              <button
-                type="button"
-                onClick={() => setModal("retire")}
-                className={cn(
-                  outlineButton,
-                  "h-10 border-line-strong px-4 text-[13px]",
-                )}
-              >
-                <Archive className="size-4" aria-hidden="true" />
-                Retire unit
-              </button>
-              <button
-                type="button"
-                onClick={() => setModal("edit")}
-                className={cn(primaryButton, "h-10 px-4 text-[13px]")}
-              >
-                <Pencil className="size-4" aria-hidden="true" />
-                Edit unit details
-              </button>
+              {canBlock ? (
+                <button
+                  type="button"
+                  onClick={() => setModal("block")}
+                  className={cn(
+                    outlineButton,
+                    "h-10 border-line-strong px-4 text-[13px]",
+                  )}
+                >
+                  <Lock className="size-4" aria-hidden="true" />
+                  Block dates
+                </button>
+              ) : null}
+              {canWrite ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setModal("retire")}
+                    className={cn(
+                      outlineButton,
+                      "h-10 border-line-strong px-4 text-[13px]",
+                    )}
+                  >
+                    <Archive className="size-4" aria-hidden="true" />
+                    Retire unit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setModal("edit")}
+                    className={cn(primaryButton, "h-10 px-4 text-[13px]")}
+                  >
+                    <Pencil className="size-4" aria-hidden="true" />
+                    Edit unit details
+                  </button>
+                </>
+              ) : null}
             </div>
           ) : null
         }

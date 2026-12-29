@@ -52,6 +52,7 @@ import {
 import { humanize } from "@/lib/api/labels";
 import { readReservation, reservationsApi } from "@/lib/api/reservations";
 import { useOperationReference } from "@/lib/api/use-operation";
+import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
 
 const PAGE_SIZE = 8;
@@ -357,7 +358,7 @@ function RefundDetailsDrawer({
   onRecord: () => void;
   onEscalate: () => void;
 }) {
-  const { routeKey } = useWorkspace();
+  const { routeKey, can } = useWorkspace();
   const detail = useRefund(refundId);
   const refund = detail.data;
   const currency = refund?.currency ?? "NGN";
@@ -373,9 +374,10 @@ function RefundDetailsDrawer({
   const issueHref = refund?.issue?.id
     ? `/properties/${routeKey}/finance/issues?issue=${refund.issue.id}`
     : null;
-  const reservationHref = refund?.reservationId
-    ? `/properties/${routeKey}/reservations/${refund.reservationId}`
-    : null;
+  const reservationHref =
+    refund?.reservationId && can("reservations.read")
+      ? `/properties/${routeKey}/reservations/${refund.reservationId}`
+      : null;
   const primary = "h-10 px-4 text-[13px]";
 
   return (
@@ -634,6 +636,7 @@ function RecordRefundModal({
     onSuccess: () => {
       op.settle();
       void invalidate();
+      toast({ title: "Refund recorded" });
       onRecorded();
     },
     onError: (error) => op.settle(error),
@@ -829,6 +832,7 @@ function EscalateRefundModal({
       financeApi.escalateRefund(propertyId, refundId, note.trim()),
     onSuccess: () => {
       void invalidate();
+      toast({ title: "Refund escalated" });
       onEscalated();
     },
   });
@@ -951,6 +955,7 @@ function RecordEntitlementModal({
     onSuccess: (data) => {
       op.settle();
       void invalidate();
+      toast({ title: "Refund due recorded" });
       onRecorded(data);
     },
     onError: (error) => op.settle(error),

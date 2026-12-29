@@ -4,6 +4,7 @@ import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, LoaderCircle } from "lucide-react";
 import { FormAlert } from "@/components/ui/form-alert";
+import { Paged } from "@/components/ui/paged";
 import { Modal, ModalButton, ModalFooter } from "@/components/ui/modal";
 import { authApi, authKeys, type StaffSession } from "@/lib/api/auth";
 import { fieldError } from "@/lib/api/errors";
@@ -282,65 +283,74 @@ export function SecurityAccess() {
         ) : (
           <>
             <FormAlert error={revoke.error} className="mt-3" />
-            <Table
-              headings={[
-                "Session",
-                "Last active",
-                "Expires",
-                "Status",
-                "Action",
-              ]}
-            >
-              {sessions.map((session) => {
-                const signingOut =
-                  revoke.isPending && revoke.variables === session.id;
-                return (
-                  <tr key={session.id} className="border-b border-line">
-                    <th scope="row" className={cn(cell, "font-semibold")}>
-                      {deviceLabel(session)}
-                      {session.ipAddress ? (
-                        <span className="mt-0.5 block text-xs font-normal text-ink-muted">
-                          {session.ipAddress}
-                        </span>
-                      ) : null}
-                    </th>
-                    <td className={cell}>
-                      {dateTimeLabel(session.lastActiveAt)}
-                    </td>
-                    <td className={cell}>{dateTimeLabel(session.expiresAt)}</td>
-                    <td className={cell}>
-                      {session.current ? (
-                        <Pill tone="green">Current session</Pill>
-                      ) : (
-                        <Pill tone="blue">Active</Pill>
-                      )}
-                    </td>
-                    <td className={cell}>
-                      {session.current ? (
-                        "Current"
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => revoke.mutate(session.id)}
-                          disabled={revoke.isPending}
-                          aria-label={`Sign out ${deviceLabel(session)}`}
-                          className={cn(textButton, "text-[13px] font-medium")}
-                        >
-                          {signingOut ? (
-                            <LoaderCircle
-                              className="size-4 animate-spin"
-                              aria-label="Loading"
-                            />
+            <Paged rows={sessions}>
+              {(pageRows) => (
+                <Table
+                  headings={[
+                    "Session",
+                    "Last active",
+                    "Expires",
+                    "Status",
+                    "Action",
+                  ]}
+                >
+                  {pageRows.map((session) => {
+                    const signingOut =
+                      revoke.isPending && revoke.variables === session.id;
+                    return (
+                      <tr key={session.id} className="border-b border-line">
+                        <th scope="row" className={cn(cell, "font-semibold")}>
+                          {deviceLabel(session)}
+                          {session.ipAddress ? (
+                            <span className="mt-0.5 block text-xs font-normal text-ink-muted">
+                              {session.ipAddress}
+                            </span>
+                          ) : null}
+                        </th>
+                        <td className={cell}>
+                          {dateTimeLabel(session.lastActiveAt)}
+                        </td>
+                        <td className={cell}>
+                          {dateTimeLabel(session.expiresAt)}
+                        </td>
+                        <td className={cell}>
+                          {session.current ? (
+                            <Pill tone="green">Current session</Pill>
                           ) : (
-                            "Sign out"
+                            <Pill tone="blue">Active</Pill>
                           )}
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </Table>
+                        </td>
+                        <td className={cell}>
+                          {session.current ? (
+                            "Current"
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => revoke.mutate(session.id)}
+                              disabled={revoke.isPending}
+                              aria-label={`Sign out ${deviceLabel(session)}`}
+                              className={cn(
+                                textButton,
+                                "text-[13px] font-medium",
+                              )}
+                            >
+                              {signingOut ? (
+                                <LoaderCircle
+                                  className="size-4 animate-spin"
+                                  aria-label="Loading"
+                                />
+                              ) : (
+                                "Sign out"
+                              )}
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </Table>
+              )}
+            </Paged>
             {others.length > 0 ? (
               <button
                 type="button"

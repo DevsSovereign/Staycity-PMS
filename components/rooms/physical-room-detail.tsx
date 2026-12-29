@@ -103,6 +103,7 @@ function BannerLink({ href, children }: { href: string; children: ReactNode }) {
 }
 
 function RoomBanner({ propertyId, room }: { propertyId: string; room: Space }) {
+  const { can } = useWorkspace();
   const propertyHref = `/properties/${propertyId}`;
   const block = spaceBlock(room);
   const stay = room.currentStay;
@@ -124,9 +125,11 @@ function RoomBanner({ propertyId, room }: { propertyId: string; room: Space }) {
           />
           .
         </p>
-        <BannerLink href={`${propertyHref}/maintenance`}>
-          View maintenance
-        </BannerLink>
+        {can("maintenance.read") ? (
+          <BannerLink href={`${propertyHref}/maintenance`}>
+            View maintenance
+          </BannerLink>
+        ) : null}
       </Note>
     );
   if (isOccupiedSpace(room))
@@ -136,7 +139,7 @@ function RoomBanner({ propertyId, room }: { propertyId: string; room: Space }) {
           Room assignment and checkout are managed through Front Desk; this page
           is the physical-room record.
         </p>
-        {stay?.reservationId ? (
+        {stay?.reservationId && can("reservations.read") ? (
           <BannerLink
             href={`${propertyHref}/reservations/${encodeURIComponent(stay.reservationId)}`}
           >
@@ -157,9 +160,11 @@ function RoomBanner({ propertyId, room }: { propertyId: string; room: Space }) {
       <p>
         Housekeeping must mark this room Ready before Front Desk can assign it.
       </p>
-      <BannerLink href={`${propertyHref}/housekeeping`}>
-        View housekeeping
-      </BannerLink>
+      {can("housekeeping.read") ? (
+        <BannerLink href={`${propertyHref}/housekeeping`}>
+          View housekeeping
+        </BannerLink>
+      ) : null}
     </Note>
   );
 }
@@ -382,13 +387,15 @@ export function PhysicalRoomDetail({
               ? "Last recorded condition. An occupied room is not ready for a new assignment."
               : conditionNotes[room.condition]}
           </p>
-          <Link
-            href={`/properties/${propertyId}/housekeeping`}
-            className={cn(linkClasses, "mt-4")}
-          >
-            View housekeeping
-            <ArrowRight className="size-3.5" aria-hidden="true" />
-          </Link>
+          {can("housekeeping.read") ? (
+            <Link
+              href={`/properties/${propertyId}/housekeeping`}
+              className={cn(linkClasses, "mt-4")}
+            >
+              View housekeeping
+              <ArrowRight className="size-3.5" aria-hidden="true" />
+            </Link>
+          ) : null}
         </section>
 
         <section className={cardClasses}>

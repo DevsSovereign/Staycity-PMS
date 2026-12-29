@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useRouter } from "next/navigation";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CalendarDays, Check } from "lucide-react";
 import {
   Modal,
@@ -12,8 +13,10 @@ import {
 } from "@/components/ui/modal";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { fieldError } from "@/lib/api/errors";
+import { reservationKeys, reservationsApi } from "@/lib/api/reservations";
 import { setupApi, setupKeys, type SetupRecords } from "@/lib/api/setup";
-import { dateKey } from "@/lib/rooms/format";
+import { dateKey, shiftDay } from "@/lib/rooms/format";
+import { useAllBlocks, useSetupRecords, useToday } from "@/lib/rooms/inventory";
 import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
 import { FormAlert } from "../ui/form-alert";
@@ -25,9 +28,9 @@ type ConfirmCalendarModalProps = {
   blocks: number;
   openingCalendar: SetupRecords["openingCalendar"];
   onClose: () => void;
-  onReviewReservations: () => void;
+  onReviewReservations?: () => void;
   onReviewBlocks: () => void;
-  onBlockDates: () => void;
+  onBlockDates?: () => void;
 };
 
 function FieldMessage({ message }: { message?: string }) {
@@ -110,7 +113,7 @@ export function ConfirmCalendarModal({
               ? "Reservations already confirmed"
               : "No existing bookings recorded"}
           </p>
-          {bookings ? (
+          {bookings && onReviewReservations ? (
             <button
               type="button"
               onClick={onReviewReservations}
@@ -130,13 +133,15 @@ export function ConfirmCalendarModal({
               ? "Includes maintenance and other closures"
               : "No date blocks recorded"}
           </p>
-          <button
-            type="button"
-            onClick={blocks ? onReviewBlocks : onBlockDates}
-            className={linkClasses}
-          >
-            {blocks ? "Review date blocks" : "Block dates"}
-          </button>
+          {blocks || onBlockDates ? (
+            <button
+              type="button"
+              onClick={blocks ? onReviewBlocks : onBlockDates}
+              className={linkClasses}
+            >
+              {blocks ? "Review date blocks" : "Block dates"}
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -233,5 +238,100 @@ export function ConfirmCalendarModal({
         </ModalButton>
       </ModalFooter>
     </Modal>
+  );
+}
+
+const bookingWindow = 180;
+
+export function OpeningCalendarNotice({
+  onBlockDates,
+}: {
+  onBlockDates?: () => void;
+}) {
+  const { propertyId, routeKey, can } = useWorkspace();
+  const router = useRouter();
+  const today = useToday();
+  const records = useSetupRecords();
+  const [open, setOpen] = useState(false);
+  const opening = records.data?.openingCalendar ?? null;
+  const visible =
+    can("setup.write") && records.isSuccess && !opening?.confirmedAt;
+  const bookingsEnd = today ? shiftDay(today, bookingWindow) : "";
+  const calendar = useQuery({
+    queryKey: reservationKeys.calendar(propertyId, today ?? "", bookingsEnd),
+    queryFn: () =>
+      reservationsApi.calendar(propertyId, today ?? "", bookingsEnd),
+    enabled: visible && Boolean(today),
+  });
+  const blocks = useAllBlocks();
+
+  if (!visible) return null;
+
+  const bookings = (calendar.data?.rows ?? [])
+    .flatMap((row) => row.stays)
+    .filter((stay) => !today || stay.until > today).length;
+  const openBlocks = (blocks.data ?? []).filter(
+    (block) => block.status === "ACTIVE" || block.status === "SCHEDULED",
+  ).length;
+
+  return (
+    <>
+      <section className="mt-5 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-brand-500/15 bg-brand-50 p-4 sm:p-5">
+        <div className="flex items-center gap-4">
+          <span className="flex size-11 shrink-0 items-center justify-center rounded-lg border border-brand-500/15 bg-surface text-brand-600">
+            <CalendarDays className="size-5" strokeWidth={1.75} />
+          </span>
+          <div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h2 className="text-base font-bold text-ink">
+                Opening calendar review
+              </h2>
+              <span className="inline-flex h-6 items-center rounded-full bg-[#fef3e6] px-2.5 text-[11px] font-semibold text-[#b25e09]">
+                Needs confirmation
+              </span>
+            </div>
+            <p className="mt-0.5 text-xs text-ink-muted">
+              Confirm that existing bookings and unavailable dates are accounted
+              for.
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          disabled={calendar.isPending || blocks.isPending}
+          onClick={() => setOpen(true)}
+          className={cn(
+            "inline-flex h-10 min-w-[160px] items-center justify-center rounded-lg bg-brand-500 px-5 text-[13px] font-semibold text-white transition-colors hover:bg-brand-600 disabled:pointer-events-none disabled:bg-brand-500/40",
+            focusRing,
+          )}
+        >
+          Review &amp; confirm
+        </button>
+      </section>
+      {open ? (
+        <ConfirmCalendarModal
+          bookings={bookings}
+          blocks={openBlocks}
+          openingCalendar={opening}
+          onClose={() => setOpen(false)}
+          onReviewReservations={
+            can("reservations.read")
+              ? () => router.push(`/properties/${routeKey}/reservations`)
+              : undefined
+          }
+          onReviewBlocks={() =>
+            router.push(`/properties/${routeKey}/rooms/blocks`)
+          }
+          onBlockDates={
+            onBlockDates
+              ? () => {
+                  setOpen(false);
+                  onBlockDates();
+                }
+              : undefined
+          }
+        />
+      ) : null}
+    </>
   );
 }

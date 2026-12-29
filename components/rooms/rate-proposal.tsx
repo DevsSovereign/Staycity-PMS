@@ -28,7 +28,7 @@ import {
   useOffers,
   useOpeningRates,
 } from "./pricing-parts";
-import { ConfirmRateModal, ProposeRateModal } from "./rate-modals";
+import { ConfirmRateModal, SetRateModal } from "./rate-modals";
 import {
   RateStatusPill,
   openingName,
@@ -330,10 +330,10 @@ export function RateProposal({ roomTypeId }: { roomTypeId: string }) {
                       icon={Clock}
                       tone="bg-brand-50"
                       iconTone="text-brand-600"
-                      title="Awaiting Administration review"
+                      title="This proposal hasn't been applied"
                     >
-                      You&apos;ll receive a notification when a decision is
-                      made.
+                      Rates are now set directly. Review the rate to confirm it
+                      or set a different amount.
                     </Notice>
                   </Card>
                 ) : status === "returned" ? (
@@ -440,27 +440,22 @@ export function RateProposal({ roomTypeId }: { roomTypeId: string }) {
                     />
                   ) : null}
                 </dl>
-                {canWrite &&
-                (status === "returned" || status === "rejected") ? (
+                {canWrite && status !== "approved" ? (
                   <div className="mt-4 border-t border-line pt-4">
                     <p className="text-xs text-ink-muted">
-                      {status === "returned"
-                        ? "Earlier versions stay in Pricing history."
-                        : `You can confirm the verified ${formatMoney(rate.nightlyRate, rate.currency)} rate.`}
+                      Confirm the verified{" "}
+                      {formatMoney(rate.nightlyRate, rate.currency)} rate or set
+                      a different amount.
                     </p>
                     <button
                       type="button"
-                      onClick={() =>
-                        setModal(status === "returned" ? "propose" : "confirm")
-                      }
+                      onClick={() => setModal("confirm")}
                       className={cn(
                         primaryButton,
                         "mt-4 h-10 w-full text-[13px]",
                       )}
                     >
-                      {status === "returned"
-                        ? "Edit & resubmit"
-                        : "Review verified rate"}
+                      Review rate
                     </button>
                   </div>
                 ) : null}
@@ -468,7 +463,7 @@ export function RateProposal({ roomTypeId }: { roomTypeId: string }) {
             </div>
 
             {modal === "propose" ? (
-              <ProposeRateModal
+              <SetRateModal
                 rate={rate}
                 approved={approved}
                 onClose={() => setModal(null)}

@@ -437,6 +437,7 @@ export function RestrictionBlockModal({
   title?: string;
   onClose: () => void;
 }) {
+  const { can } = useWorkspace();
   const router = useRouter();
   const form = useBlockForm({ initialSpaceId, initialOfferId, initialDraft });
 
@@ -455,19 +456,21 @@ export function RestrictionBlockModal({
     >
       <div className="flex flex-col gap-4 border-t border-line pt-4">
         <BlockFormFields form={form} />
-        <p className="text-xs text-ink-muted">
-          For repairs, use{" "}
-          <Link
-            href={`/properties/${propertyId}/maintenance`}
-            className={cn(
-              "rounded font-semibold text-brand-600 hover:text-brand-700",
-              focusRing,
-            )}
-          >
-            Report maintenance issue
-          </Link>{" "}
-          instead.
-        </p>
+        {can("maintenance.read") ? (
+          <p className="text-xs text-ink-muted">
+            For repairs, use{" "}
+            <Link
+              href={`/properties/${propertyId}/maintenance`}
+              className={cn(
+                "rounded font-semibold text-brand-600 hover:text-brand-700",
+                focusRing,
+              )}
+            >
+              Report maintenance issue
+            </Link>{" "}
+            instead.
+          </p>
+        ) : null}
       </div>
       <ModalFooter>
         <ModalButton tone="secondary" onClick={onClose}>

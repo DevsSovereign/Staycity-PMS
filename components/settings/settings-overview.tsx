@@ -30,6 +30,7 @@ import {
   SettingsLink,
   SettingsPage,
 } from "./settings-parts";
+import { requiredPermission } from "./settings-section";
 
 type Tile = {
   slug: SettingsSlug;
@@ -177,8 +178,10 @@ export function SettingsOverview() {
     );
   }
 
+  const allowed = (area: SettingsLandingArea) =>
+    !requiredPermission[area.slug] || can(requiredPermission[area.slug]);
   const propertyTiles = landing.data
-    .filter((area) => !area.personal)
+    .filter((area) => !area.personal && allowed(area))
     .map(toTile);
   const personalTiles = landing.data
     .filter((area) => area.personal)

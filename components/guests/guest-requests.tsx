@@ -31,7 +31,7 @@ import { humanize } from "@/lib/api/labels";
 import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
 
-const PAGE_SIZE = 10;
+const PAGE_SIZE = 7;
 
 const selectClasses =
   "h-10 rounded-lg border border-line bg-surface px-3 text-[13px] text-ink outline-none hover:border-line-strong focus:border-brand-500";

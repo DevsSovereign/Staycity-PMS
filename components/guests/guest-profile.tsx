@@ -27,6 +27,7 @@ import {
 import { useGuestNotes, useGuestProfile } from "@/components/guests/use-guests";
 import { buttonClasses } from "@/components/ui/button";
 import { LoadError } from "@/components/ui/load-error";
+import { Paged } from "@/components/ui/paged";
 import { PageSpinner } from "@/components/ui/page-spinner";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import {
@@ -174,7 +175,9 @@ function GuestProfileContent({
   const bookings = filtered ? (history.data?.bookings ?? []) : guest.bookings;
   const missingContact = !guest.email || !guest.phone;
   const stats = guest.statistics;
-  const canCorrect = can("inventory.write");
+  const canCorrect = can("guestservice.write");
+  const writable = can("guestservice.write");
+  const viewable = can("reservations.read");
   const stay = guest.currentStay;
 
   const setFilter = (patch: GuestProfileQuery) =>
@@ -230,13 +233,15 @@ function GuestProfileContent({
             >
               Guest notes
             </button>
-            <button
-              type="button"
-              onClick={onOpenContact}
-              className="inline-flex h-10 items-center rounded-lg border border-line bg-surface px-3 text-[13px] font-semibold text-ink hover:bg-canvas"
-            >
-              Edit contact details
-            </button>
+            {writable ? (
+              <button
+                type="button"
+                onClick={onOpenContact}
+                className="inline-flex h-10 items-center rounded-lg border border-line bg-surface px-3 text-[13px] font-semibold text-ink hover:bg-canvas"
+              >
+                Edit contact details
+              </button>
+            ) : null}
           </div>
         </div>
       </section>
@@ -276,13 +281,15 @@ function GuestProfileContent({
         <article className="rounded-xl border border-line bg-surface p-4 sm:p-5">
           <div className="mb-3 flex items-center justify-between gap-2">
             <h3 className="text-sm font-bold text-ink">Guest information</h3>
-            <button
-              type="button"
-              onClick={onOpenNotes}
-              className="text-[12px] font-semibold text-brand-600 hover:text-brand-700"
-            >
-              Add note
-            </button>
+            {writable ? (
+              <button
+                type="button"
+                onClick={onOpenNotes}
+                className="text-[12px] font-semibold text-brand-600 hover:text-brand-700"
+              >
+                Add note
+              </button>
+            ) : null}
           </div>
           <dl className="space-y-3 text-[13px]">
             <div>
@@ -343,7 +350,7 @@ function GuestProfileContent({
                   .filter(Boolean)
                   .join(" · ")}
               </p>
-              {stay.reservationId ? (
+              {stay.reservationId && viewable ? (
                 <div className="pt-1 text-right">
                   <Link
                     href={`/properties/${routeKey}/reservations/${stay.reservationId}`}
@@ -451,73 +458,84 @@ function GuestProfileContent({
           </div>
         ) : (
           <>
-            <div className="overflow-x-auto">
-              <table className="min-w-full text-left text-[13px]">
-                <thead className="bg-canvas text-[11px] font-semibold tracking-wide text-ink-muted uppercase">
-                  <tr>
-                    <th className="px-4 py-3">Reservation</th>
-                    <th className="px-4 py-3">Booked dates</th>
-                    <th className="px-4 py-3">Source</th>
-                    <th className="px-4 py-3">Relationship</th>
-                    <th className="px-4 py-3">Accommodation</th>
-                    <th className="px-4 py-3">Status</th>
-                    <th className="px-4 py-3">Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {bookings.map((item) => (
-                    <tr key={item.key} className="border-t border-line">
-                      <td className="px-4 py-3 font-semibold text-ink">
-                        {item.reference ?? "—"}
-                      </td>
-                      <td className="px-4 py-3 text-ink">
-                        {formatBookedRange(item.checkInDate, item.checkOutDate)}
-                      </td>
-                      <td className="px-4 py-3 text-ink">
-                        {item.sourceLabel ?? (humanize(item.source) || "—")}
-                      </td>
-                      <td className="px-4 py-3 text-ink">
-                        {humanize(item.role) || "—"}
-                      </td>
-                      <td className="px-4 py-3 text-ink">
-                        {item.accommodation ?? "—"}
-                      </td>
-                      <td className="px-4 py-3">
-                        <ReservationStatusBadge
-                          value={item.outcome}
-                          label={item.outcomeLabel}
-                        />
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="flex items-center gap-3">
-                          {item.reservationId ? (
-                            <Link
-                              href={`/properties/${routeKey}/reservations/${item.reservationId}`}
-                              className="inline-flex items-center gap-1 font-semibold text-brand-600 hover:text-brand-700"
-                            >
-                              View
-                              <ChevronRight
-                                className="size-4"
-                                aria-hidden="true"
-                              />
-                            </Link>
-                          ) : null}
-                          {canCorrect && item.associationId ? (
-                            <button
-                              type="button"
-                              onClick={() => onCorrect(item)}
-                              className="font-semibold whitespace-nowrap text-brand-600 hover:text-brand-700"
-                            >
-                              Correct link
-                            </button>
-                          ) : null}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <Paged
+              rows={bookings}
+              className="border-t border-line px-4 py-3"
+              resetKey={JSON.stringify(filters)}
+            >
+              {(pageRows) => (
+                <div className="overflow-x-auto">
+                  <table className="min-w-full text-left text-[13px]">
+                    <thead className="bg-canvas text-[11px] font-semibold tracking-wide text-ink-muted uppercase">
+                      <tr>
+                        <th className="px-4 py-3">Reservation</th>
+                        <th className="px-4 py-3">Booked dates</th>
+                        <th className="px-4 py-3">Source</th>
+                        <th className="px-4 py-3">Relationship</th>
+                        <th className="px-4 py-3">Accommodation</th>
+                        <th className="px-4 py-3">Status</th>
+                        <th className="px-4 py-3">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {pageRows.map((item) => (
+                        <tr key={item.key} className="border-t border-line">
+                          <td className="px-4 py-3 font-semibold text-ink">
+                            {item.reference ?? "—"}
+                          </td>
+                          <td className="px-4 py-3 text-ink">
+                            {formatBookedRange(
+                              item.checkInDate,
+                              item.checkOutDate,
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-ink">
+                            {item.sourceLabel ?? (humanize(item.source) || "—")}
+                          </td>
+                          <td className="px-4 py-3 text-ink">
+                            {humanize(item.role) || "—"}
+                          </td>
+                          <td className="px-4 py-3 text-ink">
+                            {item.accommodation ?? "—"}
+                          </td>
+                          <td className="px-4 py-3">
+                            <ReservationStatusBadge
+                              value={item.outcome}
+                              label={item.outcomeLabel}
+                            />
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="flex items-center gap-3">
+                              {item.reservationId && viewable ? (
+                                <Link
+                                  href={`/properties/${routeKey}/reservations/${item.reservationId}`}
+                                  className="inline-flex items-center gap-1 font-semibold text-brand-600 hover:text-brand-700"
+                                >
+                                  View
+                                  <ChevronRight
+                                    className="size-4"
+                                    aria-hidden="true"
+                                  />
+                                </Link>
+                              ) : null}
+                              {canCorrect && item.associationId ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onCorrect(item)}
+                                  className="font-semibold whitespace-nowrap text-brand-600 hover:text-brand-700"
+                                >
+                                  Correct link
+                                </button>
+                              ) : null}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </Paged>
             <p className="border-t border-line px-4 py-3 text-[12px] text-ink-muted">
               {statValue(stats.associatedReservations)} associated reservations
               · {statValue(stats.visits)} actual visits ·{" "}

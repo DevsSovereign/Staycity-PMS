@@ -16,6 +16,7 @@ import {
   type RoomWorkflowAction,
 } from "@/components/housekeeping/room-workflow-dialog";
 import { LoadError } from "@/components/ui/load-error";
+import { Paged } from "@/components/ui/paged";
 import { PageSpinner } from "@/components/ui/page-spinner";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { inventoryApi, inventoryKeys } from "@/lib/api/inventory";
@@ -271,7 +272,7 @@ export function HousekeepingRoomDetail({ roomId }: { roomId: string }) {
               )}
             </div>
           </div>
-          {room.blocked ? (
+          {room.blocked && can("maintenance.read") ? (
             <Link
               href={maintenanceHref}
               className="mt-2 w-fit text-xs font-semibold text-brand-500 hover:text-brand-700"
@@ -325,12 +326,14 @@ export function HousekeepingRoomDetail({ roomId }: { roomId: string }) {
               </p>
             ) : null}
           </div>
-          <Link
-            href={`${maintenanceHref}/issues/${latestIssue.id}`}
-            className="text-xs font-semibold text-brand-500 hover:text-brand-700"
-          >
-            View issue →
-          </Link>
+          {can("maintenance.read") ? (
+            <Link
+              href={`${maintenanceHref}/issues/${latestIssue.id}`}
+              className="text-xs font-semibold text-brand-500 hover:text-brand-700"
+            >
+              View issue →
+            </Link>
+          ) : null}
         </section>
       ) : null}
 
@@ -449,29 +452,40 @@ export function HousekeepingRoomDetail({ roomId }: { roomId: string }) {
           ) : activity.isPending ? (
             <PageSpinner />
           ) : roomActivities.length ? (
-            <ol className="divide-y divide-line">
-              {roomActivities.map((item) => (
-                <li key={item.id} className="flex items-start gap-3 px-4 py-3">
-                  <span className="mt-1.5 size-2 shrink-0 rounded-full bg-brand-500" />
-                  <div className="min-w-0 flex-1">
-                    <p className="text-xs font-semibold text-ink">
-                      {item.title}
-                    </p>
-                    <p className="mt-0.5 text-[11px] text-ink-muted">
-                      {item.cleaner ?? "—"} · {item.updatedBy ?? "—"}
-                    </p>
-                    {item.note ? (
-                      <p className="mt-1 text-[11px] text-ink-muted">
-                        {item.note}
-                      </p>
-                    ) : null}
-                  </div>
-                  <time className="whitespace-nowrap text-[11px] text-ink-muted">
-                    {formatActivityDate(item.at)}
-                  </time>
-                </li>
-              ))}
-            </ol>
+            <Paged
+              rows={roomActivities}
+              className="border-t border-line px-4 py-3"
+              pageSize={5}
+            >
+              {(pageRows) => (
+                <ol className="divide-y divide-line">
+                  {pageRows.map((item) => (
+                    <li
+                      key={item.id}
+                      className="flex items-start gap-3 px-4 py-3"
+                    >
+                      <span className="mt-1.5 size-2 shrink-0 rounded-full bg-brand-500" />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-semibold text-ink">
+                          {item.title}
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-ink-muted">
+                          {item.cleaner ?? "—"} · {item.updatedBy ?? "—"}
+                        </p>
+                        {item.note ? (
+                          <p className="mt-1 text-[11px] text-ink-muted">
+                            {item.note}
+                          </p>
+                        ) : null}
+                      </div>
+                      <time className="whitespace-nowrap text-[11px] text-ink-muted">
+                        {formatActivityDate(item.at)}
+                      </time>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </Paged>
           ) : (
             <p className="px-4 py-8 text-center text-sm text-ink-muted">
               No room activity recorded yet.

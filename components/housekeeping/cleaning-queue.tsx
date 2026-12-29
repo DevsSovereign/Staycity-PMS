@@ -17,6 +17,7 @@ import {
   type RoomWorkflowAction,
 } from "@/components/housekeeping/room-workflow-dialog";
 import { LoadError } from "@/components/ui/load-error";
+import { Paged } from "@/components/ui/paged";
 import { PageSpinner } from "@/components/ui/page-spinner";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import type { SpaceCondition } from "@/lib/api/inventory";
@@ -291,104 +292,118 @@ export function CleaningQueue() {
         </div>
 
         {visibleRooms.length ? (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[880px] text-left">
-              <thead className="bg-brand-50">
-                <tr>
-                  {[
-                    "Room",
-                    "Room type",
-                    "Floor",
-                    "Housekeeping status",
-                    "Assigned cleaner",
-                    "Blocker",
-                    "Action",
-                  ].map((heading) => (
-                    <th
-                      key={heading}
-                      scope="col"
-                      className="h-10 px-4 text-xs font-semibold text-ink-muted"
-                    >
-                      {heading}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line">
-                {visibleRooms.map((room) => {
-                  const action = getRoomAction(room);
-                  return (
-                    <tr
-                      key={room.taskId ?? room.spaceId}
-                      className="text-[13px] text-ink"
-                    >
-                      <td className="px-4 py-3 font-semibold">
-                        <Link
-                          href={`/properties/${routeKey}/housekeeping/rooms/${room.spaceId}`}
-                          className="hover:text-brand-600"
+          <Paged
+            rows={visibleRooms}
+            className="border-t border-line px-4 py-3"
+            resetKey={[
+              activeFilter,
+              searchTerm,
+              roomTypeFilter,
+              floorFilter,
+            ].join("|")}
+          >
+            {(pageRows) => (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[880px] text-left">
+                  <thead className="bg-brand-50">
+                    <tr>
+                      {[
+                        "Room",
+                        "Room type",
+                        "Floor",
+                        "Housekeeping status",
+                        "Assigned cleaner",
+                        "Blocker",
+                        "Action",
+                      ].map((heading) => (
+                        <th
+                          key={heading}
+                          scope="col"
+                          className="h-10 px-4 text-xs font-semibold text-ink-muted"
                         >
-                          {room.identifier}
-                        </Link>
-                      </td>
-                      <td className="px-4 py-3">{room.roomType}</td>
-                      <td className="px-4 py-3">{room.floor ?? "—"}</td>
-                      <td className="px-4 py-3">
-                        <span
-                          className={cn(
-                            "rounded-full px-2.5 py-1 text-xs font-semibold",
-                            conditionStyles[room.condition],
-                          )}
+                          {heading}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line">
+                    {pageRows.map((room) => {
+                      const action = getRoomAction(room);
+                      return (
+                        <tr
+                          key={room.taskId ?? room.spaceId}
+                          className="text-[13px] text-ink"
                         >
-                          {conditionLabel(room)}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3">
-                        {room.assigneeName ?? "Unassigned"}
-                      </td>
-                      <td
-                        className={cn(
-                          "px-4 py-3",
-                          room.blocked
-                            ? "font-medium text-danger"
-                            : "text-ink-muted",
-                        )}
-                      >
-                        {room.blocked
-                          ? (room.blocker ?? "Maintenance block")
-                          : "—"}
-                      </td>
-                      <td className="px-4 py-3">
-                        {action.kind === "view" ? (
-                          <Link
-                            href={`/properties/${routeKey}/housekeeping/rooms/${room.spaceId}`}
-                            className={actionButtonClassName}
-                          >
-                            {action.label}
-                          </Link>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => openWorkflow(room, action.action)}
-                            disabled={
-                              !canWrite ||
-                              (action.action === "assign-cleaner" &&
-                                !room.taskId)
-                            }
+                          <td className="px-4 py-3 font-semibold">
+                            <Link
+                              href={`/properties/${routeKey}/housekeeping/rooms/${room.spaceId}`}
+                              className="hover:text-brand-600"
+                            >
+                              {room.identifier}
+                            </Link>
+                          </td>
+                          <td className="px-4 py-3">{room.roomType}</td>
+                          <td className="px-4 py-3">{room.floor ?? "—"}</td>
+                          <td className="px-4 py-3">
+                            <span
+                              className={cn(
+                                "rounded-full px-2.5 py-1 text-xs font-semibold",
+                                conditionStyles[room.condition],
+                              )}
+                            >
+                              {conditionLabel(room)}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3">
+                            {room.assigneeName ?? "Unassigned"}
+                          </td>
+                          <td
                             className={cn(
-                              actionButtonClassName,
-                              "disabled:cursor-not-allowed disabled:border-line disabled:text-ink-subtle disabled:hover:bg-transparent",
+                              "px-4 py-3",
+                              room.blocked
+                                ? "font-medium text-danger"
+                                : "text-ink-muted",
                             )}
                           >
-                            {action.label}
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                            {room.blocked
+                              ? (room.blocker ?? "Maintenance block")
+                              : "—"}
+                          </td>
+                          <td className="px-4 py-3">
+                            {action.kind === "view" ? (
+                              <Link
+                                href={`/properties/${routeKey}/housekeeping/rooms/${room.spaceId}`}
+                                className={actionButtonClassName}
+                              >
+                                {action.label}
+                              </Link>
+                            ) : canWrite ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openWorkflow(room, action.action)
+                                }
+                                disabled={
+                                  action.action === "assign-cleaner" &&
+                                  !room.taskId
+                                }
+                                className={cn(
+                                  actionButtonClassName,
+                                  "disabled:cursor-not-allowed disabled:border-line disabled:text-ink-subtle disabled:hover:bg-transparent",
+                                )}
+                              >
+                                {action.label}
+                              </button>
+                            ) : null}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Paged>
         ) : (
           <div className="px-5 py-12 text-center">
             <p className="text-sm font-semibold text-ink">

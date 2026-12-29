@@ -16,6 +16,7 @@ import {
   type GuestQuery,
 } from "@/lib/api/guests";
 import { useOperationReference } from "@/lib/api/use-operation";
+import { toast } from "@/lib/toast/toast-store";
 
 export function useGuestDirectory(query: GuestQuery) {
   const { propertyId } = useWorkspace();
@@ -92,6 +93,7 @@ export function useCorrectGuest(profileId: string) {
       }),
     onSuccess: () => {
       op.settle();
+      toast({ title: "Guest details updated" });
       return invalidate();
     },
     onError: (error) => op.settle(error),
@@ -110,6 +112,7 @@ export function useAddGuestNote(profileId: string) {
       }),
     onSuccess: () => {
       op.settle();
+      toast({ title: "Note saved" });
       return invalidate();
     },
     onError: (error) => op.settle(error),
@@ -128,7 +131,10 @@ export function useCorrectGuestNote() {
       body: string;
       reason: string;
     }) => guestsApi.correctNote(propertyId, noteId, body),
-    onSuccess: () => invalidate(),
+    onSuccess: () => {
+      toast({ title: "Note corrected" });
+      return invalidate();
+    },
   });
 }
 
@@ -151,6 +157,7 @@ export function useCorrectAssociation() {
       }),
     onSuccess: () => {
       op.settle();
+      toast({ title: "Booking link corrected" });
       return invalidate();
     },
     onError: (error) => op.settle(error),

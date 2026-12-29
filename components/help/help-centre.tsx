@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, CircleAlert, Search } from "lucide-react";
+import { Paged } from "@/components/ui/paged";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { helpApi, helpKeys, type HelpArticleSummary } from "@/lib/api/settings";
 import { dayLabel } from "@/lib/settings/format";
@@ -40,35 +41,39 @@ function ArticleList({
 }) {
   const base = useHelpBase();
   return (
-    <ul className="mt-3">
-      {articles.map((article) => (
-        <li key={article.id} className="border-b border-line">
-          <Link
-            href={articleHref(base, article.id, query)}
-            className={cn(
-              "flex items-center gap-4 rounded py-2.5 transition-colors hover:bg-brand-50/50",
-              focusRing,
-            )}
-          >
-            <span className="min-w-0 flex-1">
-              <span className="block text-sm font-bold text-ink">
-                {article.title}
-              </span>
-              {article.summary ? (
-                <span className="mt-0.5 block text-xs text-ink-muted">
-                  {article.summary}
+    <Paged rows={articles} resetKey={query}>
+      {(pageRows) => (
+        <ul className="mt-3">
+          {pageRows.map((article) => (
+            <li key={article.id} className="border-b border-line">
+              <Link
+                href={articleHref(base, article.id, query)}
+                className={cn(
+                  "flex items-center gap-4 rounded py-2.5 transition-colors hover:bg-brand-50/50",
+                  focusRing,
+                )}
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-bold text-ink">
+                    {article.title}
+                  </span>
+                  {article.summary ? (
+                    <span className="mt-0.5 block text-xs text-ink-muted">
+                      {article.summary}
+                    </span>
+                  ) : null}
                 </span>
-              ) : null}
-            </span>
-            <ChevronRight
-              className="size-4 shrink-0 text-brand-600"
-              strokeWidth={2.25}
-              aria-hidden="true"
-            />
-          </Link>
-        </li>
-      ))}
-    </ul>
+                <ChevronRight
+                  className="size-4 shrink-0 text-brand-600"
+                  strokeWidth={2.25}
+                  aria-hidden="true"
+                />
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Paged>
   );
 }
 

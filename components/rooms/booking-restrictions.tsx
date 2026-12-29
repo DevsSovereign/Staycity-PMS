@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { ArrowRight, CalendarDays, Clock } from "lucide-react";
 import Link from "next/link";
+import { Paged } from "@/components/ui/paged";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { fieldError } from "@/lib/api/errors";
 import type { BookingRules } from "@/lib/api/rates";
@@ -99,36 +100,40 @@ function MinimumStayCard() {
       ) : opening.isPending ? (
         <PageSpinner />
       ) : (
-        <ul className="mt-4 border-t border-line">
-          {opening.data.rates.map((rate) => {
-            const status = rateStatus(rate, opening.data);
-            const minStay = rate.bookingRules?.minStayNights;
-            return (
-              <li
-                key={rate.offerId}
-                className="flex items-center gap-3 border-b border-line py-3"
-              >
-                <RoomTypePhoto
-                  name={openingName(rate)}
-                  sizes="48px"
-                  className="h-[30px] w-[42px] shrink-0 rounded-md"
-                />
-                <p className="min-w-0 flex-1 truncate text-[13px] font-semibold text-ink">
-                  {openingName(rate)}
-                </p>
-                {minStay && status !== "needs" ? (
-                  <p className="text-[13px] font-semibold text-ink">
-                    {nightsWord(minStay)}
-                  </p>
-                ) : (
-                  <p className="text-[13px] font-semibold text-[#b25e09]">
-                    To confirm
-                  </p>
-                )}
-              </li>
-            );
-          })}
-        </ul>
+        <Paged rows={opening.data.rates}>
+          {(pageRows) => (
+            <ul className="mt-4 border-t border-line">
+              {pageRows.map((rate) => {
+                const status = rateStatus(rate, opening.data);
+                const minStay = rate.bookingRules?.minStayNights;
+                return (
+                  <li
+                    key={rate.offerId}
+                    className="flex items-center gap-3 border-b border-line py-3"
+                  >
+                    <RoomTypePhoto
+                      name={openingName(rate)}
+                      sizes="48px"
+                      className="h-[30px] w-[42px] shrink-0 rounded-md"
+                    />
+                    <p className="min-w-0 flex-1 truncate text-[13px] font-semibold text-ink">
+                      {openingName(rate)}
+                    </p>
+                    {minStay && status !== "needs" ? (
+                      <p className="text-[13px] font-semibold text-ink">
+                        {nightsWord(minStay)}
+                      </p>
+                    ) : (
+                      <p className="text-[13px] font-semibold text-[#b25e09]">
+                        To confirm
+                      </p>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </Paged>
       )}
       <Link
         href={`/properties/${routeKey}/rooms/rates`}

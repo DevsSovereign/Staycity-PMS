@@ -1,10 +1,7 @@
-import { redirect } from "next/navigation";
+import { PropertyHome } from "@/components/workspace/property-home";
 
 export const instant = false;
 
-export default async function PropertyPage({
-  params,
-}: PageProps<"/properties/[propertyId]">) {
-  const { propertyId } = await params;
-  redirect(`/properties/${propertyId}/reservations`);
+export default function PropertyPage() {
+  return <PropertyHome />;
 }

@@ -3,6 +3,7 @@
 import type { ReactNode } from "react";
 import { ArrowRight, BedDouble, ChevronRight, Info } from "lucide-react";
 import Link from "next/link";
+import { Paged } from "@/components/ui/paged";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { scheduleStatus, type RateSchedule } from "@/lib/api/rates";
 import { cn } from "@/lib/utils/cn";
@@ -174,91 +175,99 @@ function PricingOverview() {
                 Current standard rates in {opening.data?.currency ?? "NGN"} per
                 room, per night.
               </p>
-              <div className="mt-4 overflow-x-auto">
-                <table className="w-full min-w-[860px] text-left text-[13px]">
-                  <TableHead columns={columns} />
-                  <tbody>
-                    {rows.map((row) => (
-                      <tr
-                        key={row.offer.id}
-                        className="border-b border-line last:border-b-0"
-                      >
-                        <td className={cellClasses}>
-                          <div className="flex items-center gap-3">
-                            <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-brand-50 text-brand-600">
-                              <BedDouble
-                                className="size-4"
-                                strokeWidth={1.75}
-                                aria-hidden="true"
-                              />
-                            </span>
-                            <div className="min-w-0">
-                              <p className="font-bold text-ink">
-                                {offerName(row.offer)}
-                              </p>
-                              <p className="text-[11px] text-ink-muted">
-                                {row.offer.registered} registered{" "}
-                                {row.offer.registered === 1 ? "room" : "rooms"}
-                              </p>
-                            </div>
-                          </div>
-                        </td>
-                        <td className={cn(cellClasses, "font-bold text-ink")}>
-                          {schedules.error
-                            ? unavailable
-                            : formatMoney(row.rate, row.offer.currency)}
-                        </td>
-                        <td className={cn(cellClasses, "text-ink")}>
-                          {row.minStay ? nightsWord(row.minStay) : "—"}
-                        </td>
-                        <td className={cellClasses}>
-                          <RecordPill status="effective" />
-                        </td>
-                        <td className={cn(cellClasses, "text-ink")}>
-                          {schedules.error
-                            ? unavailable
-                            : row.next
-                              ? `${dayLabel(row.next.startDate)} · ${formatMoney(row.next.nightlyRate, row.offer.currency)}`
-                              : "—"}
-                        </td>
-                        <td
-                          className={cn(
-                            cellClasses,
-                            row.specials === "None"
-                              ? "text-ink-muted"
-                              : "text-ink",
-                          )}
-                        >
-                          {schedules.error ? unavailable : row.specials}
-                        </td>
-                        <td className={cellClasses}>
-                          <Link
-                            href={pricingHrefs(routeKey, row.offer.id).type}
-                            aria-label={`Manage ${offerName(row.offer)} pricing`}
-                            className={linkClasses}
+              <Paged rows={rows}>
+                {(pageRows) => (
+                  <div className="mt-4 overflow-x-auto">
+                    <table className="w-full min-w-[860px] text-left text-[13px]">
+                      <TableHead columns={columns} />
+                      <tbody>
+                        {pageRows.map((row) => (
+                          <tr
+                            key={row.offer.id}
+                            className="border-b border-line last:border-b-0"
                           >
-                            Manage
-                            <ChevronRight
-                              className="size-3.5"
-                              aria-hidden="true"
-                            />
-                          </Link>
-                        </td>
-                      </tr>
-                    ))}
-                    {rows.length === 0 ? (
-                      <tr>
-                        <td
-                          colSpan={columns.length}
-                          className="px-3 py-6 text-center text-[13px] text-ink-muted"
-                        >
-                          No room types yet.
-                        </td>
-                      </tr>
-                    ) : null}
-                  </tbody>
-                </table>
-              </div>
+                            <td className={cellClasses}>
+                              <div className="flex items-center gap-3">
+                                <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-brand-50 text-brand-600">
+                                  <BedDouble
+                                    className="size-4"
+                                    strokeWidth={1.75}
+                                    aria-hidden="true"
+                                  />
+                                </span>
+                                <div className="min-w-0">
+                                  <p className="font-bold text-ink">
+                                    {offerName(row.offer)}
+                                  </p>
+                                  <p className="text-[11px] text-ink-muted">
+                                    {row.offer.registered} registered{" "}
+                                    {row.offer.registered === 1
+                                      ? "room"
+                                      : "rooms"}
+                                  </p>
+                                </div>
+                              </div>
+                            </td>
+                            <td
+                              className={cn(cellClasses, "font-bold text-ink")}
+                            >
+                              {schedules.error
+                                ? unavailable
+                                : formatMoney(row.rate, row.offer.currency)}
+                            </td>
+                            <td className={cn(cellClasses, "text-ink")}>
+                              {row.minStay ? nightsWord(row.minStay) : "—"}
+                            </td>
+                            <td className={cellClasses}>
+                              <RecordPill status="effective" />
+                            </td>
+                            <td className={cn(cellClasses, "text-ink")}>
+                              {schedules.error
+                                ? unavailable
+                                : row.next
+                                  ? `${dayLabel(row.next.startDate)} · ${formatMoney(row.next.nightlyRate, row.offer.currency)}`
+                                  : "—"}
+                            </td>
+                            <td
+                              className={cn(
+                                cellClasses,
+                                row.specials === "None"
+                                  ? "text-ink-muted"
+                                  : "text-ink",
+                              )}
+                            >
+                              {schedules.error ? unavailable : row.specials}
+                            </td>
+                            <td className={cellClasses}>
+                              <Link
+                                href={pricingHrefs(routeKey, row.offer.id).type}
+                                aria-label={`Manage ${offerName(row.offer)} pricing`}
+                                className={linkClasses}
+                              >
+                                Manage
+                                <ChevronRight
+                                  className="size-3.5"
+                                  aria-hidden="true"
+                                />
+                              </Link>
+                            </td>
+                          </tr>
+                        ))}
+                        {rows.length === 0 ? (
+                          <tr>
+                            <td
+                              colSpan={columns.length}
+                              className="px-3 py-6 text-center text-[13px] text-ink-muted"
+                            >
+                              No room types yet.
+                            </td>
+                          </tr>
+                        ) : null}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </Paged>
               <p className="mt-4 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-brand-50 px-3.5 py-3 text-[13px] text-ink">
                 <Info
                   className="size-4 shrink-0 text-brand-600"

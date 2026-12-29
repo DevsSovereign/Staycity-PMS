@@ -33,7 +33,7 @@ import {
 import { useDefinitions } from "./report-queries";
 import { CatalogueGate } from "./section-report";
 
-const PAGE_SIZE = 20;
+const PAGE_SIZE = 7;
 
 const filterKeys = ["offerId", "source", "status", "severity", "room"] as const;
 

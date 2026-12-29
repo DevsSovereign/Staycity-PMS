@@ -13,6 +13,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { buttonClasses } from "@/components/ui/button";
 import { LoadError } from "@/components/ui/load-error";
+import { Paged } from "@/components/ui/paged";
 import { PageSpinner } from "@/components/ui/page-spinner";
 import {
   RoomWorkflowDialog,
@@ -198,9 +199,9 @@ export function HousekeepingOverview() {
     blocked: Number(totals?.blocked ?? 0),
     total: roomCount,
   };
-  const attentionRooms = (overview.data.roomsNeedingAttention ?? []).map(
-    toHkRoom,
-  );
+  const attentionRooms = (overview.data.roomsNeedingAttention ?? [])
+    .map(toHkRoom)
+    .filter((room) => room.condition !== "READY");
   const recentActivities: HkEvent[] = (overview.data.recentActivity ?? [])
     .map(toHkEvent)
     .slice(0, 6);
@@ -296,15 +297,17 @@ export function HousekeepingOverview() {
               title="No rooms registered"
               description="Register physical rooms in Rooms & Inventory to start assessing their housekeeping status."
             >
-              <Link
-                href={roomsHref}
-                className={buttonClasses({
-                  size: "sm",
-                  className: "mt-4 h-9 px-5 text-[13px] font-semibold",
-                })}
-              >
-                Go to Room &amp; Inventory
-              </Link>
+              {can("inventory.read") ? (
+                <Link
+                  href={roomsHref}
+                  className={buttonClasses({
+                    size: "sm",
+                    className: "mt-4 h-9 px-5 text-[13px] font-semibold",
+                  })}
+                >
+                  Go to Room &amp; Inventory
+                </Link>
+              ) : null}
             </EmptyState>
           </article>
         ))}
@@ -360,16 +363,18 @@ export function HousekeepingOverview() {
             </div>
           </div>
         </div>
-        <Link
-          href={assessmentHref}
-          className={buttonClasses({
-            size: "sm",
-            className: "h-9 px-4 text-[13px] font-semibold",
-          })}
-        >
-          Assess room
-          <ArrowRight className="size-4" aria-hidden="true" />
-        </Link>
+        {canWrite ? (
+          <Link
+            href={assessmentHref}
+            className={buttonClasses({
+              size: "sm",
+              className: "h-9 px-4 text-[13px] font-semibold",
+            })}
+          >
+            Assess room
+            <ArrowRight className="size-4" aria-hidden="true" />
+          </Link>
+        ) : null}
       </section>
 
       <section className="grid gap-4 xl:grid-cols-2">
@@ -451,15 +456,17 @@ export function HousekeepingOverview() {
                 : "Assess your registered rooms to see which ones need cleaning or a final check."
             }
           >
-            <Link
-              href={assessmentHref}
-              className={buttonClasses({
-                size: "sm",
-                className: "mt-4 h-9 px-5 text-[13px] font-semibold",
-              })}
-            >
-              Assess rooms
-            </Link>
+            {canWrite ? (
+              <Link
+                href={assessmentHref}
+                className={buttonClasses({
+                  size: "sm",
+                  className: "mt-4 h-9 px-5 text-[13px] font-semibold",
+                })}
+              >
+                Assess rooms
+              </Link>
+            ) : null}
           </EmptyState>
         </article>
       </section>
@@ -532,78 +539,88 @@ export function HousekeepingOverview() {
               View Cleaning Queue <ArrowRight className="ml-1 inline size-3" />
             </Link>
           </div>
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[440px] text-left">
-              <thead className="bg-brand-50">
-                <tr>
-                  {["Room", "Room Type", "Current condition", "Action"].map(
-                    (heading) => (
-                      <th
-                        key={heading}
-                        scope="col"
-                        className="h-9 px-3 text-[11px] font-semibold text-ink-muted"
-                      >
-                        {heading}
-                      </th>
-                    ),
-                  )}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line">
-                {attentionRooms
-                  .filter((room) => room.condition !== "READY")
-                  .map((room) => (
-                    <tr key={room.spaceId} className="text-[11px] text-ink">
-                      <td className="px-3 py-2 font-semibold">
-                        {room.identifier}
-                      </td>
-                      <td className="px-3 py-2">{room.roomType}</td>
-                      <td className="px-3 py-2">
-                        <span
-                          className={cn(
-                            "rounded-full px-2 py-1 font-semibold",
-                            conditionStyles[room.condition],
-                          )}
+          <Paged
+            rows={attentionRooms}
+            pageSize={5}
+            className="border-t border-line px-4 py-3"
+          >
+            {(pageRows) => (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[440px] text-left">
+                  <thead className="bg-brand-50">
+                    <tr>
+                      {[
+                        "Room",
+                        "Room Type",
+                        "Current condition",
+                        ...(canWrite ? ["Action"] : []),
+                      ].map((heading) => (
+                        <th
+                          key={heading}
+                          scope="col"
+                          className="h-9 px-3 text-[11px] font-semibold text-ink-muted"
                         >
-                          {conditionLabel(room)}
-                        </span>
-                      </td>
-                      <td className="px-3 py-2">
-                        <button
-                          type="button"
-                          disabled={
-                            !canWrite ||
-                            (room.condition === "CLEAN" && room.blocked) ||
-                            (room.condition === "DIRTY" &&
-                              !room.assigneeId &&
-                              !room.taskId)
-                          }
-                          onClick={() =>
-                            openWorkflow(
-                              room,
-                              room.condition === "DIRTY"
-                                ? room.assigneeId
-                                  ? "mark-clean"
-                                  : "assign-cleaner"
-                                : "confirm-ready",
-                            )
-                          }
-                          className="h-7 rounded-md border border-brand-500 px-2.5 text-[11px] font-semibold text-brand-500 hover:bg-brand-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30 disabled:cursor-not-allowed disabled:border-line disabled:text-ink-subtle disabled:hover:bg-transparent"
-                        >
-                          {room.condition === "CLEAN"
-                            ? room.blocked
-                              ? "Resolve blocker"
-                              : "Mark ready"
-                            : room.assigneeId
-                              ? "Mark clean"
-                              : "Assign cleaner"}
-                        </button>
-                      </td>
+                          {heading}
+                        </th>
+                      ))}
                     </tr>
-                  ))}
-              </tbody>
-            </table>
-          </div>
+                  </thead>
+                  <tbody className="divide-y divide-line">
+                    {pageRows.map((room) => (
+                      <tr key={room.spaceId} className="text-[11px] text-ink">
+                        <td className="px-3 py-2 font-semibold">
+                          {room.identifier}
+                        </td>
+                        <td className="px-3 py-2">{room.roomType}</td>
+                        <td className="px-3 py-2">
+                          <span
+                            className={cn(
+                              "rounded-full px-2 py-1 font-semibold",
+                              conditionStyles[room.condition],
+                            )}
+                          >
+                            {conditionLabel(room)}
+                          </span>
+                        </td>
+                        {canWrite ? (
+                          <td className="px-3 py-2">
+                            <button
+                              type="button"
+                              disabled={
+                                (room.condition === "CLEAN" && room.blocked) ||
+                                (room.condition === "DIRTY" &&
+                                  !room.assigneeId &&
+                                  !room.taskId)
+                              }
+                              onClick={() =>
+                                openWorkflow(
+                                  room,
+                                  room.condition === "DIRTY"
+                                    ? room.assigneeId
+                                      ? "mark-clean"
+                                      : "assign-cleaner"
+                                    : "confirm-ready",
+                                )
+                              }
+                              className="h-7 rounded-md border border-brand-500 px-2.5 text-[11px] font-semibold text-brand-500 hover:bg-brand-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30 disabled:cursor-not-allowed disabled:border-line disabled:text-ink-subtle disabled:hover:bg-transparent"
+                            >
+                              {room.condition === "CLEAN"
+                                ? room.blocked
+                                  ? "Resolve blocker"
+                                  : "Mark ready"
+                                : room.assigneeId
+                                  ? "Mark clean"
+                                  : "Assign cleaner"}
+                            </button>
+                          </td>
+                        ) : null}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Paged>
         </article>
       </section>
 

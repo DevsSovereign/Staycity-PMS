@@ -20,6 +20,7 @@ import {
   SettingRows,
   type ChangeRow,
 } from "./settings-parts";
+import { toast } from "@/lib/toast/toast-store";
 
 type Step = "form" | "review" | "unverified";
 
@@ -44,6 +45,7 @@ export function useSettingsSave<TBody extends object>({
     invalidate.forEach((queryKey) =>
       queryClient.invalidateQueries({ queryKey }),
     );
+    toast({ title: "Changes saved" });
     onSaved();
   };
 

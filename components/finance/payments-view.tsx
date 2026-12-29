@@ -59,6 +59,7 @@ import {
 } from "@/lib/api/finance";
 import { humanize } from "@/lib/api/labels";
 import { useOperationReference } from "@/lib/api/use-operation";
+import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
 
 const PAGE_SIZE = 8;
@@ -484,7 +485,7 @@ function PaymentDetailsDrawer({
   onReport: () => void;
   onViewReceipt: () => void;
 }) {
-  const { propertyId, routeKey } = useWorkspace();
+  const { propertyId, routeKey, can } = useWorkspace();
   const detail = usePayment(paymentId);
   const activity = useQuery({
     queryKey: [
@@ -497,9 +498,10 @@ function PaymentDetailsDrawer({
   const kind = payment ? paymentKind(payment) : "direct";
   const isCorrected = payment?.status === "CORRECTED";
   const currency = payment?.currency ?? "NGN";
-  const reservationHref = payment?.reservationId
-    ? `/properties/${routeKey}/reservations/${payment.reservationId}`
-    : null;
+  const reservationHref =
+    payment?.reservationId && can("reservations.read")
+      ? `/properties/${routeKey}/reservations/${payment.reservationId}`
+      : null;
   const issueHref = payment?.issue?.id
     ? `/properties/${routeKey}/finance/issues?issue=${payment.issue.id}`
     : null;
@@ -1190,6 +1192,10 @@ function ReportDiscrepancyModal({
       }),
     onSuccess: () => {
       void invalidate();
+      toast({
+        title: "Discrepancy reported",
+        description: "A financial issue was opened for review.",
+      });
       onReported();
     },
   });
@@ -1333,6 +1339,7 @@ function CorrectPaymentModal({
     onSuccess: () => {
       op.settle();
       void invalidate();
+      toast({ title: "Payment corrected" });
       onCorrected();
     },
     onError: (error) => op.settle(error),

@@ -58,7 +58,7 @@ export function ReadinessModal({
   onClose: () => void;
   onViewArrivals: (intent: ArrivalFilterIntent) => void;
 }) {
-  const { routeKey, property } = useWorkspace();
+  const { routeKey, property, can } = useWorkspace();
   const overview = useDeskOverview();
   const arrivals = useDayList("arrivals", today);
   const shortlet = property.propertyKind === "SHORTLET";
@@ -150,9 +150,11 @@ export function ReadinessModal({
             Close
           </button>
           {pending === 0 ? (
-            <Link href={hrefs.physical} className={primaryAction}>
-              View {shortlet ? "units" : "rooms"} &amp; inventory
-            </Link>
+            can("inventory.read") ? (
+              <Link href={hrefs.physical} className={primaryAction}>
+                View {shortlet ? "units" : "rooms"} &amp; inventory
+              </Link>
+            ) : null
           ) : (
             <button
               type="button"

@@ -36,7 +36,7 @@ import { ReservationsTable } from "./reservations-table";
 import { useOffers } from "./use-offers";
 import { ViewToggle, type ReservationView } from "./view-toggle";
 
-const pageSize = 10;
+const pageSize = 7;
 
 type ReservationTabId = "all" | ReservationStatus;
 

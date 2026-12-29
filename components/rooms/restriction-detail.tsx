@@ -456,7 +456,7 @@ function BlockRestriction({
   })();
 
   const actions = (() => {
-    if (maintenance)
+    if (maintenance && workspace.can("maintenance.read"))
       return {
         text: "Go to the linked issue to see progress, schedule, change dates or release according to permissions.",
         buttons: (

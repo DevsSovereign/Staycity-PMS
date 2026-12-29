@@ -154,6 +154,7 @@ function linkOf(
   value: Record<string, unknown>,
   routeKey: string,
   query: ReportPeriodQuery,
+  can: (permission: string) => boolean,
 ): Link | null {
   const search = periodSearch(query);
   const withFilter = (filter: unknown) => {
@@ -185,7 +186,7 @@ function linkOf(
   if (link.module === "FINANCE" && typeof link.path === "string") {
     const route =
       sectionRoutes[link.path.replace(/^\//, "").toUpperCase()] ?? null;
-    return route
+    return route && can("finance.read")
       ? {
           href: `/properties/${routeKey}/finance/${route}`,
           label: "Open in Finance",
@@ -319,7 +320,7 @@ export function RowsTable({
   definitions: Definitions;
   query?: ReportPeriodQuery;
 }) {
-  const { routeKey } = useWorkspace();
+  const { routeKey, can } = useWorkspace();
   const keys: string[] = [];
   for (const row of rows.slice(0, 25)) {
     for (const [key, value] of Object.entries(row)) {
@@ -330,7 +331,7 @@ export function RowsTable({
     }
   }
   const links = query
-    ? rows.map((row) => linkOf(row, routeKey, query))
+    ? rows.map((row) => linkOf(row, routeKey, query, can))
     : rows.map(() => null);
   const columns: {
     label: string;
@@ -357,6 +358,7 @@ export function RowsTable({
       columns={columns}
       rows={rows.map((row, index) => ({ row, index }))}
       rowKey={(item) => String(item.row.id ?? item.index)}
+      resetKey={query ? periodSearch(query) : undefined}
     />
   );
 }
@@ -462,7 +464,7 @@ function BlockContent({
   depth: number;
   query: ReportPeriodQuery;
 }) {
-  const { routeKey } = useWorkspace();
+  const { routeKey, can } = useWorkspace();
   const scalars: { label: ReactNode; value: ReactNode; key: string }[] = [];
   const nested: ReactNode[] = [];
 
@@ -538,7 +540,7 @@ function BlockContent({
         </div>,
       );
     } else if (isObject(item) && depth < 3) {
-      const link = linkOf(item, routeKey, query);
+      const link = linkOf(item, routeKey, query, can);
       const note = isBlock(item) ? noteOf(item) : null;
       nested.push(
         <div key={key} className="mt-4">
@@ -646,10 +648,10 @@ export function BlockPanel({
   onRetry: () => void;
   retrying: boolean;
 }) {
-  const { routeKey } = useWorkspace();
+  const { routeKey, can } = useWorkspace();
   if (block.state === "NOT_PERMITTED") return null;
   const title = block.title ?? block.label ?? labelOf(name);
-  const link = linkOf(block, routeKey, query);
+  const link = linkOf(block, routeKey, query, can);
   const note = noteOf(block);
   const missing = unavailableNotes(block);
 

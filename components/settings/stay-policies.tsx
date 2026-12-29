@@ -382,7 +382,7 @@ export function EditStayPolicies() {
 
 function StayPolicyForm({ policy }: { policy: StayPolicy }) {
   const router = useRouter();
-  const { propertyId, routeKey } = useWorkspace();
+  const { propertyId, routeKey, can } = useWorkspace();
   const base = useSettingsBase();
   const back = `${base}/stay-policies`;
   const [draft, setDraft] = useState<PolicyDraft>(() => toDraft(policy));
@@ -496,12 +496,14 @@ function StayPolicyForm({ policy }: { policy: StayPolicy }) {
             The Marketplace same-day booking cutoff is separate and remains
             under Rooms &amp; Inventory.
           </p>
-          <SettingsLink
-            href={`/properties/${routeKey}/rooms/restrictions`}
-            className="mt-8"
-          >
-            View booking restrictions
-          </SettingsLink>
+          {can("inventory.read") ? (
+            <SettingsLink
+              href={`/properties/${routeKey}/rooms/restrictions`}
+              className="mt-8"
+            >
+              View booking restrictions
+            </SettingsLink>
+          ) : null}
         </SettingsCard>
       </div>
 

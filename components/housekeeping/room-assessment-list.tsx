@@ -22,6 +22,7 @@ import {
   housekeepingKeys,
   toHkRoom,
 } from "@/lib/api/operations";
+import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
 import {
   conditionLabel,
@@ -71,8 +72,21 @@ export function RoomAssessmentList() {
   const assess = useMutation({
     mutationFn: (body: { condition: AssessedCondition } | { defer: true }) =>
       housekeepingApi.assess(propertyId, activeSpaceId ?? "", body),
-    onSuccess: async () => {
+    onSuccess: async (_, body) => {
+      const name =
+        rooms.find((room) => room.spaceId === activeSpaceId)?.identifier ?? "";
       await refresh();
+      toast(
+        "defer" in body
+          ? {
+              title: "Assessment deferred",
+              description: `Room ${name} can be assessed later.`,
+            }
+          : {
+              title: "Room assessed",
+              description: `Room ${name} was marked ${conditionLabels[body.condition].toLowerCase()}.`,
+            },
+      );
       setActiveSpaceId(null);
     },
   });
@@ -197,7 +211,7 @@ export function RoomAssessmentList() {
             />
           </div>
         </div>
-        {allRoomsAssessed ? (
+        {allRoomsAssessed && can("inventory.read") ? (
           <Link
             href={roomsHref}
             className="inline-flex h-9 items-center rounded-lg bg-brand-500 px-4 text-[13px] font-semibold text-white transition-colors hover:bg-brand-600 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand-500/25"
@@ -322,14 +336,15 @@ export function RoomAssessmentList() {
                       </td>
                       <td className="px-4 py-3">
                         {room.condition === "NOT_ASSESSED" ? (
-                          <button
-                            type="button"
-                            disabled={!canWrite}
-                            onClick={() => openAssessment(room.spaceId)}
-                            className="h-8 rounded-md border border-brand-500 px-3 text-xs font-semibold text-brand-500 transition-colors hover:bg-brand-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30 disabled:cursor-not-allowed disabled:border-line disabled:text-ink-subtle"
-                          >
-                            Assess Room
-                          </button>
+                          canWrite ? (
+                            <button
+                              type="button"
+                              onClick={() => openAssessment(room.spaceId)}
+                              className="h-8 rounded-md border border-brand-500 px-3 text-xs font-semibold text-brand-500 transition-colors hover:bg-brand-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/30 disabled:cursor-not-allowed disabled:border-line disabled:text-ink-subtle"
+                            >
+                              Assess Room
+                            </button>
+                          ) : null
                         ) : (
                           <span className="inline-flex h-8 items-center rounded-md border border-brand-500 px-3 text-xs font-semibold text-brand-500">
                             Assessed

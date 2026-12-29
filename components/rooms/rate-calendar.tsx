@@ -8,6 +8,7 @@ import {
   ChevronRight,
 } from "lucide-react";
 import Link from "next/link";
+import { Paged } from "@/components/ui/paged";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import type { Offer } from "@/lib/api/inventory";
 import {
@@ -223,119 +224,130 @@ export function RateCalendar() {
               ) : calendar.isPending ? (
                 <PageSpinner />
               ) : (
-                <div className="mt-4 overflow-x-auto">
-                  <table className="w-full min-w-[900px] table-fixed border-separate border-spacing-1 text-left text-[13px]">
-                    <thead>
-                      <tr className="text-xs text-ink-muted">
-                        <th
-                          scope="col"
-                          className="w-[150px] rounded-l-lg bg-canvas px-3 py-2.5 font-semibold"
-                        >
-                          Room type
-                        </th>
-                        {nights.map((night, index) => (
-                          <th
-                            key={night}
-                            scope="col"
-                            className={cn(
-                              "bg-canvas px-2 py-2 text-center font-semibold",
-                              index === nights.length - 1 && "rounded-r-lg",
-                            )}
-                          >
-                            <span className="block text-[11px] font-normal">
-                              {weekday.format(parseKey(night))}
-                            </span>
-                            <span className="block text-[15px] font-bold text-ink">
-                              {parseKey(night).getDate()}
-                            </span>
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {calendar.data.map((row) => {
-                        const days = new Map(
-                          row.days.map((day) => [day.date, day]),
-                        );
-                        return (
-                          <tr key={row.offerId}>
+                <Paged rows={calendar.data}>
+                  {(pageRows) => (
+                    <div className="mt-4 overflow-x-auto">
+                      <table className="w-full min-w-[900px] table-fixed border-separate border-spacing-1 text-left text-[13px]">
+                        <thead>
+                          <tr className="text-xs text-ink-muted">
                             <th
-                              scope="row"
-                              className="border-b border-line px-3 py-2 font-bold text-ink"
+                              scope="col"
+                              className="w-[150px] rounded-l-lg bg-canvas px-3 py-2.5 font-semibold"
                             >
-                              {row.offerName}
+                              Room type
                             </th>
-                            {nights.map((night) => {
-                              const day = days.get(night);
-                              if (!day)
-                                return (
-                                  <td
-                                    key={night}
-                                    className="border-b border-line py-1.5 text-center text-ink-muted"
-                                  >
-                                    —
-                                  </td>
-                                );
-                              const special =
-                                day.source.kind === "SPECIAL_RATE";
-                              return (
-                                <td
-                                  key={night}
-                                  className="border-b border-line py-1.5"
-                                >
-                                  <Link
-                                    href={dayHref(routeKey, row.offerId, day)}
-                                    aria-label={`${row.offerName} · ${dayLabel(night)} · ${formatMoney(day.baseAmount, row.currency)} · ${sourceLabels[day.source.kind]}`}
-                                    className={cn(
-                                      "block rounded-lg px-1 py-2 text-center transition-colors",
-                                      special
-                                        ? "bg-brand-50 text-brand-600 hover:ring-1 hover:ring-brand-500"
-                                        : "bg-canvas text-ink hover:ring-1 hover:ring-line-strong",
-                                      focusRing,
-                                    )}
-                                  >
-                                    <span className="block text-[13px] font-bold">
-                                      {formatMoney(
-                                        day.baseAmount,
-                                        row.currency,
-                                      )}
-                                    </span>
-                                    <span
-                                      className={cn(
-                                        "block text-[11px]",
-                                        special
-                                          ? "text-brand-600"
-                                          : "text-ink-muted",
-                                      )}
-                                    >
-                                      {sourceLabels[day.source.kind]}
-                                    </span>
-                                    {day.promotion ? (
-                                      <span className="block text-[11px] font-semibold text-success">
-                                        {day.promotion.discountPercent}% ·{" "}
-                                        {formatMoney(day.amount, row.currency)}
-                                      </span>
-                                    ) : null}
-                                  </Link>
-                                </td>
-                              );
-                            })}
+                            {nights.map((night, index) => (
+                              <th
+                                key={night}
+                                scope="col"
+                                className={cn(
+                                  "bg-canvas px-2 py-2 text-center font-semibold",
+                                  index === nights.length - 1 && "rounded-r-lg",
+                                )}
+                              >
+                                <span className="block text-[11px] font-normal">
+                                  {weekday.format(parseKey(night))}
+                                </span>
+                                <span className="block text-[15px] font-bold text-ink">
+                                  {parseKey(night).getDate()}
+                                </span>
+                              </th>
+                            ))}
                           </tr>
-                        );
-                      })}
-                      {calendar.data.length === 0 ? (
-                        <tr>
-                          <td
-                            colSpan={nights.length + 1}
-                            className="px-3 py-6 text-center text-[13px] text-ink-muted"
-                          >
-                            No room types to show.
-                          </td>
-                        </tr>
-                      ) : null}
-                    </tbody>
-                  </table>
-                </div>
+                        </thead>
+                        <tbody>
+                          {pageRows.map((row) => {
+                            const days = new Map(
+                              row.days.map((day) => [day.date, day]),
+                            );
+                            return (
+                              <tr key={row.offerId}>
+                                <th
+                                  scope="row"
+                                  className="border-b border-line px-3 py-2 font-bold text-ink"
+                                >
+                                  {row.offerName}
+                                </th>
+                                {nights.map((night) => {
+                                  const day = days.get(night);
+                                  if (!day)
+                                    return (
+                                      <td
+                                        key={night}
+                                        className="border-b border-line py-1.5 text-center text-ink-muted"
+                                      >
+                                        —
+                                      </td>
+                                    );
+                                  const special =
+                                    day.source.kind === "SPECIAL_RATE";
+                                  return (
+                                    <td
+                                      key={night}
+                                      className="border-b border-line py-1.5"
+                                    >
+                                      <Link
+                                        href={dayHref(
+                                          routeKey,
+                                          row.offerId,
+                                          day,
+                                        )}
+                                        aria-label={`${row.offerName} · ${dayLabel(night)} · ${formatMoney(day.baseAmount, row.currency)} · ${sourceLabels[day.source.kind]}`}
+                                        className={cn(
+                                          "block rounded-lg px-1 py-2 text-center transition-colors",
+                                          special
+                                            ? "bg-brand-50 text-brand-600 hover:ring-1 hover:ring-brand-500"
+                                            : "bg-canvas text-ink hover:ring-1 hover:ring-line-strong",
+                                          focusRing,
+                                        )}
+                                      >
+                                        <span className="block text-[13px] font-bold">
+                                          {formatMoney(
+                                            day.baseAmount,
+                                            row.currency,
+                                          )}
+                                        </span>
+                                        <span
+                                          className={cn(
+                                            "block text-[11px]",
+                                            special
+                                              ? "text-brand-600"
+                                              : "text-ink-muted",
+                                          )}
+                                        >
+                                          {sourceLabels[day.source.kind]}
+                                        </span>
+                                        {day.promotion ? (
+                                          <span className="block text-[11px] font-semibold text-success">
+                                            {day.promotion.discountPercent}% ·{" "}
+                                            {formatMoney(
+                                              day.amount,
+                                              row.currency,
+                                            )}
+                                          </span>
+                                        ) : null}
+                                      </Link>
+                                    </td>
+                                  );
+                                })}
+                              </tr>
+                            );
+                          })}
+                          {calendar.data.length === 0 ? (
+                            <tr>
+                              <td
+                                colSpan={nights.length + 1}
+                                className="px-3 py-6 text-center text-[13px] text-ink-muted"
+                              >
+                                No room types to show.
+                              </td>
+                            </tr>
+                          ) : null}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </Paged>
               )}
 
               <div className="mt-3 flex flex-wrap gap-5 text-xs text-ink-muted">

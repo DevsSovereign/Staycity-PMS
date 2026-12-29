@@ -1,9 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ChevronRight, Percent, Search } from "lucide-react";
 import Link from "next/link";
+import { Paged } from "@/components/ui/paged";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import {
   rateKeys,
@@ -117,7 +118,8 @@ const statusOptions = [
   ),
 ];
 
-const pageSize = 20;
+const pageSize = 7;
+const searchPageSize = 100;
 
 function PromotionList() {
   const { propertyId, routeKey, can } = useWorkspace();
@@ -126,20 +128,21 @@ function PromotionList() {
   const [status, setStatus] = useState("all");
   const [page, setPage] = useState(1);
   const hrefs = promotionLinks(routeKey);
+  const term = search.trim().toLowerCase();
   const query = {
     page,
-    pageSize,
+    pageSize: term ? searchPageSize : pageSize,
     status: status === "all" ? undefined : (status as PromotionStatus),
   };
   const promotions = useQuery({
     queryKey: rateKeys.promotions(propertyId, query),
     queryFn: () => ratesApi.promotions(propertyId, query),
+    placeholderData: keepPreviousData,
   });
   const canWrite = can("inventory.write");
   const items = promotions.data?.items ?? [];
   const verifiedEmpty =
     status === "all" && promotions.data?.pagination.total === 0;
-  const term = search.trim().toLowerCase();
   const visible = items.filter(
     (item) =>
       !term ||
@@ -228,7 +231,10 @@ function PromotionList() {
                   id="promotion-search"
                   type="search"
                   value={search}
-                  onChange={(event) => setSearch(event.target.value)}
+                  onChange={(event) => {
+                    setSearch(event.target.value);
+                    setPage(1);
+                  }}
                   placeholder="Search by name or reference"
                   className="w-full bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-muted [&::-webkit-search-cancel-button]:hidden"
                 />
@@ -250,81 +256,89 @@ function PromotionList() {
               />
             </div>
           </div>
-          <div className="mt-5 overflow-x-auto">
-            <table className="w-full min-w-[760px] text-left text-[13px]">
-              <TableHead
-                columns={[
-                  "Promotion",
-                  "Eligible offers",
-                  "Booking window",
-                  "Discount",
-                  "Status",
-                  "Action",
-                ]}
-              />
-              <tbody>
-                {visible.map((promotion) => {
-                  const draft = promotion.status === "DRAFT";
-                  return (
-                    <tr key={promotion.id} className="border-b border-line">
-                      <td className={cn(cellClasses, "font-bold text-ink")}>
-                        {promotion.name}
-                      </td>
-                      <td className={cn(cellClasses, "text-ink")}>
-                        {names(
-                          promotion.offerIds ??
-                            promotion.offers?.map((item) => item.id) ??
-                            [],
-                          promotion,
-                        ).join(" + ")}
-                      </td>
-                      <td className={cn(cellClasses, "text-ink")}>
-                        {draft
-                          ? "Not published"
-                          : windowText(
-                              promotion.bookingStartDate,
-                              promotion.bookingEndDate,
-                            )}
-                      </td>
-                      <td className={cn(cellClasses, "text-ink")}>
-                        {Number(promotion.discountPercent)}%
-                      </td>
-                      <td className={cellClasses}>
-                        <PromotionStatusPill status={promotion.status} />
-                      </td>
-                      <td className={cellClasses}>
-                        <Link
-                          href={
-                            draft && canWrite
-                              ? hrefs.editDraft(promotion.id)
-                              : hrefs.detail(promotion.id)
-                          }
-                          aria-label={`${draft && canWrite ? "Edit" : "View"} ${promotion.name}`}
-                          className={linkClasses}
+          <Paged
+            rows={visible}
+            pageSize={pageSize}
+            resetKey={`${term}|${status}`}
+          >
+            {(pageRows) => (
+              <div className="mt-5 overflow-x-auto">
+                <table className="w-full min-w-[760px] text-left text-[13px]">
+                  <TableHead
+                    columns={[
+                      "Promotion",
+                      "Eligible offers",
+                      "Booking window",
+                      "Discount",
+                      "Status",
+                      "Action",
+                    ]}
+                  />
+                  <tbody>
+                    {pageRows.map((promotion) => {
+                      const draft = promotion.status === "DRAFT";
+                      return (
+                        <tr key={promotion.id} className="border-b border-line">
+                          <td className={cn(cellClasses, "font-bold text-ink")}>
+                            {promotion.name}
+                          </td>
+                          <td className={cn(cellClasses, "text-ink")}>
+                            {names(
+                              promotion.offerIds ??
+                                promotion.offers?.map((item) => item.id) ??
+                                [],
+                              promotion,
+                            ).join(" + ")}
+                          </td>
+                          <td className={cn(cellClasses, "text-ink")}>
+                            {draft
+                              ? "Not published"
+                              : windowText(
+                                  promotion.bookingStartDate,
+                                  promotion.bookingEndDate,
+                                )}
+                          </td>
+                          <td className={cn(cellClasses, "text-ink")}>
+                            {Number(promotion.discountPercent)}%
+                          </td>
+                          <td className={cellClasses}>
+                            <PromotionStatusPill status={promotion.status} />
+                          </td>
+                          <td className={cellClasses}>
+                            <Link
+                              href={
+                                draft && canWrite
+                                  ? hrefs.editDraft(promotion.id)
+                                  : hrefs.detail(promotion.id)
+                              }
+                              aria-label={`${draft && canWrite ? "Edit" : "View"} ${promotion.name}`}
+                              className={linkClasses}
+                            >
+                              {draft && canWrite ? "Edit" : "View"}
+                              <ChevronRight
+                                className="size-3.5"
+                                aria-hidden="true"
+                              />
+                            </Link>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {visible.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={6}
+                          className="px-3 py-10 text-center text-[13px] text-ink-muted"
                         >
-                          {draft && canWrite ? "Edit" : "View"}
-                          <ChevronRight
-                            className="size-3.5"
-                            aria-hidden="true"
-                          />
-                        </Link>
-                      </td>
-                    </tr>
-                  );
-                })}
-                {visible.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={6}
-                      className="px-3 py-10 text-center text-[13px] text-ink-muted"
-                    >
-                      No promotions match your search or filter.
-                    </td>
-                  </tr>
-                ) : null}
-              </tbody>
-            </table>
-          </div>
+                          No promotions match your search or filter.
+                        </td>
+                      </tr>
+                    ) : null}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Paged>
           {(promotions.data?.pagination.totalPages ?? 1) > 1 ? (
             <div className="mt-4 flex justify-end">
               <Pagination

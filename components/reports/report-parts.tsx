@@ -10,6 +10,7 @@ import {
   Info,
   type LucideIcon,
 } from "lucide-react";
+import { Paged } from "@/components/ui/paged";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { cn } from "@/lib/utils/cn";
 import { focusRing } from "../maintenance/maintenance-parts";
@@ -391,50 +392,58 @@ export function ReportTable<Row>({
   rows,
   rowKey,
   label,
+  resetKey,
 }: {
   columns: Column<Row>[];
   rows: Row[];
   rowKey: (row: Row) => string;
   label: string;
+  resetKey?: string;
 }) {
   return (
-    <div className="mt-4 overflow-x-auto">
-      <table
-        className="w-full min-w-[640px] text-left text-[13px]"
-        aria-label={label}
-      >
-        <thead>
-          <tr className="bg-[#f0f3f7] text-xs text-ink-muted">
-            {columns.map((column) => (
-              <th
-                key={column.label}
-                scope="col"
-                className="px-3 py-3 font-medium first:rounded-l-lg last:rounded-r-lg"
-              >
-                {column.label}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={rowKey(row)} className="border-b border-line">
-              {columns.map((column) => (
-                <td
-                  key={column.label}
-                  className={cn(
-                    "px-3 py-3",
-                    column.strong ? "font-semibold text-ink" : "text-ink-muted",
-                  )}
-                >
-                  {column.cell(row)}
-                </td>
+    <Paged rows={rows} resetKey={resetKey}>
+      {(pageRows) => (
+        <div className="mt-4 overflow-x-auto">
+          <table
+            className="w-full min-w-[640px] text-left text-[13px]"
+            aria-label={label}
+          >
+            <thead>
+              <tr className="bg-[#f0f3f7] text-xs text-ink-muted">
+                {columns.map((column) => (
+                  <th
+                    key={column.label}
+                    scope="col"
+                    className="px-3 py-3 font-medium first:rounded-l-lg last:rounded-r-lg"
+                  >
+                    {column.label}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {pageRows.map((row) => (
+                <tr key={rowKey(row)} className="border-b border-line">
+                  {columns.map((column) => (
+                    <td
+                      key={column.label}
+                      className={cn(
+                        "px-3 py-3",
+                        column.strong
+                          ? "font-semibold text-ink"
+                          : "text-ink-muted",
+                      )}
+                    >
+                      {column.cell(row)}
+                    </td>
+                  ))}
+                </tr>
               ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Paged>
   );
 }
 
