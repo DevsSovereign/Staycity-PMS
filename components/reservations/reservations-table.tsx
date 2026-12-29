@@ -7,7 +7,13 @@ import type { OfferOption, ReservationRecord } from "@/lib/api/reservations";
 import { useReservationHref } from "@/lib/hooks/use-reservation-href";
 import { useToday } from "@/lib/hooks/use-today";
 import { cn } from "@/lib/utils/cn";
-import { formatKey, nightsBetween, offerSummary, sourceLabel } from "./format";
+import {
+  formatKey,
+  formatMoney,
+  nightsBetween,
+  offerSummary,
+  sourceLabel,
+} from "./format";
 import { RowActions } from "./row-actions";
 import { StatusBadge } from "./status-badge";
 
@@ -30,6 +36,15 @@ type ReservationsTableProps = {
 };
 
 const cell = "px-4 py-3.5 whitespace-nowrap";
+
+function paymentStatus(reservation: ReservationRecord) {
+  const { totalAmount, paidAmount, balance } = reservation;
+  if (totalAmount === null && paidAmount === null && balance === null) {
+    return reservation.paymentTerm ? humanize(reservation.paymentTerm) : "—";
+  }
+  if ((balance ?? 0) <= 0) return "Paid";
+  return (paidAmount ?? 0) > 0 ? "Part paid" : "Unpaid";
+}
 const mutedCell = cn(cell, "text-ink-muted");
 const subText = "block text-[11px]";
 
@@ -67,7 +82,21 @@ export function ReservationsTable({
                 const arrivesToday =
                   reservation.status === "CONFIRMED" &&
                   reservation.checkInDate === today;
-                const roomCount = reservation.stays.length;
+                const roomCount =
+                  reservation.roomCount ?? reservation.stays.length;
+                const roomTypes =
+                  reservation.roomTypes.join(", ") ||
+                  offerSummary(reservation.stays, offers);
+                const nights =
+                  reservation.nights ??
+                  (reservation.checkInDate && reservation.checkOutDate
+                    ? nightsBetween(
+                        reservation.checkInDate,
+                        reservation.checkOutDate,
+                      )
+                    : null);
+                const balanceDue =
+                  reservation.balance !== null && reservation.balance > 0;
 
                 return (
                   <tr
@@ -90,7 +119,7 @@ export function ReservationsTable({
                       {reservation.leadGuestName}
                     </td>
                     <td className={cn(cell, "text-ink")}>
-                      {offerSummary(reservation.stays, offers) || "—"}
+                      {roomTypes || "—"}
                       {roomCount > 1 ? (
                         <span className={cn(subText, "text-ink-subtle")}>
                           {roomCount} rooms
@@ -113,21 +142,21 @@ export function ReservationsTable({
                     <td className={mutedCell}>
                       {formatKey(reservation.checkOutDate)}
                     </td>
-                    <td className={mutedCell}>
-                      {reservation.checkInDate && reservation.checkOutDate
-                        ? nightsBetween(
-                            reservation.checkInDate,
-                            reservation.checkOutDate,
-                          )
-                        : "—"}
-                    </td>
+                    <td className={mutedCell}>{nights ?? "—"}</td>
                     <td className={mutedCell}>
                       {sourceLabel(reservation.source, reservation.sourceLabel)}
                     </td>
                     <td className={mutedCell}>
-                      {reservation.paymentTerm
-                        ? humanize(reservation.paymentTerm)
-                        : "—"}
+                      {paymentStatus(reservation)}
+                      {balanceDue ? (
+                        <span className={cn(subText, "text-ink-subtle")}>
+                          Balance{" "}
+                          {formatMoney(
+                            reservation.balance,
+                            reservation.currency,
+                          )}
+                        </span>
+                      ) : null}
                     </td>
                     <td className={cell}>
                       <StatusBadge

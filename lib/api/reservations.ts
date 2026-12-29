@@ -42,8 +42,8 @@ export type ReservationRoomInput = {
   checkOutDate: DateKey;
   adults: number;
   children: number;
-  spaceId?: string | null;
-  nightlyRate?: number | null;
+  spaceId?: string;
+  nightlyRate?: number;
 };
 
 export type ReservationInput = {
@@ -550,6 +550,9 @@ export type ReservationRecord = {
   createdAt: Timestamp | null;
   checkInDate: DateKey | null;
   checkOutDate: DateKey | null;
+  nights: number | null;
+  roomCount: number | null;
+  roomTypes: string[];
   contactEditable: boolean | null;
   noShow: boolean;
   lateArrivalUntil: Timestamp | null;
@@ -616,6 +619,13 @@ export function readReservation(raw: unknown): ReservationRecord {
     checkInDate: dateKey(data.checkInDate) ?? checkIns[0] ?? null,
     checkOutDate:
       dateKey(data.checkOutDate) ?? checkOuts[checkOuts.length - 1] ?? null,
+    nights: amount(data.nights),
+    roomCount: typeof data.rooms === "number" ? data.rooms : null,
+    roomTypes: Array.isArray(data.roomTypes)
+      ? data.roomTypes.filter(
+          (name): name is string => typeof name === "string" && name !== "",
+        )
+      : [],
     contactEditable:
       typeof data.contactEditable === "boolean" ? data.contactEditable : null,
     noShow:
