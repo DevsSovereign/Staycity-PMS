@@ -18,6 +18,7 @@ import Link from "next/link";
 import { Calendar } from "@/components/ui/calendar";
 import { LoadError } from "@/components/ui/load-error";
 import { Menu } from "@/components/ui/menu";
+import { Paged } from "@/components/ui/paged";
 import { PageSpinner } from "@/components/ui/page-spinner";
 import { SelectMenu } from "@/components/ui/select-menu";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
@@ -226,45 +227,56 @@ function CalendarView({
   ) : calendar.isPending ? (
     <PageSpinner />
   ) : stays.length ? (
-    <div className="mt-4 overflow-x-auto rounded-lg border border-line">
-      <table className="w-full min-w-[640px] text-left text-[13px]">
-        <thead className="bg-brand-50/70">
-          <tr>
-            {["Guest", "Room type", "Reference", "Stay", "Nights"].map(
-              (column) => (
-                <th
-                  key={column}
-                  scope="col"
-                  className="h-10 px-4 text-xs font-semibold text-ink-muted"
-                >
-                  {column}
-                </th>
-              ),
-            )}
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-line">
-          {stays.map((stay) => (
-            <tr key={stay.stayId}>
-              <td className="h-12 px-4 font-semibold text-ink">
-                <Link
-                  href={`/properties/${propertyId}/reservations/${stay.reservationId}`}
-                  className={cn("rounded hover:text-brand-600", focusRing)}
-                >
-                  {stay.guestName}
-                </Link>
-              </td>
-              <td className="px-4 text-ink-muted">{stay.offerName}</td>
-              <td className="px-4 text-ink-muted">{stay.reference}</td>
-              <td className="px-4 text-ink-muted">
-                {stayRange(stay.from, stay.until)}
-              </td>
-              <td className="px-4 text-ink-muted">{stay.nights}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <Paged rows={stays}>
+      {(pageRows) => (
+        <div className="mt-4 overflow-x-auto rounded-lg border border-line">
+          <table className="w-full min-w-[640px] text-left text-[13px]">
+            <thead className="bg-brand-50/70">
+              <tr>
+                {["Guest", "Room type", "Reference", "Stay", "Nights"].map(
+                  (column) => (
+                    <th
+                      key={column}
+                      scope="col"
+                      className="h-10 px-4 text-xs font-semibold text-ink-muted"
+                    >
+                      {column}
+                    </th>
+                  ),
+                )}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line">
+              {pageRows.map((stay) => (
+                <tr key={stay.stayId}>
+                  <td className="h-12 px-4 font-semibold text-ink">
+                    {workspace.can("reservations.read") ? (
+                      <Link
+                        href={`/properties/${propertyId}/reservations/${stay.reservationId}`}
+                        className={cn(
+                          "rounded hover:text-brand-600",
+                          focusRing,
+                        )}
+                      >
+                        {stay.guestName}
+                      </Link>
+                    ) : (
+                      stay.guestName
+                    )}
+                  </td>
+                  <td className="px-4 text-ink-muted">{stay.offerName}</td>
+                  <td className="px-4 text-ink-muted">{stay.reference}</td>
+                  <td className="px-4 text-ink-muted">
+                    {stayRange(stay.from, stay.until)}
+                  </td>
+                  <td className="px-4 text-ink-muted">{stay.nights}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Paged>
   ) : (
     <EmptyLine>No existing bookings recorded</EmptyLine>
   );
@@ -500,120 +512,126 @@ function CalendarView({
                   : "No availability for this room type"}
               </EmptyLine>
             ) : (
-              <div className="mt-4 overflow-x-auto">
-                <table className="w-full min-w-[820px] border-separate border-spacing-x-1.5 border-spacing-y-0 text-[13px]">
-                  <thead>
-                    <tr>
-                      <th
-                        scope="col"
-                        className="h-14 w-[200px] rounded-l-lg bg-brand-50/80 px-3 text-left text-xs font-semibold text-ink"
-                      >
-                        Room type
-                      </th>
-                      {days.map((day, index) => (
-                        <th
-                          key={toDateKey(day)}
-                          scope="col"
-                          className={cn(
-                            "h-14 bg-brand-50/80 text-center",
-                            index === days.length - 1 && "rounded-r-lg",
-                            toDateKey(day) === today && "text-brand-600",
-                          )}
-                        >
-                          <span className="block text-[11px] font-semibold text-ink-muted">
-                            {weekday.format(day)}
-                          </span>
-                          <span className="block text-sm font-bold text-ink">
-                            {String(day.getDate()).padStart(2, "0")}
-                          </span>
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {rows.map((row) => {
-                      const registered = row.days[0]?.registered ?? 0;
-                      const approved = approvedOf(row.offerId);
-                      const offer = offerOf(row.offerId);
-                      const name = offer ? offerName(offer) : row.offerName;
-                      return (
-                        <tr key={row.offerId}>
+              <Paged rows={rows} resetKey={typeFilter}>
+                {(pageRows) => (
+                  <div className="mt-4 overflow-x-auto">
+                    <table className="w-full min-w-[820px] border-separate border-spacing-x-1.5 border-spacing-y-0 text-[13px]">
+                      <thead>
+                        <tr>
                           <th
-                            scope="row"
-                            className="border-b border-line px-3 py-2 text-left font-normal"
+                            scope="col"
+                            className="h-14 w-[200px] rounded-l-lg bg-brand-50/80 px-3 text-left text-xs font-semibold text-ink"
                           >
-                            <span className="flex items-center gap-3">
-                              <RoomTypePhoto
-                                name={name}
-                                src={offer ? offerImages(offer)[0]?.url : null}
-                                sizes="48px"
-                                className="h-9 w-11 shrink-0 rounded-md"
-                              />
-                              <span>
-                                <span className="block text-[13px] font-semibold text-ink">
-                                  {name}
-                                </span>
-                                <span className="block text-[11px] text-ink-muted">
-                                  {approved === null
-                                    ? `${registered} registered`
-                                    : `${Math.min(registered, approved)} of ${approved} registered`}
-                                </span>
-                              </span>
-                            </span>
+                            Room type
                           </th>
-                          {days.map((day) => {
-                            const night = toDateKey(day);
-                            const cell = row.days.find(
-                              (item) => item.date === night,
-                            );
-                            const blocked = cell?.blocked ?? 0;
-                            const free = cell?.sellable ?? 0;
-                            return (
-                              <td
-                                key={night}
-                                className="border-b border-line py-1.5"
-                              >
-                                <div
-                                  className={cn(
-                                    "flex h-12 flex-col items-center justify-center rounded-lg",
-                                    !cell || !cell.registered
-                                      ? "bg-[#f2f4f7] text-ink-muted"
-                                      : blocked
-                                        ? "bg-[#fef3e6] text-[#b25e09]"
-                                        : free === 0
-                                          ? "bg-[#fdecec] text-danger"
-                                          : "bg-success-50 text-success",
-                                  )}
-                                  aria-label={
-                                    !cell
-                                      ? `${name}, ${formatDayKey(night)}: unavailable`
-                                      : cell.registered
-                                        ? `${name}, ${formatDayKey(night)}: ${free} remaining${blocked ? `, ${blocked} blocked` : ""}`
-                                        : `${name}, ${formatDayKey(night)}: no rooms registered`
-                                  }
-                                >
-                                  <span className="text-base leading-none font-bold">
-                                    {cell && cell.registered ? free : "—"}
-                                  </span>
-                                  {blocked ? (
-                                    <span className="mt-1 flex items-center gap-1 text-[10px] font-semibold">
-                                      <Lock
-                                        className="size-2.5"
-                                        strokeWidth={2.25}
-                                      />
-                                      {blocked} blocked
-                                    </span>
-                                  ) : null}
-                                </div>
-                              </td>
-                            );
-                          })}
+                          {days.map((day, index) => (
+                            <th
+                              key={toDateKey(day)}
+                              scope="col"
+                              className={cn(
+                                "h-14 bg-brand-50/80 text-center",
+                                index === days.length - 1 && "rounded-r-lg",
+                                toDateKey(day) === today && "text-brand-600",
+                              )}
+                            >
+                              <span className="block text-[11px] font-semibold text-ink-muted">
+                                {weekday.format(day)}
+                              </span>
+                              <span className="block text-sm font-bold text-ink">
+                                {String(day.getDate()).padStart(2, "0")}
+                              </span>
+                            </th>
+                          ))}
                         </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                      </thead>
+                      <tbody>
+                        {pageRows.map((row) => {
+                          const registered = row.days[0]?.registered ?? 0;
+                          const approved = approvedOf(row.offerId);
+                          const offer = offerOf(row.offerId);
+                          const name = offer ? offerName(offer) : row.offerName;
+                          return (
+                            <tr key={row.offerId}>
+                              <th
+                                scope="row"
+                                className="border-b border-line px-3 py-2 text-left font-normal"
+                              >
+                                <span className="flex items-center gap-3">
+                                  <RoomTypePhoto
+                                    name={name}
+                                    src={
+                                      offer ? offerImages(offer)[0]?.url : null
+                                    }
+                                    sizes="48px"
+                                    className="h-9 w-11 shrink-0 rounded-md"
+                                  />
+                                  <span>
+                                    <span className="block text-[13px] font-semibold text-ink">
+                                      {name}
+                                    </span>
+                                    <span className="block text-[11px] text-ink-muted">
+                                      {approved === null
+                                        ? `${registered} registered`
+                                        : `${Math.min(registered, approved)} of ${approved} registered`}
+                                    </span>
+                                  </span>
+                                </span>
+                              </th>
+                              {days.map((day) => {
+                                const night = toDateKey(day);
+                                const cell = row.days.find(
+                                  (item) => item.date === night,
+                                );
+                                const blocked = cell?.blocked ?? 0;
+                                const free = cell?.sellable ?? 0;
+                                return (
+                                  <td
+                                    key={night}
+                                    className="border-b border-line py-1.5"
+                                  >
+                                    <div
+                                      className={cn(
+                                        "flex h-12 flex-col items-center justify-center rounded-lg",
+                                        !cell || !cell.registered
+                                          ? "bg-[#f2f4f7] text-ink-muted"
+                                          : blocked
+                                            ? "bg-[#fef3e6] text-[#b25e09]"
+                                            : free === 0
+                                              ? "bg-[#fdecec] text-danger"
+                                              : "bg-success-50 text-success",
+                                      )}
+                                      aria-label={
+                                        !cell
+                                          ? `${name}, ${formatDayKey(night)}: unavailable`
+                                          : cell.registered
+                                            ? `${name}, ${formatDayKey(night)}: ${free} remaining${blocked ? `, ${blocked} blocked` : ""}`
+                                            : `${name}, ${formatDayKey(night)}: no rooms registered`
+                                      }
+                                    >
+                                      <span className="text-base leading-none font-bold">
+                                        {cell && cell.registered ? free : "—"}
+                                      </span>
+                                      {blocked ? (
+                                        <span className="mt-1 flex items-center gap-1 text-[10px] font-semibold">
+                                          <Lock
+                                            className="size-2.5"
+                                            strokeWidth={2.25}
+                                          />
+                                          {blocked} blocked
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                  </td>
+                                );
+                              })}
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </Paged>
             )}
 
             {inventory ? (
@@ -625,7 +643,7 @@ function CalendarView({
                   </span>
                   Only registered rooms count toward nightly availability.
                 </p>
-                {inventory.remaining > 0 ? (
+                {inventory.remaining > 0 && workspace.can("inventory.write") ? (
                   <Link href={roomsHref} className={linkClasses}>
                     Continue registration
                     <ArrowRight className="size-4" />
@@ -825,7 +843,7 @@ function CalendarView({
             setTab("reservations");
           }}
           onReviewBlocks={reviewBlocks}
-          onBlockDates={() => setModal(canBlock ? "block" : null)}
+          onBlockDates={canBlock ? () => setModal("block") : undefined}
         />
       ) : null}
     </div>

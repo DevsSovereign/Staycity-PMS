@@ -11,6 +11,7 @@ import {
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { humanize } from "@/lib/api/labels";
 import { displayValue, listOf, text } from "@/lib/api/settings";
+import { requiredPermissions } from "@/lib/navigation/route-access";
 import { cn } from "@/lib/utils/cn";
 import { focusRing } from "../maintenance/maintenance-parts";
 import {
@@ -146,36 +147,38 @@ export function CommercialPolicies() {
           description="Use the existing owning workflows. No second price or fee calculator."
         />
         <ul className="mt-3 flex flex-col gap-1.5">
-          {workflows.map((item) => (
-            <li key={item.title}>
-              <Link
-                href={`/properties/${routeKey}/${item.href}`}
-                className={cn(
-                  "flex items-center gap-3 rounded-lg bg-[#f0f3f7] px-3 py-2 transition-colors hover:bg-brand-50",
-                  focusRing,
-                )}
-              >
-                <item.icon
-                  className="size-5 shrink-0 text-brand-500"
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                />
-                <span className="min-w-0 flex-1">
-                  <span className="block text-[13px] font-semibold text-ink">
-                    {item.title}
+          {workflows
+            .filter((item) => requiredPermissions(item.href).every(can))
+            .map((item) => (
+              <li key={item.title}>
+                <Link
+                  href={`/properties/${routeKey}/${item.href}`}
+                  className={cn(
+                    "flex items-center gap-3 rounded-lg bg-[#f0f3f7] px-3 py-2 transition-colors hover:bg-brand-50",
+                    focusRing,
+                  )}
+                >
+                  <item.icon
+                    className="size-5 shrink-0 text-brand-500"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[13px] font-semibold text-ink">
+                      {item.title}
+                    </span>
+                    <span className="block text-xs text-ink-muted">
+                      {item.description}
+                    </span>
                   </span>
-                  <span className="block text-xs text-ink-muted">
-                    {item.description}
-                  </span>
-                </span>
-                <ChevronRight
-                  className="size-4 shrink-0 text-brand-600"
-                  strokeWidth={2.25}
-                  aria-hidden="true"
-                />
-              </Link>
-            </li>
-          ))}
+                  <ChevronRight
+                    className="size-4 shrink-0 text-brand-600"
+                    strokeWidth={2.25}
+                    aria-hidden="true"
+                  />
+                </Link>
+              </li>
+            ))}
         </ul>
       </SettingsCard>
     </SettingsPage>

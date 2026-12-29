@@ -300,12 +300,14 @@ function ProfileContent({ settings }: { settings: PropertySettings }) {
               Operational contact information is not your sign-in identity or a
               new direct guest messaging channel.
             </p>
-            <SettingsLink
-              href={`/properties/${routeKey}/rooms`}
-              className="mt-4"
-            >
-              Manage listing content
-            </SettingsLink>
+            {can("inventory.read") ? (
+              <SettingsLink
+                href={`/properties/${routeKey}/rooms`}
+                className="mt-4"
+              >
+                Manage listing content
+              </SettingsLink>
+            ) : null}
           </SettingsCard>
         </div>
 

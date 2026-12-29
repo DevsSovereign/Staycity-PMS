@@ -10,6 +10,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import Link from "next/link";
+import { Paged } from "@/components/ui/paged";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { inventoryApi } from "@/lib/api/inventory";
 import type { OpeningRate, OpeningRates } from "@/lib/api/rates";
@@ -26,7 +27,8 @@ import {
   useOpeningRates,
   useRefreshPricing,
 } from "./pricing-parts";
-import { ConfirmRateModal, ProposeRateModal } from "./rate-modals";
+import { ConfirmRateModal, SetRateModal } from "./rate-modals";
+import { GuestTermsCard } from "./guest-terms";
 import { BackToOverview, RoomTypePhoto, outlineButton } from "./room-parts";
 
 export type RateStatus =
@@ -35,7 +37,7 @@ export type RateStatus =
 const statusLabels: Record<RateStatus, string> = {
   needs: "Needs confirmation",
   confirmed: "Confirmed",
-  pending: "Pending review",
+  pending: "Proposal pending",
   returned: "Returned for correction",
   rejected: "Rejected",
   approved: "Approved · scheduled",
@@ -86,8 +88,12 @@ export function rateStatus(
   rate: OpeningRate,
   rates?: OpeningRates,
 ): RateStatus {
-  if (rate.pendingProposal) return proposalStatus(rate.pendingProposal.status);
-  return isRateConfirmed(rate, rates) ? "confirmed" : "needs";
+  const proposal = rate.pendingProposal
+    ? proposalStatus(rate.pendingProposal.status)
+    : null;
+  if (isRateConfirmed(rate, rates))
+    return proposal === "approved" ? "approved" : "confirmed";
+  return proposal ?? "needs";
 }
 
 export function comingSoon(title: string) {
@@ -270,137 +276,148 @@ export function RatesRestrictions() {
               </div>
             </section>
             <FormAlert error={confirmAll.error} className="mt-3" />
+            <GuestTermsCard currency={data.currency} />
 
             <section className="mt-5 rounded-xl border border-line bg-surface p-4 sm:p-5">
               <h2 className="text-xl font-bold text-ink">Room type pricing</h2>
               <p className="mt-0.5 text-xs text-ink-muted">
                 Base rates in {data.currency} per night
               </p>
-              <div className="mt-4 overflow-x-auto">
-                <table className="w-full min-w-[720px] text-left text-[13px]">
-                  <thead>
-                    <tr className="bg-canvas text-xs font-semibold text-ink-muted">
-                      <th
-                        scope="col"
-                        className="rounded-l-lg px-3 py-2.5 font-semibold"
-                      >
-                        Room type
-                      </th>
-                      <th scope="col" className="px-3 py-2.5 font-semibold">
-                        Verified base rate
-                      </th>
-                      <th scope="col" className="px-3 py-2.5 font-semibold">
-                        Minimum stay
-                      </th>
-                      <th scope="col" className="px-3 py-2.5 font-semibold">
-                        Rate status
-                      </th>
-                      <th
-                        scope="col"
-                        className="rounded-r-lg px-3 py-2.5 font-semibold"
-                      >
-                        Action
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {rows.map(({ rate, status, approved }) => {
-                      const minStay = rate.bookingRules?.minStayNights;
-                      const proposal = rate.pendingProposal;
-                      return (
-                        <tr
-                          key={rate.offerId}
-                          className="border-b border-line last:border-b-0"
-                        >
-                          <td className="px-3 py-2.5">
-                            <div className="flex items-center gap-3">
-                              <RoomTypePhoto
-                                name={openingName(rate)}
-                                sizes="56px"
-                                className="h-[30px] w-[42px] shrink-0 rounded-md"
-                              />
-                              <div className="min-w-0">
-                                <p className="font-semibold text-ink">
-                                  {openingName(rate)}
-                                </p>
-                                {approved !== null ? (
-                                  <p className="text-[11px] text-ink-muted">
-                                    {approved} approved rooms
+              <Paged rows={rows}>
+                {(pageRows) => (
+                  <div className="mt-4 overflow-x-auto">
+                    <table className="w-full min-w-[720px] text-left text-[13px]">
+                      <thead>
+                        <tr className="bg-canvas text-xs font-semibold text-ink-muted">
+                          <th
+                            scope="col"
+                            className="rounded-l-lg px-3 py-2.5 font-semibold"
+                          >
+                            Room type
+                          </th>
+                          <th scope="col" className="px-3 py-2.5 font-semibold">
+                            Verified base rate
+                          </th>
+                          <th scope="col" className="px-3 py-2.5 font-semibold">
+                            Minimum stay
+                          </th>
+                          <th scope="col" className="px-3 py-2.5 font-semibold">
+                            Rate status
+                          </th>
+                          <th
+                            scope="col"
+                            className="rounded-r-lg px-3 py-2.5 font-semibold"
+                          >
+                            Action
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {pageRows.map(({ rate, status, approved }) => {
+                          const minStay = rate.bookingRules?.minStayNights;
+                          const proposal = rate.pendingProposal;
+                          return (
+                            <tr
+                              key={rate.offerId}
+                              className="border-b border-line last:border-b-0"
+                            >
+                              <td className="px-3 py-2.5">
+                                <div className="flex items-center gap-3">
+                                  <RoomTypePhoto
+                                    name={openingName(rate)}
+                                    sizes="56px"
+                                    className="h-[30px] w-[42px] shrink-0 rounded-md"
+                                  />
+                                  <div className="min-w-0">
+                                    <p className="font-semibold text-ink">
+                                      {openingName(rate)}
+                                    </p>
+                                    {approved !== null ? (
+                                      <p className="text-[11px] text-ink-muted">
+                                        {approved} approved rooms
+                                      </p>
+                                    ) : null}
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="px-3 py-2.5 font-bold text-ink">
+                                {formatMoney(rate.nightlyRate, rate.currency)}
+                              </td>
+                              <td
+                                className={cn(
+                                  "px-3 py-2.5",
+                                  minStay ? "text-ink" : "text-ink-muted",
+                                )}
+                              >
+                                {minStay ? nightsWord(minStay) : "To confirm"}
+                              </td>
+                              <td className="px-3 py-2.5">
+                                <RateStatusPill status={status} />
+                                {proposal && status !== "confirmed" ? (
+                                  <p className="mt-1 text-[11px] text-ink-muted">
+                                    {formatMoney(
+                                      proposal.nightlyRate,
+                                      rate.currency,
+                                    )}{" "}
+                                    {status === "approved"
+                                      ? "approved"
+                                      : "proposed"}
                                   </p>
                                 ) : null}
-                              </div>
-                            </div>
-                          </td>
-                          <td className="px-3 py-2.5 font-bold text-ink">
-                            {formatMoney(rate.nightlyRate, rate.currency)}
-                          </td>
-                          <td
-                            className={cn(
-                              "px-3 py-2.5",
-                              minStay ? "text-ink" : "text-ink-muted",
-                            )}
-                          >
-                            {minStay ? nightsWord(minStay) : "To confirm"}
-                          </td>
-                          <td className="px-3 py-2.5">
-                            <RateStatusPill status={status} />
-                            {proposal && status !== "confirmed" ? (
-                              <p className="mt-1 text-[11px] text-ink-muted">
-                                {formatMoney(
-                                  proposal.nightlyRate,
-                                  rate.currency,
-                                )}{" "}
-                                {status === "approved"
-                                  ? "approved"
-                                  : "proposed"}
-                              </p>
-                            ) : null}
-                          </td>
-                          <td className="px-3 py-2.5">
-                            {status === "needs" ? (
-                              <button
-                                type="button"
-                                disabled={!canWrite}
-                                onClick={() =>
-                                  setModal({ kind: "confirm", rate })
-                                }
-                                className={actionClasses}
-                              >
-                                Review rate
-                              </button>
-                            ) : status === "confirmed" ? (
-                              <button
-                                type="button"
-                                onClick={() => setModal({ kind: "view", rate })}
-                                className={actionClasses}
-                              >
-                                View rate
-                              </button>
-                            ) : (
-                              <Link
-                                href={`/properties/${routeKey}/rooms/rates/${rate.offerId}`}
-                                className={actionClasses}
-                              >
-                                View proposal
-                              </Link>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                    {rows.length === 0 ? (
-                      <tr>
-                        <td
-                          colSpan={5}
-                          className="px-3 py-6 text-center text-[13px] text-ink-muted"
-                        >
-                          No room types to price yet.
-                        </td>
-                      </tr>
-                    ) : null}
-                  </tbody>
-                </table>
-              </div>
+                              </td>
+                              <td className="px-3 py-2.5">
+                                {status === "needs" ||
+                                status === "pending" ||
+                                status === "returned" ||
+                                status === "rejected" ? (
+                                  canWrite ? (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setModal({ kind: "confirm", rate })
+                                      }
+                                      className={actionClasses}
+                                    >
+                                      Review rate
+                                    </button>
+                                  ) : null
+                                ) : status === "confirmed" ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setModal({ kind: "view", rate })
+                                    }
+                                    className={actionClasses}
+                                  >
+                                    View rate
+                                  </button>
+                                ) : (
+                                  <Link
+                                    href={`/properties/${routeKey}/rooms/rates/${rate.offerId}`}
+                                    className={actionClasses}
+                                  >
+                                    View proposal
+                                  </Link>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {rows.length === 0 ? (
+                          <tr>
+                            <td
+                              colSpan={5}
+                              className="px-3 py-6 text-center text-[13px] text-ink-muted"
+                            >
+                              No room types to price yet.
+                            </td>
+                          </tr>
+                        ) : null}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </Paged>
             </section>
 
             <div className="mt-5 grid gap-4 md:grid-cols-2">
@@ -423,7 +440,7 @@ export function RatesRestrictions() {
             </div>
 
             {modal?.kind === "propose" ? (
-              <ProposeRateModal
+              <SetRateModal
                 rate={modal.rate}
                 approved={
                   rows.find((row) => row.rate.offerId === modal.rate.offerId)

@@ -53,7 +53,7 @@ type Range =
   | { kind: "today" | "yesterday" | "7" | "30" | "all" }
   | { kind: "custom"; start: string; end: string };
 
-const pageSize = 20;
+const pageSize = 7;
 
 function rangeQuery(range: Range, today: string): DateRange {
   switch (range.kind) {
@@ -371,12 +371,15 @@ function ActivityDetails({
   hrefs: ReturnType<typeof deskHrefs>;
   onClose: () => void;
 }) {
+  const { can } = useWorkspace();
   const type = entry.relatedRecordType ?? "";
   const id = entry.relatedRecordId ?? "";
   const link = !id
     ? null
     : type === "RESERVATION"
-      ? { label: "View reservation", href: hrefs.reservation(id) }
+      ? !can("reservations.read")
+        ? null
+        : { label: "View reservation", href: hrefs.reservation(id) }
       : type === "ROOM_STAY" || type === "STAY"
         ? { label: "View stay", href: hrefs.stay(id) }
         : null;

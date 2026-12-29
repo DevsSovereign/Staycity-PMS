@@ -23,6 +23,7 @@ import {
   useOffers,
   useSetupProgress,
 } from "@/lib/rooms/inventory";
+import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
 import { FormAlert } from "../ui/form-alert";
 import { LoadError } from "../ui/load-error";
@@ -135,6 +136,12 @@ export function RegisterAdditionalRooms({
     onSuccess: async (_, identifiers) => {
       op.settle();
       await refresh();
+      toast({
+        title:
+          identifiers.length === 1
+            ? "Room registered"
+            : `${identifiers.length} rooms registered`,
+      });
       router.push(
         `${roomsHref}/registered?type=${typeId}&rooms=${encodeURIComponent(identifiers.join(","))}`,
       );
@@ -406,6 +413,7 @@ export function RegisterAdditionalRooms({
 }
 
 export function RoomsRegistered({ propertyId }: { propertyId: string }) {
+  const { can } = useWorkspace();
   const searchParams = useSearchParams();
   const typeId = searchParams.get("type") ?? "";
   const names = (searchParams.get("rooms") ?? "")
@@ -478,12 +486,14 @@ export function RoomsRegistered({ propertyId }: { propertyId: string }) {
             {typeName}.
           </p>
         </div>
-        <Link
-          href={`/properties/${propertyId}/housekeeping`}
-          className={cn(primaryButton, "h-10 px-4 text-[13px]")}
-        >
-          Go to Housekeeping
-        </Link>
+        {can("housekeeping.read") ? (
+          <Link
+            href={`/properties/${propertyId}/housekeeping`}
+            className={cn(primaryButton, "h-10 px-4 text-[13px]")}
+          >
+            Go to Housekeeping
+          </Link>
+        ) : null}
       </header>
 
       <div className="mt-5 grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_380px]">

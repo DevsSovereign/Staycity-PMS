@@ -32,7 +32,7 @@ import {
   type NotificationView,
 } from "./notification-parts";
 
-const pageSize = 10;
+const pageSize = 7;
 
 function NotificationRow({
   item,
@@ -86,7 +86,7 @@ function NotificationRow({
 }
 
 export function NotificationsPage() {
-  const { propertyId, routeKey } = useWorkspace();
+  const { propertyId, routeKey, can } = useWorkspace();
   const [tab, setTab] = useState<NotificationTabId>("all");
   const [category, setCategory] = useState("all");
   const [page, setPage] = useState(1);
@@ -133,7 +133,7 @@ export function NotificationsPage() {
     unreadQuery.data?.pagination.total ??
     0;
   const items = (listQuery.data?.items ?? []).map((item) =>
-    toNotificationView(item, routeKey),
+    toNotificationView(item, routeKey, can),
   );
   const total = listQuery.data?.pagination.total ?? items.length;
   const pageCount = Math.max(1, listQuery.data?.pagination.totalPages ?? 1);

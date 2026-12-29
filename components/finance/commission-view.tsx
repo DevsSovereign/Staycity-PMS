@@ -256,7 +256,7 @@ function CommissionDrawer({
   commissionId: string;
   onClose: () => void;
 }) {
-  const { propertyId, routeKey } = useWorkspace();
+  const { propertyId, routeKey, can } = useWorkspace();
   const detail = useQuery({
     queryKey: financeKeys.detail(propertyId, "commission", commissionId),
     queryFn: () => financeApi.commissionRecord(propertyId, commissionId),
@@ -291,7 +291,7 @@ function CommissionDrawer({
           >
             Close
           </button>
-          {record?.reservationId ? (
+          {record?.reservationId && can("reservations.read") ? (
             <Link
               href={`/properties/${routeKey}/reservations/${record.reservationId}`}
               className={buttonClasses({

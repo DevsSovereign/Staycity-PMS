@@ -31,6 +31,7 @@ import {
   type AssignableRole,
   type StaffGrant,
 } from "@/lib/api/staff";
+import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
 
 function EditFrame({
@@ -158,6 +159,10 @@ function EditStaffForm({
       setConfirmOpen(false);
       void queryClient.invalidateQueries({
         queryKey: staffKeys.all(propertyId),
+      });
+      toast({
+        title: "Staff access updated",
+        description: `${member.fullName}'s changes were saved.`,
       });
       router.push(detailsHref);
     },

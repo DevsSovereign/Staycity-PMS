@@ -29,7 +29,7 @@ const recordTabs = [
 
 type RecordTabId = (typeof recordTabs)[number]["id"];
 
-const pageSize = 20;
+const pageSize = 7;
 
 const cell = "px-3 py-3.5 whitespace-nowrap";
 const subText = "mt-0.5 block text-[11px] font-normal text-ink-muted";

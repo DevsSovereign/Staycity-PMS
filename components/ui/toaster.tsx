@@ -1,6 +1,6 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import {
   CircleAlert,
   CircleCheck,
@@ -30,11 +30,44 @@ export function Toaster() {
     getServerToasts,
   );
 
+  const ref = useRef<HTMLDivElement>(null);
+  const newest = toasts.at(-1)?.id;
+
+  useEffect(() => {
+    const region = ref.current;
+    if (!region) return;
+    if (!region.matches(":popover-open")) region.showPopover();
+    if (newest === undefined) return;
+
+    const raise = () => {
+      if (!document.querySelector("dialog:modal")) return;
+      region.hidePopover();
+      region.showPopover();
+    };
+    raise();
+    const observer = new MutationObserver((changes) => {
+      if (
+        changes.some(
+          ({ target }) => target instanceof HTMLDialogElement && target.open,
+        )
+      )
+        raise();
+    });
+    observer.observe(document.body, {
+      attributes: true,
+      attributeFilter: ["open"],
+      subtree: true,
+    });
+    return () => observer.disconnect();
+  }, [newest]);
+
   return (
     <div
+      ref={ref}
+      popover="manual"
       role="region"
       aria-label="Notifications"
-      className="pointer-events-none fixed inset-x-4 bottom-4 z-50 flex flex-col items-end gap-2 sm:inset-x-auto sm:right-6 sm:bottom-6"
+      className="pointer-events-none fixed inset-x-4 top-[68px] bottom-auto z-[60] m-0 flex h-auto w-auto flex-col items-end gap-2 overflow-visible border-0 bg-transparent p-0 sm:right-6 sm:left-auto"
     >
       <ol
         aria-live="polite"

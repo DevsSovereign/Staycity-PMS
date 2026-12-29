@@ -329,6 +329,7 @@ function ArrivalsView({
           key="m"
           group={group}
           href={hrefs.reservation(group.reservationId)}
+          canView={can("reservations.read")}
           canReserve={can("reservations.write")}
           onLate={() => setModal({ kind: "late", row: group.rows[0] })}
           onNoShow={() => setModal({ kind: "no-show", row: group.rows[0] })}
@@ -579,17 +580,20 @@ function ArrivalsView({
 function RowMenu({
   group,
   href,
+  canView,
   canReserve,
   onLate,
   onNoShow,
 }: {
   group: ReservationGroup;
   href: string;
+  canView: boolean;
   canReserve: boolean;
   onLate: () => void;
   onNoShow: () => void;
 }) {
   const pending = group.rows.every((row) => !isDone(row.status));
+  if (!canView && !(pending && canReserve)) return null;
   return (
     <Menu
       align="end"
@@ -604,14 +608,16 @@ function RowMenu({
     >
       {(close) => (
         <>
-          <Link
-            href={href}
-            role="menuitem"
-            onClick={close}
-            className={menuItemClasses}
-          >
-            View reservation
-          </Link>
+          {canView ? (
+            <Link
+              href={href}
+              role="menuitem"
+              onClick={close}
+              className={menuItemClasses}
+            >
+              View reservation
+            </Link>
+          ) : null}
           {pending && canReserve ? (
             <>
               <button

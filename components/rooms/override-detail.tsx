@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowRight, CalendarDays } from "lucide-react";
+import { Paged } from "@/components/ui/paged";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import type { Restriction } from "@/lib/api/inventory";
 import { humanize } from "@/lib/api/labels";
@@ -86,17 +87,21 @@ function ActivityList({ restriction }: { restriction: Restriction }) {
       </p>
     );
   return (
-    <ol className="divide-y divide-line border-t border-line">
-      {activity.data.items.map((item) => (
-        <li key={item.id} className="py-3">
-          <p className="text-[13px] font-semibold text-ink">{item.title}</p>
-          <p className="mt-0.5 text-xs text-ink-muted">
-            {item.actorName ? `${item.actorName} · ` : ""}
-            {longStamp(item.occurredAt)}
-          </p>
-        </li>
-      ))}
-    </ol>
+    <Paged rows={activity.data.items}>
+      {(pageRows) => (
+        <ol className="divide-y divide-line border-t border-line">
+          {pageRows.map((item) => (
+            <li key={item.id} className="py-3">
+              <p className="text-[13px] font-semibold text-ink">{item.title}</p>
+              <p className="mt-0.5 text-xs text-ink-muted">
+                {item.actorName ? `${item.actorName} · ` : ""}
+                {longStamp(item.occurredAt)}
+              </p>
+            </li>
+          ))}
+        </ol>
+      )}
+    </Paged>
   );
 }
 

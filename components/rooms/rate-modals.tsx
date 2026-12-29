@@ -193,7 +193,7 @@ export function ConfirmRateModal({
       <ModalFooter className="items-center">
         {canWrite ? (
           <button type="button" onClick={onPropose} className={footerLink}>
-            Propose a different rate
+            Set a different rate
           </button>
         ) : null}
         {viewing ? (
@@ -286,39 +286,43 @@ function ReadOnlyMoney({
   );
 }
 
-type ProposeRateModalProps = {
+type SetRateModalProps = {
   rate: OpeningRate;
   approved: number | null;
   onClose: () => void;
   onSubmitted?: () => void;
 };
 
-export function ProposeRateModal({
+export function SetRateModal({
   rate,
   approved,
   onClose,
   onSubmitted,
-}: ProposeRateModalProps) {
+}: SetRateModalProps) {
   const id = useId();
   const { propertyId } = useWorkspace();
   const refresh = useRefreshPricing();
   const previous = rate.pendingProposal;
-  const [amount, setAmount] = useState(Number(previous?.nightlyRate ?? 0));
-  const [weekend, setWeekend] = useState(Number(previous?.weekendRate ?? 0));
+  const [amount, setAmount] = useState(
+    Number(previous?.nightlyRate ?? rate.nightlyRate ?? 0),
+  );
+  const [weekend, setWeekend] = useState(
+    Number(previous?.weekendRate ?? rate.weekendRate ?? 0),
+  );
   const [reason, setReason] = useState("");
 
   const submit = useMutation({
     mutationFn: () =>
-      inventoryApi.proposeRate(propertyId, rate.offerId, {
+      inventoryApi.confirmRate(propertyId, rate.offerId, {
         nightlyRate: amount,
-        weekendRate: weekend,
+        ...(weekend > 0 ? { weekendRate: weekend } : {}),
         reason: reason.trim() || undefined,
       }),
     onSuccess: async () => {
       await refresh();
       toast({
-        title: "Proposal submitted",
-        description: `${openingName(rate)} · ${formatMoney(amount, rate.currency)} per night sent for review.`,
+        title: "Rate saved",
+        description: `${openingName(rate)} · ${formatMoney(amount, rate.currency)} per night.`,
       });
       onClose();
       onSubmitted?.();
@@ -330,7 +334,7 @@ export function ProposeRateModal({
       onClose={onClose}
       busy={submit.isPending}
       size="lg"
-      title="Propose a different rate"
+      title="Set a different rate"
     >
       <RoomTypeSummary rate={rate} approved={approved} />
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
@@ -341,7 +345,7 @@ export function ProposeRateModal({
         />
         <MoneyField
           id={`${id}-proposed`}
-          label="Proposed base rate per night"
+          label="New base rate per night"
           value={amount}
           currency={rate.currency}
           error={fieldError(submit.error, "nightlyRate")}
@@ -358,7 +362,7 @@ export function ProposeRateModal({
         />
         <MoneyField
           id={`${id}-weekend`}
-          label="Proposed weekend rate per night"
+          label="New weekend rate per night"
           value={weekend}
           currency={rate.currency}
           error={fieldError(submit.error, "weekendRate")}
@@ -379,14 +383,6 @@ export function ProposeRateModal({
           <ErrorText message={fieldError(submit.error, "reason")} />
         </div>
       </div>
-      <div className="mt-4 rounded-lg bg-brand-50 px-3.5 py-3">
-        <p className="text-xs font-semibold text-brand-700">
-          StayCity Administration reviews this proposal.
-        </p>
-        <p className="mt-0.5 text-xs text-ink-muted">
-          Once approved, the new rate can be used when it becomes effective.
-        </p>
-      </div>
       <FormAlert error={submit.error} className="mt-4" />
       <ModalFooter>
         <ModalButton
@@ -398,10 +394,10 @@ export function ProposeRateModal({
         </ModalButton>
         <ModalButton
           pending={submit.isPending}
-          disabled={amount <= 0 || weekend <= 0}
+          disabled={amount <= 0}
           onClick={() => submit.mutate()}
         >
-          Submit for review
+          Save rate
         </ModalButton>
       </ModalFooter>
     </Modal>

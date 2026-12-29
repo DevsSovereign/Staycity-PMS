@@ -19,10 +19,12 @@ type ResultLink = { key: string; href: string; title: string; meta: string };
 function toGroups(
   results: SearchResults["results"],
   base: string,
+  can: (permission: string) => boolean,
 ): { label: string; links: ResultLink[] }[] {
   return [
     {
       label: "Reservations",
+      permission: "reservations.read",
       links: (results.reservations ?? []).map((item) => ({
         key: item.id,
         href: `${base}/reservations/${item.id}`,
@@ -32,6 +34,7 @@ function toGroups(
     },
     {
       label: "Guests",
+      permission: "guestservice.read",
       links: (results.guests ?? []).map((item) => ({
         key: item.id,
         href: `${base}/guest-services/${item.id}`,
@@ -41,6 +44,7 @@ function toGroups(
     },
     {
       label: "Rooms",
+      permission: "inventory.read",
       links: (results.rooms ?? []).map((item) => ({
         key: item.id,
         href: `${base}/rooms/physical/${item.id}`,
@@ -50,6 +54,7 @@ function toGroups(
     },
     {
       label: "Maintenance issues",
+      permission: "maintenance.read",
       links: (results.maintenanceIssues ?? []).map((item) => ({
         key: item.id,
         href: `${base}/maintenance/issues/${item.id}`,
@@ -57,13 +62,13 @@ function toGroups(
         meta: item.reference,
       })),
     },
-  ].filter((group) => group.links.length > 0);
+  ].filter((group) => group.links.length > 0 && can(group.permission));
 }
 
 export function GlobalSearch({ onNavigate }: { onNavigate: () => void }) {
   const panelId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
-  const { propertyId, routeKey } = useWorkspace();
+  const { propertyId, routeKey, can } = useWorkspace();
   const [value, setValue] = useState("");
   const [open, setOpen] = useState(false);
   const term = useDebouncedValue(value.trim());
@@ -93,7 +98,7 @@ export function GlobalSearch({ onNavigate }: { onNavigate: () => void }) {
 
   const showPanel = open && enabled;
   const groups = search.data
-    ? toGroups(search.data.results, `/properties/${routeKey}`)
+    ? toGroups(search.data.results, `/properties/${routeKey}`, can)
     : [];
 
   let body: ReactNode;

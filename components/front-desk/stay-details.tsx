@@ -293,8 +293,14 @@ function StayView({ stay, breadcrumb }: { stay: Stay; breadcrumb: ReactNode }) {
   const editable =
     stay.reservation.contactEditable && can("reservations.write");
   const recordable = can("guestservice.write") && !done;
+  const viewable = can("reservations.read");
+  const menuable =
+    editable ||
+    (desk && (stay.can.lateCheckOut || stay.can.extend)) ||
+    recordable ||
+    viewable;
 
-  const moreMenu = (
+  const moreMenu = menuable ? (
     <Menu
       align="end"
       triggerLabel="More"
@@ -345,19 +351,25 @@ function StayView({ stay, breadcrumb }: { stay: Stay; breadcrumb: ReactNode }) {
                 closeMenu,
               )
             : null}
-          <Link
-            href={hrefs.reservation(stay.reservation.id)}
-            role="menuitem"
-            onClick={closeMenu}
-            className={cn(menuItemClasses, "text-[13px]")}
-          >
-            <FileText className={icon} strokeWidth={1.75} aria-hidden="true" />
-            View reservation
-          </Link>
+          {viewable ? (
+            <Link
+              href={hrefs.reservation(stay.reservation.id)}
+              role="menuitem"
+              onClick={closeMenu}
+              className={cn(menuItemClasses, "text-[13px]")}
+            >
+              <FileText
+                className={icon}
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+              View reservation
+            </Link>
+          ) : null}
         </>
       )}
     </Menu>
-  );
+  ) : null;
 
   const activity = stay.activity.slice(0, 5);
   const requests = stay.requests.map(requestRow);
@@ -614,17 +626,23 @@ function StayView({ stay, breadcrumb }: { stay: Stay; breadcrumb: ReactNode }) {
             ) : null}
           </dl>
           <div className="mt-auto grid grid-cols-2 gap-2 pt-2">
-            <button
-              type="button"
-              disabled={balance <= 0 || !can("payments.record")}
-              onClick={() => setModal({ kind: "payment" })}
-              className={cn(primaryAction, "w-full")}
-            >
-              Record payment
-            </button>
+            {can("payments.record") ? (
+              <button
+                type="button"
+                disabled={balance <= 0}
+                onClick={() => setModal({ kind: "payment" })}
+                className={cn(primaryAction, "w-full")}
+              >
+                Record payment
+              </button>
+            ) : null}
             <Link
               href={hrefs.stayPayments(stay.stayId)}
-              className={cn(secondaryAction, "w-full")}
+              className={cn(
+                secondaryAction,
+                "w-full",
+                !can("payments.record") && "col-span-2",
+              )}
             >
               View payment history
             </Link>

@@ -13,6 +13,7 @@ import {
   type HkRoom,
   type ReadinessCheck,
 } from "@/lib/api/operations";
+import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
 import {
   conditionLabels,
@@ -105,6 +106,34 @@ export function RoomWorkflowDialog({ action, room, checks, onClose }: Props) {
     },
     onSuccess: async () => {
       await refresh();
+      const cleaner = activeCleaners.find(
+        (item) => item.staffIdentityId === selectedCleaner,
+      );
+      toast(
+        action === "assign-cleaner"
+          ? {
+              title: room.assigneeName
+                ? "Cleaner reassigned"
+                : "Cleaner assigned",
+              description: cleaner
+                ? `Room ${room.identifier} was assigned to ${cleaner.fullName}.`
+                : undefined,
+            }
+          : action === "mark-clean"
+            ? {
+                title: "Room marked clean",
+                description: `Room ${room.identifier} is awaiting a final check.`,
+              }
+            : action === "confirm-ready"
+              ? {
+                  title: "Room is ready",
+                  description: `Room ${room.identifier} is ready for guests.`,
+                }
+              : {
+                  title: "Room sent back for cleaning",
+                  description: `Room ${room.identifier} is back in the cleaning queue.`,
+                },
+      );
       onClose();
     },
   });

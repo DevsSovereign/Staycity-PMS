@@ -89,7 +89,7 @@ export function NotificationsPanel({ onClose }: NotificationsPanelProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [closing, setClosing] = useState(false);
   const titleId = useId();
-  const { propertyId, routeKey } = useWorkspace();
+  const { propertyId, routeKey, can } = useWorkspace();
   const [tab, setTab] = useState<NotificationTabId>("all");
   const query: NotificationQuery = {
     page: 1,
@@ -114,7 +114,7 @@ export function NotificationsPanel({ onClose }: NotificationsPanelProps) {
     unreadQuery.data?.pagination.total ??
     0;
   const items = (listQuery.data?.items ?? []).map((item) =>
-    toNotificationView(item, routeKey),
+    toNotificationView(item, routeKey, can),
   );
 
   const requestClose = () => {

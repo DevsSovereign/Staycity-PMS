@@ -23,6 +23,7 @@ import {
 import type { UploadedFile } from "@/lib/api/upload";
 import { useOperationReference } from "@/lib/api/use-operation";
 import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
+import { requiredPermissions } from "@/lib/navigation/route-access";
 import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
 import { focusRing } from "../maintenance/maintenance-parts";
@@ -546,7 +547,7 @@ const relatedRoutes: Record<string, string> = {
 };
 
 export function SupportRequestDetail({ caseId }: { caseId: string }) {
-  const { propertyId, routeKey, property } = useWorkspace();
+  const { propertyId, routeKey, property, can } = useWorkspace();
   const caseQuery = useQuery({
     queryKey: supportKeys.detail(propertyId, caseId),
     queryFn: () => supportApi.get(propertyId, caseId),
@@ -561,9 +562,13 @@ export function SupportRequestDetail({ caseId }: { caseId: string }) {
     );
   }
 
-  const relatedRoute = request.relatedRecordType
+  const relatedPath = request.relatedRecordType
     ? relatedRoutes[request.relatedRecordType.toUpperCase()]
     : undefined;
+  const relatedRoute =
+    relatedPath && requiredPermissions(relatedPath).every(can)
+      ? relatedPath
+      : undefined;
   const messages: SupportReply[] = [
     ...(request.description
       ? [

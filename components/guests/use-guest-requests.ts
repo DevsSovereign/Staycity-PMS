@@ -17,6 +17,7 @@ import {
   type GuestRequestUpdateInput,
 } from "@/lib/api/guests";
 import { useOperationReference } from "@/lib/api/use-operation";
+import { toast } from "@/lib/toast/toast-store";
 
 export function useGuestRequestOptions() {
   const { propertyId, can } = useWorkspace();
@@ -80,7 +81,10 @@ export function useAddGuestRequestUpdate(requestId: string) {
   return useMutation({
     mutationFn: (body: GuestRequestUpdateInput) =>
       guestRequestsApi.update(propertyId, requestId, body),
-    onSuccess: () => invalidate(),
+    onSuccess: () => {
+      toast({ title: "Guest request updated" });
+      return invalidate();
+    },
   });
 }
 
@@ -90,7 +94,10 @@ export function useRouteGuestRequest(requestId: string) {
   return useMutation({
     mutationFn: (body: GuestRequestRouteInput) =>
       guestRequestsApi.route(propertyId, requestId, body),
-    onSuccess: () => invalidate(),
+    onSuccess: () => {
+      toast({ title: "Guest request routed" });
+      return invalidate();
+    },
   });
 }
 
@@ -100,6 +107,9 @@ export function useEscalateGuestRequest(requestId: string) {
   return useMutation({
     mutationFn: (body: GuestRequestEscalationInput) =>
       guestRequestsApi.escalate(propertyId, requestId, body),
-    onSuccess: () => invalidate(),
+    onSuccess: () => {
+      toast({ title: "Guest request escalated" });
+      return invalidate();
+    },
   });
 }

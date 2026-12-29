@@ -170,7 +170,8 @@ function ActivityTable({
 }
 
 function Quiet({ data, initial }: { data: DeskOverview; initial: boolean }) {
-  const { routeKey } = useWorkspace();
+  const { routeKey, can } = useWorkspace();
+  const reservations = can("reservations.read");
   const hrefs = deskHrefs(routeKey);
   const ready = data.totals.readyRooms;
   return (
@@ -230,9 +231,11 @@ function Quiet({ data, initial }: { data: DeskOverview; initial: boolean }) {
               title="No front desk activity yet"
               description="Reservations, arrivals, departures and active stays will appear here as your property begins operating."
               action={
-                <Link href={hrefs.reservations} className={secondaryAction}>
-                  View reservations
-                </Link>
+                reservations ? (
+                  <Link href={hrefs.reservations} className={secondaryAction}>
+                    View reservations
+                  </Link>
+                ) : undefined
               }
             />
           </SectionCard>
@@ -245,9 +248,11 @@ function Quiet({ data, initial }: { data: DeskOverview; initial: boolean }) {
               />
               Register rooms to begin managing stays.
             </p>
-            <ArrowLink href={hrefs.rooms} className="underline">
-              Set up rooms and inventory
-            </ArrowLink>
+            {can("inventory.write") ? (
+              <ArrowLink href={hrefs.rooms} className="underline">
+                Set up rooms and inventory
+              </ArrowLink>
+            ) : null}
           </div>
         </>
       ) : (
@@ -259,9 +264,11 @@ function Quiet({ data, initial }: { data: DeskOverview; initial: boolean }) {
                 title="No arrivals or departures today"
                 description="Upcoming bookings can be reviewed in Reservations."
                 action={
-                  <Link href={hrefs.reservations} className={secondaryAction}>
-                    View upcoming reservations
-                  </Link>
+                  reservations ? (
+                    <Link href={hrefs.reservations} className={secondaryAction}>
+                      View upcoming reservations
+                    </Link>
+                  ) : undefined
                 }
               />
             </SectionCard>
@@ -314,7 +321,7 @@ const alertStyles: Record<
 };
 
 function Alerts({ data }: { data: DeskOverview }) {
-  const { routeKey } = useWorkspace();
+  const { routeKey, can } = useWorkspace();
   const hrefs = deskHrefs(routeKey);
   if (data.alerts.length === 0) {
     return (
@@ -333,7 +340,8 @@ function Alerts({ data }: { data: DeskOverview }) {
     if (type === "OVERDUE_DEPARTURES")
       return `${hrefs.departures}?review=overdue`;
     if (type.includes("DEPARTURE")) return hrefs.departures;
-    if (type.includes("BALANCE")) return hrefs.outstanding;
+    if (type.includes("BALANCE"))
+      return can("finance.read") ? hrefs.outstanding : null;
     if (type.includes("ARRIVAL")) return hrefs.arrivals;
     return hrefs.frontDesk;
   };
@@ -344,33 +352,50 @@ function Alerts({ data }: { data: DeskOverview }) {
           icon: Info,
           color: "text-brand-500",
         };
+        const href = hrefFor(alert.type);
+        const content = (
+          <>
+            <style.icon
+              className={cn("size-5 shrink-0", style.color)}
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+            <span className="min-w-0 flex-1">
+              <span className="block text-[13px] font-semibold text-ink">
+                {alert.message}
+              </span>
+            </span>
+          </>
+        );
         return (
           <li key={`${alert.type}-${index}`}>
-            <Link
-              href={hrefFor(alert.type)}
-              className={cn(
-                "flex items-center gap-3 rounded-lg px-3 py-2.5 transition-colors",
-                style.highlight
-                  ? "bg-[#fef3e6] hover:bg-[#fde9d1]"
-                  : "bg-[#f2f4f7] hover:bg-[#e9edf2]",
-                focusRing,
-              )}
-            >
-              <style.icon
-                className={cn("size-5 shrink-0", style.color)}
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
-              <span className="min-w-0 flex-1">
-                <span className="block text-[13px] font-semibold text-ink">
-                  {alert.message}
-                </span>
-              </span>
-              <ChevronRight
-                className="size-4 shrink-0 text-ink-muted"
-                aria-hidden="true"
-              />
-            </Link>
+            {href ? (
+              <Link
+                href={href}
+                className={cn(
+                  "flex items-center gap-3 rounded-lg px-3 py-2.5 transition-colors",
+                  style.highlight
+                    ? "bg-[#fef3e6] hover:bg-[#fde9d1]"
+                    : "bg-[#f2f4f7] hover:bg-[#e9edf2]",
+                  focusRing,
+                )}
+              >
+                {content}
+                <ChevronRight
+                  className="size-4 shrink-0 text-ink-muted"
+                  aria-hidden="true"
+                />
+              </Link>
+            ) : (
+              <div
+                className={cn(
+                  "flex items-center gap-3 rounded-lg px-3 py-2.5",
+                  style.highlight ? "bg-[#fef3e6]" : "bg-[#f2f4f7]",
+                )}
+              >
+                {content}
+              </div>
+            )}
           </li>
         );
       })}

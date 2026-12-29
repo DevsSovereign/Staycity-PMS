@@ -26,6 +26,7 @@ import {
   type Requirement,
 } from "@/lib/api/setup";
 import { workspaceKeys } from "@/lib/api/workspace";
+import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
 import { focusRing } from "../maintenance/maintenance-parts";
 import { primaryButton } from "../rooms/room-parts";
@@ -131,8 +132,9 @@ function AreaRow({
   recommended: boolean;
   onView: () => void;
 }) {
+  const { can } = useWorkspace();
   const focus = focusRequirement(area);
-  const link = focus ? destinationLink(focus.destination, routeKey) : null;
+  const link = focus ? destinationLink(focus.destination, routeKey, can) : null;
   return (
     <li
       className={cn(
@@ -268,7 +270,8 @@ function NextStepBox({
   const kind = nextKind(step, readyToPublish);
   const style = nextKinds[kind];
   const Icon = style.icon;
-  const link = step ? destinationLink(step.destination, routeKey) : null;
+  const { can } = useWorkspace();
+  const link = step ? destinationLink(step.destination, routeKey, can) : null;
   const buttonClasses =
     kind === "recommended"
       ? cn(primaryButton, "h-10 gap-3 px-4 text-[13px]")
@@ -347,21 +350,24 @@ type ModalState = { kind: "publication" } | { kind: "area"; code: string };
 
 export function SetupDashboard() {
   const queryClient = useQueryClient();
-  const { property, propertyId, routeKey, actor } = useWorkspace();
+  const { property, propertyId, routeKey, actor, can } = useWorkspace();
   const [modal, setModal] = useState<ModalState | null>(null);
 
   const readiness = useQuery({
     queryKey: setupKeys.readiness(propertyId),
     queryFn: () => setupApi.readiness(propertyId),
+    refetchOnMount: "always",
   });
   const publication = useQuery({
     queryKey: setupKeys.publication(propertyId),
     queryFn: () => setupApi.publication(propertyId),
+    refetchOnMount: "always",
   });
 
   const retry = useMutation({
     mutationFn: () => setupApi.retryPublication(propertyId),
     onSuccess: () => {
+      toast({ title: "Publication retried" });
       queryClient.invalidateQueries({
         queryKey: setupKeys.publication(propertyId),
       });
@@ -569,7 +575,7 @@ export function SetupDashboard() {
             setModal(null);
           }}
           retry={
-            lastFailure
+            lastFailure && can("setup.write")
               ? {
                   pending: retry.isPending,
                   error: retry.error,

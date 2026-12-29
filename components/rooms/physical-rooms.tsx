@@ -93,7 +93,7 @@ export function PhysicalRooms({ propertyId, progress }: PhysicalRoomsProps) {
   const [blocking, setBlocking] = useState<Space | null>(null);
   const [notice, setNotice] = useState<string[] | null>(null);
   const maintenanceHref = `/properties/${propertyId}/maintenance`;
-  const canBlock = can("maintenance.write") || can("inventory.write");
+  const canBlock = can("maintenance.write");
 
   if (requestedType !== seenType) {
     setSeenType(requestedType);
@@ -406,17 +406,19 @@ export function PhysicalRooms({ propertyId, progress }: PhysicalRoomsProps) {
                               View room
                             </button>
                             {spaceBlock(room) ? (
-                              <Link
-                                href={maintenanceHref}
-                                role="menuitem"
-                                onClick={close}
-                                className={cn(
-                                  menuItemClasses,
-                                  "text-[13px] hover:bg-brand-50 hover:text-brand-700",
-                                )}
-                              >
-                                Open in Maintenance
-                              </Link>
+                              can("maintenance.read") ? (
+                                <Link
+                                  href={maintenanceHref}
+                                  role="menuitem"
+                                  onClick={close}
+                                  className={cn(
+                                    menuItemClasses,
+                                    "text-[13px] hover:bg-brand-50 hover:text-brand-700",
+                                  )}
+                                >
+                                  Open in Maintenance
+                                </Link>
+                              ) : null
                             ) : canBlock ? (
                               <button
                                 type="button"
@@ -452,7 +454,7 @@ export function PhysicalRooms({ propertyId, progress }: PhysicalRoomsProps) {
                 ? "Try a different room number or name."
                 : "Registered rooms will appear here."}
             </p>
-            {term ? null : (
+            {term || (selectedType && !can("inventory.write")) ? null : (
               <Link
                 href={
                   selectedType

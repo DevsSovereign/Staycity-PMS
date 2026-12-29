@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { ArrowRight, ChevronRight } from "lucide-react";
 import Link from "next/link";
+import { Paged } from "@/components/ui/paged";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import {
   promotionRevisions,
@@ -84,73 +85,84 @@ export function PromotionVersions({ promotionId }: { promotionId: string }) {
           >
             <section className={cn(cardClasses, "mt-5")}>
               <h2 className="text-lg font-bold text-ink">Campaign versions</h2>
-              <div className="mt-4 overflow-x-auto">
-                <table className="w-full min-w-[640px] text-left text-[13px]">
-                  <TableHead
-                    columns={[
-                      "Version",
-                      "Discount",
-                      "Effective from",
-                      "Status",
-                      "Changed by",
-                      "Action",
-                    ]}
-                  />
-                  <tbody>
-                    {versions.map(({ revision, number }, index) => {
-                      const terms = promotionTerms(data, revision);
-                      const current = index === 0;
-                      return (
-                        <tr
-                          key={revision.id ?? number}
-                          className="border-b border-line"
-                        >
-                          <td className={cn(cellClasses, "font-bold text-ink")}>
-                            v{number}
-                          </td>
-                          <td className={cn(cellClasses, "text-ink")}>
-                            {terms.discountPercent}%
-                          </td>
-                          <td className={cn(cellClasses, "text-ink")}>
-                            {effectiveLabel(revision)}
-                          </td>
-                          <td className={cellClasses}>
-                            <Pill tone={current ? "green" : "gray"}>
-                              {current
-                                ? data.status === "ENDED"
-                                  ? "Ended"
-                                  : "Current"
-                                : "Superseded"}
-                            </Pill>
-                          </td>
-                          <td className={cn(cellClasses, "text-ink")}>
-                            {revision.createdByName ?? "—"}
-                          </td>
-                          <td className={cellClasses}>
-                            <button
-                              type="button"
-                              aria-label={`View version ${number}`}
-                              onClick={() => setViewing({ revision, number })}
-                              className={linkClasses}
+              <Paged rows={versions}>
+                {(pageRows) => (
+                  <div className="mt-4 overflow-x-auto">
+                    <table className="w-full min-w-[640px] text-left text-[13px]">
+                      <TableHead
+                        columns={[
+                          "Version",
+                          "Discount",
+                          "Effective from",
+                          "Status",
+                          "Changed by",
+                          "Action",
+                        ]}
+                      />
+                      <tbody>
+                        {pageRows.map(({ revision, number }) => {
+                          const terms = promotionTerms(data, revision);
+                          const current = number === versions[0].number;
+                          return (
+                            <tr
+                              key={revision.id ?? number}
+                              className="border-b border-line"
                             >
-                              View
-                              <ChevronRight
-                                className="size-3.5"
-                                aria-hidden="true"
-                              />
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                    {versions.length === 0 ? (
-                      <EmptyRow colSpan={6}>
-                        No revisions recorded yet.
-                      </EmptyRow>
-                    ) : null}
-                  </tbody>
-                </table>
-              </div>
+                              <td
+                                className={cn(
+                                  cellClasses,
+                                  "font-bold text-ink",
+                                )}
+                              >
+                                v{number}
+                              </td>
+                              <td className={cn(cellClasses, "text-ink")}>
+                                {terms.discountPercent}%
+                              </td>
+                              <td className={cn(cellClasses, "text-ink")}>
+                                {effectiveLabel(revision)}
+                              </td>
+                              <td className={cellClasses}>
+                                <Pill tone={current ? "green" : "gray"}>
+                                  {current
+                                    ? data.status === "ENDED"
+                                      ? "Ended"
+                                      : "Current"
+                                    : "Superseded"}
+                                </Pill>
+                              </td>
+                              <td className={cn(cellClasses, "text-ink")}>
+                                {revision.createdByName ?? "—"}
+                              </td>
+                              <td className={cellClasses}>
+                                <button
+                                  type="button"
+                                  aria-label={`View version ${number}`}
+                                  onClick={() =>
+                                    setViewing({ revision, number })
+                                  }
+                                  className={linkClasses}
+                                >
+                                  View
+                                  <ChevronRight
+                                    className="size-3.5"
+                                    aria-hidden="true"
+                                  />
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {versions.length === 0 ? (
+                          <EmptyRow colSpan={6}>
+                            No revisions recorded yet.
+                          </EmptyRow>
+                        ) : null}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </Paged>
               <Note tone="info" title="Versions are retained" className="mt-5">
                 A change takes effect from the day it is saved. The version that
                 was in force stays readable, and bookings already made keep

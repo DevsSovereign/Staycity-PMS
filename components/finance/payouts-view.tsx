@@ -44,6 +44,7 @@ import {
   type PayoutStatus,
 } from "@/lib/api/finance";
 import { humanize } from "@/lib/api/labels";
+import { toast } from "@/lib/toast/toast-store";
 
 const PAGE_SIZE = 8;
 
@@ -619,7 +620,7 @@ function EligibilityDrawer({
   reservationId: string;
   onClose: () => void;
 }) {
-  const { propertyId, routeKey } = useWorkspace();
+  const { propertyId, routeKey, can } = useWorkspace();
   const detail = useQuery({
     queryKey: financeKeys.detail(propertyId, "eligibility", reservationId),
     queryFn: () => financeApi.eligibilityRecord(propertyId, reservationId),
@@ -654,15 +655,17 @@ function EligibilityDrawer({
           >
             Close
           </button>
-          <Link
-            href={`/properties/${routeKey}/reservations/${reservationId}`}
-            className={buttonClasses({
-              size: "sm",
-              className: "h-10 px-4 text-[13px]",
-            })}
-          >
-            View reservation
-          </Link>
+          {can("reservations.read") ? (
+            <Link
+              href={`/properties/${routeKey}/reservations/${reservationId}`}
+              className={buttonClasses({
+                size: "sm",
+                className: "h-10 px-4 text-[13px]",
+              })}
+            >
+              View reservation
+            </Link>
+          ) : null}
         </>
       }
     >
@@ -760,6 +763,7 @@ function PayoutIssueModal({
       financeApi.reportPayoutIssue(propertyId, payoutId, note.trim()),
     onSuccess: () => {
       void invalidate();
+      toast({ title: "Payout problem reported" });
       onReported();
     },
   });

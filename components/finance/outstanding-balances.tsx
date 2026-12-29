@@ -49,6 +49,7 @@ import {
   type FinanceSource,
 } from "@/lib/api/finance";
 import { humanize } from "@/lib/api/labels";
+import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
 
 const PAGE_SIZE = 8;
@@ -401,7 +402,7 @@ function BalanceDrawer({
   onRecord: () => void;
   onDefer: () => void;
 }) {
-  const { propertyId, routeKey } = useWorkspace();
+  const { propertyId, routeKey, can } = useWorkspace();
   const detail = useBalance(reservationId);
   const activity = useQuery({
     queryKey: [
@@ -521,7 +522,7 @@ function BalanceDrawer({
               label="Actual check-out"
               value={formatFinanceDateTime(balance.checkedOutAt)}
             />
-            {balance.reservationId ? (
+            {balance.reservationId && can("reservations.read") ? (
               <div className="py-2 text-right">
                 <Link
                   href={`/properties/${routeKey}/reservations/${balance.reservationId}`}
@@ -635,6 +636,10 @@ function DeferBalanceModal({
       }),
     onSuccess: () => {
       void invalidate();
+      toast({
+        title: "Payment deferred",
+        description: `${formatMoney(Number(amount), balance?.currency ?? "NGN")} was deferred.`,
+      });
       onDeferred();
     },
   });

@@ -49,6 +49,7 @@ export function UnresolvedArrivalModal({
 }) {
   const { routeKey, property, can } = useWorkspace();
   const hrefs = deskHrefs(routeKey);
+  const canView = can("reservations.read");
   const canReserve = can("reservations.write");
   const canDesk = can("frontdesk.write");
   return (
@@ -122,13 +123,17 @@ export function UnresolvedArrivalModal({
                 </span>
               </Callout>
               <div className="mt-4 flex flex-wrap items-center gap-2">
-                <Link
-                  href={hrefs.reservation(row.reservationId)}
-                  className={cn(textLink, "mr-auto underline")}
-                >
-                  View reservation
-                  <ExternalLink className="size-3.5" aria-hidden="true" />
-                </Link>
+                {canView ? (
+                  <Link
+                    href={hrefs.reservation(row.reservationId)}
+                    className={cn(textLink, "mr-auto underline")}
+                  >
+                    View reservation
+                    <ExternalLink className="size-3.5" aria-hidden="true" />
+                  </Link>
+                ) : (
+                  <span className="mr-auto" />
+                )}
                 {canReserve ? (
                   <>
                     <button

@@ -11,6 +11,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import Link from "next/link";
+import { Paged } from "@/components/ui/paged";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import type { SetupProgress } from "@/lib/api/setup";
 import { formatRoomRanges } from "@/lib/rooms/format";
@@ -105,6 +106,7 @@ function RoomsSetup({
   propertyId,
   progress,
 }: RoomsOverviewProps & { progress: SetupProgress }) {
+  const { can } = useWorkspace();
   const spaces = useAllSpaces();
   const offers = useOffers();
   const roomsHref = `/properties/${propertyId}/rooms`;
@@ -201,85 +203,96 @@ function RoomsSetup({
           <div className="flex justify-center md:h-full md:items-center md:border-r md:border-line">
             <ProgressRing percent={percent} />
           </div>
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[560px] text-left text-[13px]">
-              <thead>
-                <tr className="bg-brand-50/80">
-                  <th
-                    scope="col"
-                    className="h-10 rounded-l-lg px-3 text-xs font-semibold text-ink-muted"
-                  >
-                    Approved room type
-                  </th>
-                  {["Approved", "Registered", "Remaining"].map((column) => (
-                    <th
-                      key={column}
-                      scope="col"
-                      className="h-10 px-3 text-center text-xs font-semibold text-ink-muted"
-                    >
-                      {column}
-                    </th>
-                  ))}
-                  <th scope="col" className="h-10 rounded-r-lg px-3">
-                    <span className="sr-only">Action</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line">
-                {rows.map((row) => {
-                  const inProgress = row.registered > 0 && row.remaining > 0;
-                  const complete = row.remaining === 0;
-                  const emphasise = inProgress || !started.length;
-                  return (
-                    <tr key={row.id}>
-                      <td className="px-3 py-2">
-                        <span className="flex items-center gap-3">
-                          <RoomTypePhoto
-                            name={row.name}
-                            src={photo(row.id)}
-                            sizes="64px"
-                            className="h-10 w-14 shrink-0 rounded-md"
-                          />
-                          <span className="font-semibold text-ink">
-                            {row.name}
-                          </span>
-                        </span>
-                      </td>
-                      <td className="px-3 text-center font-semibold text-ink">
-                        {row.approved}
-                      </td>
-                      <td className="px-3 text-center font-semibold text-ink">
-                        {row.registered}
-                      </td>
-                      <td className="px-3 text-center font-semibold text-ink">
-                        {row.remaining}
-                      </td>
-                      <td className="px-3 text-right">
-                        <Link
-                          href={
-                            complete
-                              ? `${roomsHref}/physical?type=${row.id}`
-                              : `${roomsHref}/register/${row.id}`
-                          }
-                          className={cn(
-                            "h-9 w-[160px] px-3 text-xs",
-                            emphasise && !complete
-                              ? primaryButton
-                              : outlineButton,
-                          )}
+          <div className="min-w-0">
+            <Paged rows={rows}>
+              {(pageRows) => (
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[560px] text-left text-[13px]">
+                    <thead>
+                      <tr className="bg-brand-50/80">
+                        <th
+                          scope="col"
+                          className="h-10 rounded-l-lg px-3 text-xs font-semibold text-ink-muted"
                         >
-                          {complete
-                            ? "View rooms"
-                            : inProgress
-                              ? "Continue registration"
-                              : "Register rooms"}
-                        </Link>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                          Approved room type
+                        </th>
+                        {["Approved", "Registered", "Remaining"].map(
+                          (column) => (
+                            <th
+                              key={column}
+                              scope="col"
+                              className="h-10 px-3 text-center text-xs font-semibold text-ink-muted"
+                            >
+                              {column}
+                            </th>
+                          ),
+                        )}
+                        <th scope="col" className="h-10 rounded-r-lg px-3">
+                          <span className="sr-only">Action</span>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line">
+                      {pageRows.map((row) => {
+                        const inProgress =
+                          row.registered > 0 && row.remaining > 0;
+                        const complete = row.remaining === 0;
+                        const emphasise = inProgress || !started.length;
+                        return (
+                          <tr key={row.id}>
+                            <td className="px-3 py-2">
+                              <span className="flex items-center gap-3">
+                                <RoomTypePhoto
+                                  name={row.name}
+                                  src={photo(row.id)}
+                                  sizes="64px"
+                                  className="h-10 w-14 shrink-0 rounded-md"
+                                />
+                                <span className="font-semibold text-ink">
+                                  {row.name}
+                                </span>
+                              </span>
+                            </td>
+                            <td className="px-3 text-center font-semibold text-ink">
+                              {row.approved}
+                            </td>
+                            <td className="px-3 text-center font-semibold text-ink">
+                              {row.registered}
+                            </td>
+                            <td className="px-3 text-center font-semibold text-ink">
+                              {row.remaining}
+                            </td>
+                            <td className="px-3 text-right">
+                              {complete || can("inventory.write") ? (
+                                <Link
+                                  href={
+                                    complete
+                                      ? `${roomsHref}/physical?type=${row.id}`
+                                      : `${roomsHref}/register/${row.id}`
+                                  }
+                                  className={cn(
+                                    "h-9 w-[160px] px-3 text-xs",
+                                    emphasise && !complete
+                                      ? primaryButton
+                                      : outlineButton,
+                                  )}
+                                >
+                                  {complete
+                                    ? "View rooms"
+                                    : inProgress
+                                      ? "Continue registration"
+                                      : "Register rooms"}
+                                </Link>
+                              ) : null}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </Paged>
           </div>
         </div>
       </section>

@@ -6,6 +6,7 @@ import { FileText, Wallet, type LucideIcon } from "lucide-react";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { LoadError } from "@/components/ui/load-error";
 import { Menu } from "@/components/ui/menu";
+import { Paged } from "@/components/ui/paged";
 import { PageSpinner } from "@/components/ui/page-spinner";
 import type { StayDetails } from "@/lib/api/front-desk";
 import { guestRequestKeys, guestRequestsApi } from "@/lib/api/guests";
@@ -234,7 +235,10 @@ export function GuestRequestsPage({ stayId }: { stayId: string }) {
     <>
       <Breadcrumb
         items={[
-          { label: "Guest Services", href: hrefs.guestServices },
+          {
+            label: "Guest Services",
+            href: can("guestservice.read") ? hrefs.guestServices : undefined,
+          },
           { label: "Requests" },
         ]}
       />
@@ -351,42 +355,54 @@ function RequestsView({
             <PageSpinner />
           ) : (
             <>
-              <Table
-                head={[
-                  "Request ID",
-                  "Request",
-                  Word,
-                  "Team",
-                  "Status",
-                  "Action",
-                ]}
+              <Paged
+                rows={rows}
+                resetKey={`${term}|${status}`}
+                summary={(range) =>
+                  `Showing ${range} of ${rows.length} record${rows.length === 1 ? "" : "s"}`
+                }
               >
-                {rows.map((request) => (
-                  <tr key={request.id} className="border-b border-line">
-                    <td className="px-3 py-3 font-semibold text-ink">
-                      {request.reference}
-                    </td>
-                    <td className="px-3 py-3 text-ink">{request.subject}</td>
-                    <td className="px-3 py-3 text-ink">
-                      {stay.room ? `${Word} ${stay.room.identifier}` : "—"}
-                    </td>
-                    <td className="px-3 py-3 text-ink">
-                      {humanize(request.team) || "—"}
-                    </td>
-                    <td className="px-3 py-3">
-                      <RequestPill status={request.status} />
-                    </td>
-                    <td className="px-3 py-3">
-                      <ArrowButton
-                        onClick={() => setViewing(request)}
-                        className="text-xs"
-                      >
-                        View
-                      </ArrowButton>
-                    </td>
-                  </tr>
-                ))}
-              </Table>
+                {(pageRows) => (
+                  <Table
+                    head={[
+                      "Request ID",
+                      "Request",
+                      Word,
+                      "Team",
+                      "Status",
+                      "Action",
+                    ]}
+                  >
+                    {pageRows.map((request) => (
+                      <tr key={request.id} className="border-b border-line">
+                        <td className="px-3 py-3 font-semibold text-ink">
+                          {request.reference}
+                        </td>
+                        <td className="px-3 py-3 text-ink">
+                          {request.subject}
+                        </td>
+                        <td className="px-3 py-3 text-ink">
+                          {stay.room ? `${Word} ${stay.room.identifier}` : "—"}
+                        </td>
+                        <td className="px-3 py-3 text-ink">
+                          {humanize(request.team) || "—"}
+                        </td>
+                        <td className="px-3 py-3">
+                          <RequestPill status={request.status} />
+                        </td>
+                        <td className="px-3 py-3">
+                          <ArrowButton
+                            onClick={() => setViewing(request)}
+                            className="text-xs"
+                          >
+                            View
+                          </ArrowButton>
+                        </td>
+                      </tr>
+                    ))}
+                  </Table>
+                )}
+              </Paged>
               {all.length === 0 ? (
                 <Empty>No requests recorded for this stay.</Empty>
               ) : rows.length === 0 ? (
@@ -395,11 +411,6 @@ function RequestsView({
             </>
           )}
         </div>
-        {list.data ? (
-          <p className="mt-4 text-xs text-ink-muted">
-            Showing {rows.length} record{rows.length === 1 ? "" : "s"}
-          </p>
-        ) : null}
       </section>
       {viewing ? (
         <RequestDetailsModal
@@ -524,54 +535,64 @@ function PaymentsView({ stay }: { stay: StayDetails }) {
             <PageSpinner />
           ) : (
             <>
-              <Table
-                head={[
-                  "Date & time",
-                  "Type",
-                  "Amount",
-                  "Method",
-                  "Recorded by",
-                  "Action",
-                ]}
+              <Paged
+                rows={rows}
+                resetKey={`${term}|${type}`}
+                summary={(range) =>
+                  `Showing ${range} of ${rows.length} record${rows.length === 1 ? "" : "s"}`
+                }
               >
-                {rows.map((entry) => (
-                  <tr key={entry.id} className="border-b border-line">
-                    <td className="px-3 py-3 font-semibold whitespace-nowrap text-ink">
-                      {stamp(entry.recordedAt)}
-                    </td>
-                    <td className="px-3 py-3">
-                      <TinyPill
-                        tone={
-                          entry.type === "PAYMENT"
-                            ? "green"
-                            : entry.type === "CHARGE"
-                              ? "blue"
-                              : "amber"
-                        }
-                      >
-                        {humanize(entry.type)}
-                      </TinyPill>
-                    </td>
-                    <td className="px-3 py-3 text-ink">
-                      {money(entry.amount, currency)}
-                    </td>
-                    <td className="px-3 py-3 text-ink">
-                      {entry.method ? humanize(entry.method) : "—"}
-                    </td>
-                    <td className="px-3 py-3 text-ink">
-                      {entry.recordedByName || "—"}
-                    </td>
-                    <td className="px-3 py-3">
-                      <ArrowButton
-                        onClick={() => setViewing(entry)}
-                        className="text-xs"
-                      >
-                        View
-                      </ArrowButton>
-                    </td>
-                  </tr>
-                ))}
-              </Table>
+                {(pageRows) => (
+                  <Table
+                    head={[
+                      "Date & time",
+                      "Type",
+                      "Amount",
+                      "Method",
+                      "Recorded by",
+                      "Action",
+                    ]}
+                  >
+                    {pageRows.map((entry) => (
+                      <tr key={entry.id} className="border-b border-line">
+                        <td className="px-3 py-3 font-semibold whitespace-nowrap text-ink">
+                          {stamp(entry.recordedAt)}
+                        </td>
+                        <td className="px-3 py-3">
+                          <TinyPill
+                            tone={
+                              entry.type === "PAYMENT"
+                                ? "green"
+                                : entry.type === "CHARGE"
+                                  ? "blue"
+                                  : "amber"
+                            }
+                          >
+                            {humanize(entry.type)}
+                          </TinyPill>
+                        </td>
+                        <td className="px-3 py-3 text-ink">
+                          {money(entry.amount, currency)}
+                        </td>
+                        <td className="px-3 py-3 text-ink">
+                          {entry.method ? humanize(entry.method) : "—"}
+                        </td>
+                        <td className="px-3 py-3 text-ink">
+                          {entry.recordedByName || "—"}
+                        </td>
+                        <td className="px-3 py-3">
+                          <ArrowButton
+                            onClick={() => setViewing(entry)}
+                            className="text-xs"
+                          >
+                            View
+                          </ArrowButton>
+                        </td>
+                      </tr>
+                    ))}
+                  </Table>
+                )}
+              </Paged>
               {entries.length === 0 ? (
                 <Empty>No payments recorded for this reservation.</Empty>
               ) : rows.length === 0 ? (
@@ -580,11 +601,6 @@ function PaymentsView({ stay }: { stay: StayDetails }) {
             </>
           )}
         </div>
-        {ledger.data ? (
-          <p className="mt-4 text-xs text-ink-muted">
-            Showing {rows.length} record{rows.length === 1 ? "" : "s"}
-          </p>
-        ) : null}
       </section>
       {viewing ? (
         <PaymentDetailsModal
@@ -633,7 +649,7 @@ function ActivityView({ stay }: { stay: StayDetails }) {
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("");
   const [viewing, setViewing] = useState<TimelineItem | null>(null);
-  const paging = { page, pageSize: 20 };
+  const paging = { page, pageSize: 50 };
   const timeline = useQuery({
     queryKey: reservationKeys.timeline(propertyId, stay.reservation.id, paging),
     queryFn: () =>
@@ -701,42 +717,54 @@ function ActivityView({ stay }: { stay: StayDetails }) {
             <PageSpinner />
           ) : (
             <>
-              <Table
-                head={[
-                  "Date & time",
-                  "Activity",
-                  "Details",
-                  "Performed by",
-                  "Category",
-                  "Action",
-                ]}
+              <Paged
+                rows={rows}
+                resetKey={`${term}|${category}|${page}`}
+                summary={(range) =>
+                  `Showing ${range} of ${rows.length} record${rows.length === 1 ? "" : "s"}`
+                }
               >
-                {rows.map((item) => (
-                  <tr key={item.id} className="border-b border-line">
-                    <td className="px-3 py-3 font-semibold whitespace-nowrap text-ink">
-                      {stamp(item.occurredAt)}
-                    </td>
-                    <td className="px-3 py-3 text-ink">{item.title}</td>
-                    <td className="px-3 py-3 text-ink">
-                      {item.description ?? "—"}
-                    </td>
-                    <td className="px-3 py-3 text-ink">
-                      {item.actorName || "—"}
-                    </td>
-                    <td className="px-3 py-3">
-                      <TinyPill tone="blue">{humanize(item.category)}</TinyPill>
-                    </td>
-                    <td className="px-3 py-3">
-                      <ArrowButton
-                        onClick={() => setViewing(item)}
-                        className="text-xs"
-                      >
-                        View
-                      </ArrowButton>
-                    </td>
-                  </tr>
-                ))}
-              </Table>
+                {(pageRows) => (
+                  <Table
+                    head={[
+                      "Date & time",
+                      "Activity",
+                      "Details",
+                      "Performed by",
+                      "Category",
+                      "Action",
+                    ]}
+                  >
+                    {pageRows.map((item) => (
+                      <tr key={item.id} className="border-b border-line">
+                        <td className="px-3 py-3 font-semibold whitespace-nowrap text-ink">
+                          {stamp(item.occurredAt)}
+                        </td>
+                        <td className="px-3 py-3 text-ink">{item.title}</td>
+                        <td className="px-3 py-3 text-ink">
+                          {item.description ?? "—"}
+                        </td>
+                        <td className="px-3 py-3 text-ink">
+                          {item.actorName || "—"}
+                        </td>
+                        <td className="px-3 py-3">
+                          <TinyPill tone="blue">
+                            {humanize(item.category)}
+                          </TinyPill>
+                        </td>
+                        <td className="px-3 py-3">
+                          <ArrowButton
+                            onClick={() => setViewing(item)}
+                            className="text-xs"
+                          >
+                            View
+                          </ArrowButton>
+                        </td>
+                      </tr>
+                    ))}
+                  </Table>
+                )}
+              </Paged>
               {items.length === 0 ? (
                 <Empty>No activity recorded for this reservation yet.</Empty>
               ) : rows.length === 0 ? (
@@ -745,15 +773,12 @@ function ActivityView({ stay }: { stay: StayDetails }) {
             </>
           )}
         </div>
-        {timeline.data && items.length > 0 ? (
+        {timeline.data && pages > 1 ? (
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
             <p className="text-xs text-ink-muted">
-              Showing {rows.length} of {timeline.data.pagination.total} record
-              {timeline.data.pagination.total === 1 ? "" : "s"}
+              {items.length} of {timeline.data.pagination.total} records loaded
             </p>
-            {pages > 1 ? (
-              <Pagination page={page} pages={pages} onChange={setPage} />
-            ) : null}
+            <Pagination page={page} pages={pages} onChange={setPage} />
           </div>
         ) : null}
       </section>

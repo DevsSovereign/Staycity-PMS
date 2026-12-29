@@ -341,31 +341,39 @@ function Review({
               >
                 Back
               </button>
-              <button
-                type="button"
-                onClick={() => save.mutate()}
-                disabled={save.isPending || !workspace.can("maintenance.write")}
-                aria-busy={save.isPending || undefined}
-                className={cn(primaryButton, buttonSize)}
-              >
-                {save.isPending ? (
-                  <LoaderCircle
-                    className="size-4 animate-spin"
-                    aria-label="Loading"
-                  />
-                ) : (
-                  "Save block"
-                )}
-              </button>
+              {workspace.can("maintenance.write") ? (
+                <button
+                  type="button"
+                  onClick={() => save.mutate()}
+                  disabled={save.isPending}
+                  aria-busy={save.isPending || undefined}
+                  className={cn(primaryButton, buttonSize)}
+                >
+                  {save.isPending ? (
+                    <LoaderCircle
+                      className="size-4 animate-spin"
+                      aria-label="Loading"
+                    />
+                  ) : (
+                    "Save block"
+                  )}
+                </button>
+              ) : null}
             </>
           ) : (
             <>
-              <Link
-                href={`/properties/${propertyId}/reservations`}
-                className={cn(outlineButton, buttonSize, "border-brand-500/50")}
-              >
-                Review reservations
-              </Link>
+              {workspace.can("reservations.read") ? (
+                <Link
+                  href={`/properties/${propertyId}/reservations`}
+                  className={cn(
+                    outlineButton,
+                    buttonSize,
+                    "border-brand-500/50",
+                  )}
+                >
+                  Review reservations
+                </Link>
+              ) : null}
               <button
                 type="button"
                 onClick={() => setEditing(true)}

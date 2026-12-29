@@ -161,12 +161,14 @@ export function PromotionReview({ promotionId }: { promotionId?: string }) {
                     },
                   ]}
                 />
-                <div className="mt-3 flex justify-end">
-                  <Link href={editHref} className={linkClasses}>
-                    Edit details
-                    <ArrowRight className="size-3.5" aria-hidden="true" />
-                  </Link>
-                </div>
+                {can("inventory.write") ? (
+                  <div className="mt-3 flex justify-end">
+                    <Link href={editHref} className={linkClasses}>
+                      Edit details
+                      <ArrowRight className="size-3.5" aria-hidden="true" />
+                    </Link>
+                  </div>
+                ) : null}
               </section>
               <DiscountPreview
                 offerId={terms.offerIds[0]}

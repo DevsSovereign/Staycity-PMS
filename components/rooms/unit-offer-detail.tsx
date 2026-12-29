@@ -45,6 +45,7 @@ import {
 import { shiftDay } from "@/lib/rooms/format";
 import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
+import { Pagination } from "../reservations/pagination";
 import { Checkbox } from "../ui/checkbox";
 import { FormAlert } from "../ui/form-alert";
 import { OptionSelect } from "../ui/option-select";
@@ -823,10 +824,13 @@ function ActivationCard({
       </button>
     ) : null
   ) : data.outstanding.includes("rooms") ? (
-    <Link href={hrefs.register(offer.id)} className={smallOutlineButton}>
-      Register units
-    </Link>
-  ) : data.outstanding.includes("assessment") ? (
+    workspace.can("inventory.write") ? (
+      <Link href={hrefs.register(offer.id)} className={smallOutlineButton}>
+        Register units
+      </Link>
+    ) : null
+  ) : data.outstanding.includes("assessment") &&
+    workspace.can("housekeeping.write") ? (
     <Link href={hrefs.housekeeping} className={smallOutlineButton}>
       Record assessment
     </Link>
@@ -1047,6 +1051,8 @@ const dateOptions = [
   { value: "90", label: "Last 90 days" },
 ];
 
+const activityPageSize = 7;
+
 function ActivityTab({
   offerId,
   onOpenActivity,
@@ -1056,15 +1062,24 @@ function ActivityTab({
 }) {
   const today = useToday();
   const [range, setRange] = useState("all");
+  const [page, setPage] = useState(1);
   const from =
     range !== "all" && today
       ? shiftDay(today, -(Number(range) - 1))
       : undefined;
   const activities = useActivities(
-    { relatedRecordType: "OFFER", relatedRecordId: offerId, from },
+    {
+      relatedRecordType: "OFFER",
+      relatedRecordId: offerId,
+      from,
+      sort: "desc",
+      page,
+      pageSize: activityPageSize,
+    },
     range === "all" || Boolean(today),
   );
   const items = activities.data?.items ?? [];
+  const pageCount = activities.data?.pagination.totalPages ?? 1;
 
   return (
     <section className={cardClasses}>
@@ -1074,7 +1089,10 @@ function ActivityTab({
           label="Date"
           value={range}
           options={dateOptions}
-          onChange={setRange}
+          onChange={(value) => {
+            setRange(value);
+            setPage(1);
+          }}
           className="w-full sm:w-[150px]"
         />
       </div>
@@ -1088,7 +1106,18 @@ function ActivityTab({
       ) : !activities.data ? (
         <PageSpinner />
       ) : items.length ? (
-        <ActivityTable items={items} onOpen={onOpenActivity} />
+        <>
+          <ActivityTable items={items} onOpen={onOpenActivity} />
+          {pageCount > 1 ? (
+            <div className="mt-4 flex justify-end">
+              <Pagination
+                page={page}
+                pageCount={pageCount}
+                onChange={setPage}
+              />
+            </div>
+          ) : null}
+        </>
       ) : (
         <div className="mt-4 flex flex-col items-center rounded-lg bg-canvas px-4 py-10 text-center">
           <CircleCheck

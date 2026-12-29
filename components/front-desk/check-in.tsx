@@ -54,6 +54,7 @@ import {
   useRefreshDesk,
   useStay,
 } from "@/lib/front-desk/queries";
+import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
 import {
   Callout,
@@ -256,6 +257,7 @@ export function CheckInFlow({
       }),
     onSuccess: async () => {
       await details.refetch();
+      toast({ title: "Guest contact updated" });
       setEditing(false);
     },
   });
@@ -1263,12 +1265,14 @@ export function CheckInFlow({
             tone="warning"
             className="mt-3"
             action={
-              <Link
-                href={hrefs.housekeeping}
-                className={cn(secondaryAction, "h-8 px-3 text-xs")}
-              >
-                View housekeeping
-              </Link>
+              can("housekeeping.read") ? (
+                <Link
+                  href={hrefs.housekeeping}
+                  className={cn(secondaryAction, "h-8 px-3 text-xs")}
+                >
+                  View housekeeping
+                </Link>
+              ) : undefined
             }
           >
             <span className="text-[13px] font-semibold text-[#b25e09]">
@@ -1573,12 +1577,14 @@ export function CheckInFlow({
         footer={
           <>
             {backToArrivals}
-            <Link
-              href={hrefs.reservation(lead.reservationId)}
-              className={primaryAction}
-            >
-              View reservation
-            </Link>
+            {can("reservations.read") ? (
+              <Link
+                href={hrefs.reservation(lead.reservationId)}
+                className={primaryAction}
+              >
+                View reservation
+              </Link>
+            ) : null}
           </>
         }
       >
@@ -1657,12 +1663,14 @@ export function CheckInFlow({
         footer={
           <>
             {backToArrivals}
-            <Link
-              href={hrefs.reservation(lead.reservationId)}
-              className={primaryAction}
-            >
-              View reservation
-            </Link>
+            {can("reservations.read") ? (
+              <Link
+                href={hrefs.reservation(lead.reservationId)}
+                className={primaryAction}
+              >
+                View reservation
+              </Link>
+            ) : null}
           </>
         }
       >

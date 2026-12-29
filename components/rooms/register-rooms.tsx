@@ -27,6 +27,7 @@ import {
   useInventoryRefresh,
   useOffer,
 } from "@/lib/rooms/inventory";
+import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
 import { FormAlert } from "../ui/form-alert";
 import { LoadError } from "../ui/load-error";
@@ -237,6 +238,12 @@ function RegisterRoomsForm({
     onSuccess: async (_, identifiers) => {
       op.settle();
       await refresh();
+      toast({
+        title:
+          identifiers.length === 1
+            ? "Room registered"
+            : `${identifiers.length} rooms registered`,
+      });
       router.push(
         `${roomsHref}/physical?type=${offer.id}&registered=${encodeURIComponent(identifiers.join(","))}`,
       );

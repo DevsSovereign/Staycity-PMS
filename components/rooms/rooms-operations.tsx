@@ -28,7 +28,9 @@ import {
   useInventoryOverview,
 } from "@/lib/rooms/inventory";
 import { cn } from "@/lib/utils/cn";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { LoadError } from "../ui/load-error";
+import { Paged } from "../ui/paged";
 import { PageSpinner } from "../ui/page-spinner";
 import { StatCard, focusRing } from "../maintenance/maintenance-parts";
 
@@ -153,7 +155,7 @@ function AttentionRow({
   tone: string;
   title: string;
   description: string;
-  href: string;
+  href?: string;
   linkLabel: string;
 }) {
   return (
@@ -174,10 +176,12 @@ function AttentionRow({
           {description}
         </span>
       </span>
-      <Link href={href} className={linkClasses}>
-        {linkLabel}
-        <ArrowRight className="size-3.5" aria-hidden="true" />
-      </Link>
+      {href ? (
+        <Link href={href} className={linkClasses}>
+          {linkLabel}
+          <ArrowRight className="size-3.5" aria-hidden="true" />
+        </Link>
+      ) : null}
     </li>
   );
 }
@@ -264,6 +268,7 @@ function OperationsView({
   overview,
   spaces,
 }: RoomsOperationsProps & { overview: InventoryOverview; spaces: Space[] }) {
+  const { can } = useWorkspace();
   const propertyHref = `/properties/${propertyId}`;
   const roomsHref = `${propertyHref}/rooms`;
   const counts = overviewCounts(overview);
@@ -371,80 +376,84 @@ function OperationsView({
                 </Link>
               }
             />
-            <div className="mt-4 overflow-x-auto">
-              <table className="w-full min-w-[560px] text-left text-[13px]">
-                <thead>
-                  <tr className="bg-canvas text-xs text-ink-muted">
-                    <th
-                      scope="col"
-                      className="rounded-l-lg px-3 py-2.5 font-semibold"
-                    >
-                      Room type
-                    </th>
-                    {[
-                      "Registered",
-                      "Occupied",
-                      "Ready",
-                      "Not ready",
-                      "Blocked",
-                    ].map((column) => (
-                      <th
-                        key={column}
-                        scope="col"
-                        className="px-3 py-2.5 text-center font-semibold"
-                      >
-                        {column}
-                      </th>
-                    ))}
-                    <th scope="col" className="rounded-r-lg px-3 py-2.5">
-                      <span className="sr-only">Open</span>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {typeRows.map((type) => {
-                    const typeCounts = overviewOfferCounts(type, spaces);
-                    return (
-                      <tr
-                        key={type.offerId}
-                        className="border-b border-line last:border-b-0"
-                      >
-                        <td className="px-3 py-3.5 font-semibold text-ink">
-                          {type.name}
-                        </td>
-                        <td className="px-3 py-3.5 text-center text-ink">
-                          {type.registered}
-                        </td>
-                        <td className="px-3 py-3.5 text-center text-ink">
-                          {typeCounts.occupied}
-                        </td>
-                        <td className="px-3 py-3.5 text-center text-ink">
-                          {typeCounts.ready}
-                        </td>
-                        <td className="px-3 py-3.5 text-center text-ink">
-                          {typeCounts.notReady}
-                        </td>
-                        <td className="px-3 py-3.5 text-center text-ink">
-                          {typeCounts.blocked}
-                        </td>
-                        <td className="px-3 py-3.5 text-right">
-                          <Link
-                            href={`${roomsHref}/types/${type.offerId}`}
-                            aria-label={`View ${type.name} details`}
-                            className={cn(
-                              "inline-flex rounded text-ink-muted hover:text-brand-600",
-                              focusRing,
-                            )}
+            <Paged rows={typeRows}>
+              {(pageRows) => (
+                <div className="mt-4 overflow-x-auto">
+                  <table className="w-full min-w-[560px] text-left text-[13px]">
+                    <thead>
+                      <tr className="bg-canvas text-xs text-ink-muted">
+                        <th
+                          scope="col"
+                          className="rounded-l-lg px-3 py-2.5 font-semibold"
+                        >
+                          Room type
+                        </th>
+                        {[
+                          "Registered",
+                          "Occupied",
+                          "Ready",
+                          "Not ready",
+                          "Blocked",
+                        ].map((column) => (
+                          <th
+                            key={column}
+                            scope="col"
+                            className="px-3 py-2.5 text-center font-semibold"
                           >
-                            <ChevronRight className="size-4" />
-                          </Link>
-                        </td>
+                            {column}
+                          </th>
+                        ))}
+                        <th scope="col" className="rounded-r-lg px-3 py-2.5">
+                          <span className="sr-only">Open</span>
+                        </th>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                    </thead>
+                    <tbody>
+                      {pageRows.map((type) => {
+                        const typeCounts = overviewOfferCounts(type, spaces);
+                        return (
+                          <tr
+                            key={type.offerId}
+                            className="border-b border-line last:border-b-0"
+                          >
+                            <td className="px-3 py-3.5 font-semibold text-ink">
+                              {type.name}
+                            </td>
+                            <td className="px-3 py-3.5 text-center text-ink">
+                              {type.registered}
+                            </td>
+                            <td className="px-3 py-3.5 text-center text-ink">
+                              {typeCounts.occupied}
+                            </td>
+                            <td className="px-3 py-3.5 text-center text-ink">
+                              {typeCounts.ready}
+                            </td>
+                            <td className="px-3 py-3.5 text-center text-ink">
+                              {typeCounts.notReady}
+                            </td>
+                            <td className="px-3 py-3.5 text-center text-ink">
+                              {typeCounts.blocked}
+                            </td>
+                            <td className="px-3 py-3.5 text-right">
+                              <Link
+                                href={`${roomsHref}/types/${type.offerId}`}
+                                aria-label={`View ${type.name} details`}
+                                className={cn(
+                                  "inline-flex rounded text-ink-muted hover:text-brand-600",
+                                  focusRing,
+                                )}
+                              >
+                                <ChevronRight className="size-4" />
+                              </Link>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </Paged>
             <p className="mt-4 text-xs text-ink-muted">
               Ready, Not ready and Blocked refer to vacant rooms in this
               snapshot. Availability for a stay must be checked by date.
@@ -463,7 +472,11 @@ function OperationsView({
                 tone="bg-[#fef3e6] text-[#b25e09]"
                 title={`${plural(dirty, "room")} awaiting cleaning`}
                 description="Vacant and unblocked"
-                href={`${propertyHref}/housekeeping`}
+                href={
+                  can("housekeeping.read")
+                    ? `${propertyHref}/housekeeping`
+                    : undefined
+                }
                 linkLabel="Housekeeping"
               />
               <AttentionRow
@@ -471,7 +484,11 @@ function OperationsView({
                 tone="bg-brand-50 text-brand-600"
                 title={`${plural(clean, "room")} awaiting inspection`}
                 description="Clean, not yet Ready"
-                href={`${propertyHref}/housekeeping`}
+                href={
+                  can("housekeeping.read")
+                    ? `${propertyHref}/housekeeping`
+                    : undefined
+                }
                 linkLabel="Housekeeping"
               />
               <AttentionRow
@@ -479,7 +496,11 @@ function OperationsView({
                 tone="bg-[#fdecec] text-danger"
                 title={`${plural(counts.blocked, "room")} blocked`}
                 description="Active maintenance restrictions"
-                href={`${propertyHref}/maintenance`}
+                href={
+                  can("maintenance.read")
+                    ? `${propertyHref}/maintenance`
+                    : undefined
+                }
                 linkLabel="Maintenance"
               />
             </ul>

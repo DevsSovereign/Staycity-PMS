@@ -48,6 +48,7 @@ import {
   SectionBlocks,
   periodMeta,
 } from "./section-report";
+import { toast } from "@/lib/toast/toast-store";
 
 const reportIcons: Record<string, LucideIcon> = {
   occupancy: BedDouble,
@@ -194,17 +195,32 @@ function ExportsPanel() {
   const [page, setPage] = useState(1);
   const exports = useQuery({
     queryKey: [...reportKeys.exports(propertyId), page],
-    queryFn: () => reportsApi.exports(propertyId, { page, pageSize: 10 }),
+    queryFn: () => reportsApi.exports(propertyId, { page, pageSize: 7 }),
   });
   const download = useDownloadExport();
   const refresh = () =>
     client.invalidateQueries({ queryKey: reportKeys.exports(propertyId) });
+  const notify = (item: ReportExport) =>
+    toast(
+      exportFailed(item)
+        ? {
+            title: exportStatusLabel(item),
+            description: exportFailureReason(item) ?? undefined,
+            tone: "danger",
+          }
+        : {
+            title: exportReady(item) ? "Report ready" : exportStatusLabel(item),
+            tone: exportReady(item) ? "success" : "info",
+          },
+    );
   const retry = useMutation({
     mutationFn: (id: string) => reportsApi.retryExport(propertyId, id),
+    onSuccess: notify,
     onSettled: refresh,
   });
   const check = useMutation({
     mutationFn: (id: string) => reportsApi.exportStatus(propertyId, id),
+    onSuccess: notify,
     onSettled: refresh,
   });
   const error = download.error ?? retry.error ?? check.error;

@@ -367,6 +367,7 @@ export function CapacityConflictPage({
   typeName,
   types,
 }: PhysicalRoomProps) {
+  const { can } = useWorkspace();
   const searchParams = useSearchParams();
   const to = searchParams.get("to");
   const preview = useChangePreview(
@@ -409,12 +410,14 @@ export function CapacityConflictPage({
         >
           Back to edit
         </Link>
-        <Link
-          href={`/properties/${propertyId}/reservations`}
-          className={cn(primaryButton, buttonSize)}
-        >
-          Review reservations
-        </Link>
+        {can("reservations.read") ? (
+          <Link
+            href={`/properties/${propertyId}/reservations`}
+            className={cn(primaryButton, buttonSize)}
+          >
+            Review reservations
+          </Link>
+        ) : null}
       </div>
     </div>
   );
@@ -586,6 +589,10 @@ export function ReviewRoomTypeChange({
     onSuccess: async () => {
       operation.settle();
       await refresh();
+      toast({
+        title: "Room type changed",
+        description: `Room ${room.identifier} was moved to its new room type.`,
+      });
       const params = new URLSearchParams({ from: room.offerId, to });
       router.push(`${href}/change-type/done?${params.toString()}`);
     },

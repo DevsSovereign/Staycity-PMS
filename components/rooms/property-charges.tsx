@@ -3,7 +3,6 @@
 import { ReceiptText } from "lucide-react";
 import { humanize } from "@/lib/api/labels";
 import type { SetupRecords, TermsCharge } from "@/lib/api/setup";
-import { longStamp } from "@/lib/rooms/format";
 import {
   formatMoney,
   isUnitKind,
@@ -13,7 +12,9 @@ import {
 } from "@/lib/rooms/inventory";
 import { LoadError } from "../ui/load-error";
 import { PageSpinner } from "../ui/page-spinner";
-import { BackLink, SuccessBanner } from "./room-parts";
+import { ChargeDeclaration } from "./charge-declaration";
+import { GuestTermsCard } from "./guest-terms";
+import { BackLink } from "./room-parts";
 
 type Terms = NonNullable<SetupRecords["terms"]>;
 
@@ -171,13 +172,8 @@ export function PropertyCharges({ propertyId }: { propertyId: string }) {
         </p>
       </header>
 
-      {terms?.confirmedAt ? (
-        <SuccessBanner
-          title="Property charges confirmed"
-          description={`Confirmed · ${longStamp(terms.confirmedAt)}`}
-          className="mt-5"
-        />
-      ) : null}
+      <ChargeDeclaration currency={terms?.currency ?? null} />
+      <GuestTermsCard currency={terms?.currency ?? null} />
 
       {terms ? (
         <div className="mt-5 grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.52fr)]">

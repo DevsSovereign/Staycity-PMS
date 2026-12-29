@@ -16,6 +16,7 @@ import {
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { LoadError } from "@/components/ui/load-error";
+import { Paged } from "@/components/ui/paged";
 import { PageSpinner } from "@/components/ui/page-spinner";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import {
@@ -173,49 +174,59 @@ export function MaintenanceOverview() {
         </Panel>
         <Panel title="Rooms with Active Maintenance Blocks">
           {blocks.length ? (
-            <DataTable
-              columns={["Room", "Issue", "Severity", "Issue status", "Action"]}
-              minWidth="520px"
-            >
-              {blocks.map((block, index) => (
-                <tr key={block.id || `${block.spaceId}-${index}`}>
-                  <td className={cellClasses}>
-                    <span className="inline-block w-11 font-semibold text-ink">
-                      {block.identifier ?? "—"}
-                    </span>
-                    <span className="text-ink-muted">{block.roomType}</span>
-                  </td>
-                  <td className={cn(cellClasses, "text-ink")}>
-                    {block.issueTitle ?? block.reason ?? "—"}
-                  </td>
-                  <td className={cellClasses}>
-                    <SeverityPill
-                      value={block.severity}
-                      label={block.severityLabel}
-                    />
-                  </td>
-                  <td className={cellClasses}>
-                    {block.issueStatus ? (
-                      <StatusPill
-                        value={block.issueStatus}
-                        label={block.issueStatusLabel}
-                      />
-                    ) : (
-                      "—"
-                    )}
-                  </td>
-                  <td className={cellClasses}>
-                    {block.issueId ? (
-                      <ViewButton
-                        label="View issue"
-                        description={`View issue for room ${block.identifier ?? ""}`}
-                        href={`${issuesHref}/${block.issueId}`}
-                      />
-                    ) : null}
-                  </td>
-                </tr>
-              ))}
-            </DataTable>
+            <Paged rows={blocks} pageSize={5}>
+              {(pageRows) => (
+                <DataTable
+                  columns={[
+                    "Room",
+                    "Issue",
+                    "Severity",
+                    "Issue status",
+                    "Action",
+                  ]}
+                  minWidth="520px"
+                >
+                  {pageRows.map((block, index) => (
+                    <tr key={block.id || `${block.spaceId}-${index}`}>
+                      <td className={cellClasses}>
+                        <span className="inline-block w-11 font-semibold text-ink">
+                          {block.identifier ?? "—"}
+                        </span>
+                        <span className="text-ink-muted">{block.roomType}</span>
+                      </td>
+                      <td className={cn(cellClasses, "text-ink")}>
+                        {block.issueTitle ?? block.reason ?? "—"}
+                      </td>
+                      <td className={cellClasses}>
+                        <SeverityPill
+                          value={block.severity}
+                          label={block.severityLabel}
+                        />
+                      </td>
+                      <td className={cellClasses}>
+                        {block.issueStatus ? (
+                          <StatusPill
+                            value={block.issueStatus}
+                            label={block.issueStatusLabel}
+                          />
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td className={cellClasses}>
+                        {block.issueId ? (
+                          <ViewButton
+                            label="View issue"
+                            description={`View issue for room ${block.identifier ?? ""}`}
+                            href={`${issuesHref}/${block.issueId}`}
+                          />
+                        ) : null}
+                      </td>
+                    </tr>
+                  ))}
+                </DataTable>
+              )}
+            </Paged>
           ) : (
             <EmptyState
               icon={ShieldCheck}
@@ -240,51 +251,58 @@ export function MaintenanceOverview() {
           }
         >
           {attention.length ? (
-            <DataTable
-              columns={[
-                "Issue",
-                "Location",
-                "Severity",
-                "Status",
-                "Assigned to",
-                "Reported on",
-                "Action",
-              ]}
-              minWidth="760px"
-            >
-              {attention.map((item) => (
-                <tr key={item.id || `${item.title}-${item.location}`}>
-                  <td className={cn(cellClasses, "font-semibold text-ink")}>
-                    {item.title}
-                  </td>
-                  <td className={cn(cellClasses, "text-ink-muted")}>
-                    {item.location}
-                  </td>
-                  <td className={cellClasses}>
-                    <SeverityPill
-                      value={item.severity}
-                      label={item.severityLabel}
-                    />
-                  </td>
-                  <td className={cellClasses}>
-                    <StatusPill value={item.status} label={item.statusLabel} />
-                  </td>
-                  <td className={cn(cellClasses, "text-ink-muted")}>
-                    {item.technicianName ?? "Unassigned"}
-                  </td>
-                  <td className={cn(cellClasses, "text-ink-muted")}>
-                    {formatStamp(item.reportedAt)}
-                  </td>
-                  <td className={cellClasses}>
-                    <ViewButton
-                      label="View"
-                      description={`View ${item.title} in ${item.location}`}
-                      href={`${issuesHref}/${item.id}`}
-                    />
-                  </td>
-                </tr>
-              ))}
-            </DataTable>
+            <Paged rows={attention} pageSize={5}>
+              {(pageRows) => (
+                <DataTable
+                  columns={[
+                    "Issue",
+                    "Location",
+                    "Severity",
+                    "Status",
+                    "Assigned to",
+                    "Reported on",
+                    "Action",
+                  ]}
+                  minWidth="760px"
+                >
+                  {pageRows.map((item) => (
+                    <tr key={item.id || `${item.title}-${item.location}`}>
+                      <td className={cn(cellClasses, "font-semibold text-ink")}>
+                        {item.title}
+                      </td>
+                      <td className={cn(cellClasses, "text-ink-muted")}>
+                        {item.location}
+                      </td>
+                      <td className={cellClasses}>
+                        <SeverityPill
+                          value={item.severity}
+                          label={item.severityLabel}
+                        />
+                      </td>
+                      <td className={cellClasses}>
+                        <StatusPill
+                          value={item.status}
+                          label={item.statusLabel}
+                        />
+                      </td>
+                      <td className={cn(cellClasses, "text-ink-muted")}>
+                        {item.technicianName ?? "Unassigned"}
+                      </td>
+                      <td className={cn(cellClasses, "text-ink-muted")}>
+                        {formatStamp(item.reportedAt)}
+                      </td>
+                      <td className={cellClasses}>
+                        <ViewButton
+                          label="View"
+                          description={`View ${item.title} in ${item.location}`}
+                          href={`${issuesHref}/${item.id}`}
+                        />
+                      </td>
+                    </tr>
+                  ))}
+                </DataTable>
+              )}
+            </Paged>
           ) : (
             <EmptyState
               icon={ClipboardCheck}
@@ -313,46 +331,50 @@ export function MaintenanceOverview() {
           }
         >
           {activity.length ? (
-            <DataTable
-              columns={[
-                "Date & time",
-                "Location",
-                "Activity",
-                "Issue ref.",
-                "Updated by",
-              ]}
-              minWidth="640px"
-            >
-              {activity.map((item) => {
-                const { icon: Icon, className } = activityIcon(item.type);
-                return (
-                  <tr key={item.id}>
-                    <td className={cn(cellClasses, "text-ink-muted")}>
-                      {formatStamp(item.at)}
-                    </td>
-                    <td className={cn(cellClasses, "text-ink-muted")}>
-                      {item.location ?? "—"}
-                    </td>
-                    <td className={cn(cellClasses, "text-ink")}>
-                      <span className="flex items-center gap-2.5">
-                        <Icon
-                          className={cn("size-4 shrink-0", className)}
-                          strokeWidth={1.75}
-                          aria-hidden="true"
-                        />
-                        {item.title}
-                      </span>
-                    </td>
-                    <td className={cn(cellClasses, "text-ink-muted")}>
-                      {item.reference ?? "—"}
-                    </td>
-                    <td className={cn(cellClasses, "text-ink")}>
-                      {item.updatedBy ?? "—"}
-                    </td>
-                  </tr>
-                );
-              })}
-            </DataTable>
+            <Paged rows={activity} pageSize={5}>
+              {(pageRows) => (
+                <DataTable
+                  columns={[
+                    "Date & time",
+                    "Location",
+                    "Activity",
+                    "Issue ref.",
+                    "Updated by",
+                  ]}
+                  minWidth="640px"
+                >
+                  {pageRows.map((item) => {
+                    const { icon: Icon, className } = activityIcon(item.type);
+                    return (
+                      <tr key={item.id}>
+                        <td className={cn(cellClasses, "text-ink-muted")}>
+                          {formatStamp(item.at)}
+                        </td>
+                        <td className={cn(cellClasses, "text-ink-muted")}>
+                          {item.location ?? "—"}
+                        </td>
+                        <td className={cn(cellClasses, "text-ink")}>
+                          <span className="flex items-center gap-2.5">
+                            <Icon
+                              className={cn("size-4 shrink-0", className)}
+                              strokeWidth={1.75}
+                              aria-hidden="true"
+                            />
+                            {item.title}
+                          </span>
+                        </td>
+                        <td className={cn(cellClasses, "text-ink-muted")}>
+                          {item.reference ?? "—"}
+                        </td>
+                        <td className={cn(cellClasses, "text-ink")}>
+                          {item.updatedBy ?? "—"}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </DataTable>
+              )}
+            </Paged>
           ) : (
             <EmptyState
               icon={History}

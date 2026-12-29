@@ -1230,7 +1230,7 @@ const dateOptions = [
   { value: "90", label: "Last 90 days" },
 ];
 
-const activityPageSize = 10;
+const activityPageSize = 7;
 
 function ActivityTab({
   offer,

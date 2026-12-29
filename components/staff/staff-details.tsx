@@ -25,6 +25,7 @@ import {
 } from "@/components/staff/staff-ui";
 import { useStaffMember, useStaffRoles } from "@/components/staff/use-staff";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { toast } from "@/lib/toast/toast-store";
 import { cn } from "@/lib/utils/cn";
 
 function DetailsFrame({
@@ -57,7 +58,6 @@ export function StaffDetails({ staffId }: { staffId: string }) {
   const member = memberQuery.data ?? null;
 
   const [dialogKind, setDialogKind] = useState<StaffActionKind | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   const listHref = `/properties/${routeKey}/staff`;
@@ -71,12 +71,6 @@ export function StaffDetails({ staffId }: { staffId: string }) {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [successMessage]);
-
-  useEffect(() => {
-    if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 2800);
-    return () => window.clearTimeout(timer);
-  }, [toast]);
 
   const backLink = (
     <Link
@@ -116,11 +110,12 @@ export function StaffDetails({ staffId }: { staffId: string }) {
   const onCompleted = (kind: StaffActionKind) => {
     setDialogKind(null);
     if (kind === "remove" || kind === "cancel-invite") {
+      toast({ title: staffActionToast(kind, member) });
       router.push(listHref);
       return;
     }
     if (kind === "resend") setSuccessMessage(staffActionToast(kind, member));
-    else setToast(staffActionToast(kind, member));
+    else toast({ title: staffActionToast(kind, member) });
   };
 
   return (
@@ -370,15 +365,6 @@ export function StaffDetails({ staffId }: { staffId: string }) {
           message={successMessage}
           onClose={() => setSuccessMessage(null)}
         />
-      ) : null}
-
-      {toast ? (
-        <div
-          role="status"
-          className="fixed right-4 bottom-4 z-50 rounded-lg border border-line bg-surface px-4 py-3 text-xs font-semibold text-ink shadow-lg"
-        >
-          {toast}
-        </div>
       ) : null}
     </DetailsFrame>
   );

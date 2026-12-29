@@ -5,6 +5,7 @@ import { Toaster } from "@/components/ui/toaster";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { Sidebar } from "./sidebar";
 import { Topbar } from "./topbar";
+import { SectionGuard } from "@/components/workspace/section-guard";
 
 export function PmsShell({ children }: { children: ReactNode }) {
   const [navOpen, setNavOpen] = useState(false);
@@ -28,7 +29,9 @@ export function PmsShell({ children }: { children: ReactNode }) {
 
       <div className="relative flex min-w-0 flex-1 flex-col overflow-y-auto">
         <Topbar onOpenNav={() => setNavOpen(true)} />
-        <main className="flex flex-1 flex-col">{children}</main>
+        <main className="flex flex-1 flex-col">
+          <SectionGuard>{children}</SectionGuard>
+        </main>
       </div>
       <Toaster />
     </div>

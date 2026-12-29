@@ -120,7 +120,7 @@ export type TermsCharge = {
 };
 
 export type TermsInput = {
-  currency: string;
+  currency?: string;
   fees: TermsCharge[];
   taxes: TermsCharge[];
   depositRequired: boolean;
@@ -128,8 +128,76 @@ export type TermsInput = {
   cancellationPolicy: string;
   checkInTime: string;
   checkOutTime: string;
-  confirm: true;
+  confirm: boolean;
 };
+
+export type ChargeBasis = "FIXED" | "PERCENTAGE";
+
+export type ChargeAppliesTo =
+  "PER_STAY" | "PER_NIGHT" | "PER_GUEST" | "PER_GUEST_PER_NIGHT";
+
+export type ChargeCollection = "PAY_NOW" | "PAY_AT_PROPERTY";
+
+export type PropertyChargeInput = {
+  name: string;
+  basis: ChargeBasis;
+  amount: number;
+  appliesTo: ChargeAppliesTo;
+  collection: ChargeCollection;
+};
+
+export type PropertyCharge = {
+  id: string;
+  name: string;
+  basis: string;
+  amount: number | null;
+  appliesTo: string;
+  collection: string;
+  status: string | null;
+};
+
+export type PropertyCharges = {
+  declaration: string | null;
+  declaredAt: Timestamp | null;
+  declaredByName: string | null;
+  declarationValid: boolean;
+  effective: PropertyCharge[];
+  pendingReview: PropertyCharge[];
+};
+
+type Loose = Record<string, unknown>;
+
+function readCharge(value: unknown): PropertyCharge {
+  const raw = (value && typeof value === "object" ? value : {}) as Loose;
+  const str = (key: string) =>
+    typeof raw[key] === "string" ? (raw[key] as string) : "";
+  const amount = Number(raw.amount ?? raw.value);
+  return {
+    id: str("id"),
+    name: str("name"),
+    basis: str("basis"),
+    amount: Number.isFinite(amount) ? amount : null,
+    appliesTo: str("appliesTo"),
+    collection: str("collection"),
+    status: str("status") || null,
+  };
+}
+
+function readCharges(value: unknown): PropertyCharges {
+  const raw = (value && typeof value === "object" ? value : {}) as Loose;
+  const list = (key: string) =>
+    Array.isArray(raw[key]) ? (raw[key] as unknown[]).map(readCharge) : [];
+  const str = (key: string) =>
+    typeof raw[key] === "string" ? (raw[key] as string) : null;
+  return {
+    declaration: str("declaration"),
+    declaredAt: str("declaredAt"),
+    declaredByName: str("declaredByName"),
+    declarationValid: raw.declarationValid === true,
+    effective: list("effective"),
+    pendingReview: list("pendingReview"),
+  };
+}
 
 export const setupApi = {
   readiness: (propertyId: string) =>
@@ -153,6 +221,28 @@ export const setupApi = {
 
   saveTerms: (propertyId: string, body: TermsInput) =>
     request<unknown>("hms/setup/terms", { method: "PUT", propertyId, body }),
+
+  charges: (propertyId: string) =>
+    request<unknown>("hms/setup/charges", { propertyId }).then(readCharges),
+
+  addCharge: (propertyId: string, body: PropertyChargeInput) =>
+    request<unknown>("hms/setup/charges", {
+      method: "POST",
+      propertyId,
+      body,
+    }),
+
+  confirmCharges: (propertyId: string) =>
+    request<unknown>("hms/setup/charges/confirm", {
+      method: "POST",
+      propertyId,
+    }),
+
+  declareNoCharges: (propertyId: string) =>
+    request<unknown>("hms/setup/charges/declare-none", {
+      method: "POST",
+      propertyId,
+    }),
 
   retryPublication: (propertyId: string) =>
     request<unknown>("hms/publication/retry", { method: "POST", propertyId }),
@@ -178,4 +268,5 @@ export const setupKeys = {
   publication: (propertyId: string) =>
     ["setup", propertyId, "publication"] as const,
   records: (propertyId: string) => ["setup", propertyId, "records"] as const,
+  charges: (propertyId: string) => ["setup", propertyId, "charges"] as const,
 };

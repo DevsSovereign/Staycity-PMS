@@ -11,6 +11,7 @@ import {
   Search,
 } from "lucide-react";
 import Link from "next/link";
+import { Paged } from "@/components/ui/paged";
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import type { Offer } from "@/lib/api/inventory";
 import {
@@ -201,88 +202,100 @@ function OffersView({
           />
         </div>
 
-        <div className="mt-4 overflow-x-auto">
-          <table className="w-full min-w-[860px] text-left text-[13px]">
-            <thead>
-              <tr className="bg-canvas text-xs text-ink-muted">
-                {columns.map((column, index) => (
-                  <th
-                    key={column}
-                    scope="col"
-                    className={cn(
-                      "px-3 py-2.5 font-semibold whitespace-nowrap",
-                      index === 0 && "rounded-l-lg",
-                      index === columns.length - 1 && "rounded-r-lg",
-                    )}
-                  >
-                    {column}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {visible.map((offer) => {
-                const form = offerToForm(offer);
-                const state = offerStatus(offer);
-                return (
-                  <tr
-                    key={offer.id}
-                    className="border-b border-line last:border-b-0"
-                  >
-                    <td className="px-3 py-3.5 font-semibold text-ink">
-                      {offerName(offer)}
-                    </td>
-                    <td className="px-3 py-3.5 text-ink">
-                      {offerWords[offer.kind].one}
-                    </td>
-                    <td className="px-3 py-3.5 whitespace-nowrap text-ink">
-                      {guestCapacity(form)}
-                    </td>
-                    <td className="px-3 py-3.5 text-ink">{bedSummary(form)}</td>
-                    <td className="px-3 py-3.5 text-ink">{offer.registered}</td>
-                    <td className="px-3 py-3.5 text-ink">
-                      {formatMoney(offer.nightlyRate, offer.currency) ?? "—"}
-                    </td>
-                    <td className="px-3 py-3.5">
-                      {state ? (
-                        <Pill tone={state.tone}>{state.label}</Pill>
-                      ) : (
-                        "—"
-                      )}
-                    </td>
-                    <td className="px-3 py-3.5">
-                      <Link
-                        href={hrefs.offer(offer.id)}
-                        className={linkClasses}
+        <Paged
+          rows={visible}
+          resetKey={`${query}|${status}`}
+          summary={(range) =>
+            `Showing ${range} of ${plural(visible.length, distinct ? "result" : "unit type")}`
+          }
+        >
+          {(pageRows) => (
+            <div className="mt-4 overflow-x-auto">
+              <table className="w-full min-w-[860px] text-left text-[13px]">
+                <thead>
+                  <tr className="bg-canvas text-xs text-ink-muted">
+                    {columns.map((column, index) => (
+                      <th
+                        key={column}
+                        scope="col"
+                        className={cn(
+                          "px-3 py-2.5 font-semibold whitespace-nowrap",
+                          index === 0 && "rounded-l-lg",
+                          index === columns.length - 1 && "rounded-r-lg",
+                        )}
                       >
-                        View details
-                        <ChevronRight className="size-3.5" aria-hidden="true" />
-                      </Link>
-                    </td>
+                        {column}
+                      </th>
+                    ))}
                   </tr>
-                );
-              })}
-              {visible.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={columns.length}
-                    className="px-3 py-10 text-center text-[13px] text-ink-muted"
-                  >
-                    {offers.length === 0
-                      ? `No ${words.many.toLowerCase()} are set up yet.`
-                      : `No ${words.many.toLowerCase()} match your search or filter.`}
-                  </td>
-                </tr>
-              ) : null}
-            </tbody>
-          </table>
-        </div>
-        <p className="mt-4 text-xs text-ink-muted">
-          Showing{" "}
-          {distinct
-            ? plural(visible.length, "result")
-            : plural(visible.length, "unit type")}
-        </p>
+                </thead>
+                <tbody>
+                  {pageRows.map((offer) => {
+                    const form = offerToForm(offer);
+                    const state = offerStatus(offer);
+                    return (
+                      <tr
+                        key={offer.id}
+                        className="border-b border-line last:border-b-0"
+                      >
+                        <td className="px-3 py-3.5 font-semibold text-ink">
+                          {offerName(offer)}
+                        </td>
+                        <td className="px-3 py-3.5 text-ink">
+                          {offerWords[offer.kind].one}
+                        </td>
+                        <td className="px-3 py-3.5 whitespace-nowrap text-ink">
+                          {guestCapacity(form)}
+                        </td>
+                        <td className="px-3 py-3.5 text-ink">
+                          {bedSummary(form)}
+                        </td>
+                        <td className="px-3 py-3.5 text-ink">
+                          {offer.registered}
+                        </td>
+                        <td className="px-3 py-3.5 text-ink">
+                          {formatMoney(offer.nightlyRate, offer.currency) ??
+                            "—"}
+                        </td>
+                        <td className="px-3 py-3.5">
+                          {state ? (
+                            <Pill tone={state.tone}>{state.label}</Pill>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                        <td className="px-3 py-3.5">
+                          <Link
+                            href={hrefs.offer(offer.id)}
+                            className={linkClasses}
+                          >
+                            View details
+                            <ChevronRight
+                              className="size-3.5"
+                              aria-hidden="true"
+                            />
+                          </Link>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {visible.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={columns.length}
+                        className="px-3 py-10 text-center text-[13px] text-ink-muted"
+                      >
+                        {offers.length === 0
+                          ? `No ${words.many.toLowerCase()} are set up yet.`
+                          : `No ${words.many.toLowerCase()} match your search or filter.`}
+                      </td>
+                    </tr>
+                  ) : null}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Paged>
       </section>
     </PageShell>
   );
