@@ -15,6 +15,11 @@ import {
   type ReadinessCheckOption,
 } from "@/lib/api/operations";
 
+export function useCanAssignCleaners() {
+  const { can } = useWorkspace();
+  return can("housekeeping.write") && can("staff.read");
+}
+
 export function conditionLabel(room: {
   condition: SpaceCondition;
   conditionLabel?: string | null;

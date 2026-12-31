@@ -42,6 +42,7 @@ import {
   occupancyLabel,
   conditionLabel,
   listPageSize,
+  useCanAssignCleaners,
   useReadinessChecks,
   useWorkload,
 } from "./hk-shared";
@@ -70,6 +71,7 @@ function formatActivityDate(value: string) {
 export function HousekeepingRoomDetail({ roomId }: { roomId: string }) {
   const { propertyId, routeKey, can } = useWorkspace();
   const canWrite = can("housekeeping.write");
+  const canAssign = useCanAssignCleaners();
   const space = useQuery({
     queryKey: inventoryKeys.space(propertyId, roomId),
     queryFn: () => inventoryApi.space(propertyId, roomId),
@@ -200,7 +202,7 @@ export function HousekeepingRoomDetail({ roomId }: { roomId: string }) {
           ) : null}
           {room.condition === "DIRTY" &&
           canWrite &&
-          (room.assigneeId || room.taskId) ? (
+          (room.assigneeId || (room.taskId && canAssign)) ? (
             <button
               type="button"
               onClick={() =>
@@ -345,7 +347,7 @@ export function HousekeepingRoomDetail({ roomId }: { roomId: string }) {
                 ? "Last cleaning assignment"
                 : "Cleaning assignment"}
             </h2>
-            {room.condition !== "READY" && canWrite && room.taskId ? (
+            {room.condition !== "READY" && canAssign && room.taskId ? (
               <button
                 type="button"
                 onClick={() => setWorkflowAction("assign-cleaner")}

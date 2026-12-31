@@ -30,7 +30,11 @@ import {
   type HkRoom,
 } from "@/lib/api/operations";
 import { cn } from "@/lib/utils/cn";
-import { conditionLabel, formatActivityDate } from "./hk-shared";
+import {
+  conditionLabel,
+  formatActivityDate,
+  useCanAssignCleaners,
+} from "./hk-shared";
 
 const conditionStyles: Record<SpaceCondition, string> = {
   NOT_ASSESSED: "bg-canvas text-ink-muted",
@@ -162,6 +166,7 @@ export function HousekeepingOverview() {
   const historyHref = `/properties/${routeKey}/housekeeping/history`;
   const assessmentHref = `/properties/${routeKey}/housekeeping/assessment`;
   const canWrite = can("housekeeping.write");
+  const canAssign = useCanAssignCleaners();
   const overview = useQuery({
     queryKey: housekeepingKeys.overview(propertyId),
     queryFn: () => housekeepingApi.overview(propertyId),
@@ -590,7 +595,7 @@ export function HousekeepingOverview() {
                                 (room.condition === "CLEAN" && room.blocked) ||
                                 (room.condition === "DIRTY" &&
                                   !room.assigneeId &&
-                                  !room.taskId)
+                                  (!room.taskId || !canAssign))
                               }
                               onClick={() =>
                                 openWorkflow(
