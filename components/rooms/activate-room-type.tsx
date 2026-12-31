@@ -160,7 +160,7 @@ function ActivationView({
   const [confirmed, setConfirmed] = useState(false);
   const roomsHref = `/properties/${propertyId}/rooms`;
   const typeHref = `${roomsHref}/types/${offer.id}`;
-  const name = checklist.offer.name || offerName(offer);
+  const name = checklist.name || offerName(offer);
   const activate = useMutation({
     mutationFn: () =>
       inventoryApi.activate(
@@ -177,7 +177,7 @@ function ActivationView({
     },
   });
   const pending = activate.isPending;
-  const alreadyActive = checklist.offer.isActive && !pending;
+  const alreadyActive = checklist.isActive && !pending;
   const canActivate = workspace.can("inventory.write");
   const published = workspace.property.publicationStatus === "PUBLISHED";
 
@@ -301,9 +301,7 @@ function ActivationView({
                     {
                       label: "Offer",
                       value: (
-                        <Pill tone="gray">
-                          {humanize(checklist.offer.status)}
-                        </Pill>
+                        <Pill tone="gray">{humanize(checklist.status)}</Pill>
                       ),
                     },
                     {

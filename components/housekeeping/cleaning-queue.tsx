@@ -28,7 +28,11 @@ import {
   type HkRoom,
 } from "@/lib/api/operations";
 import { cn } from "@/lib/utils/cn";
-import { conditionLabel, listPageSize } from "./hk-shared";
+import {
+  conditionLabel,
+  listPageSize,
+  useCanAssignCleaners,
+} from "./hk-shared";
 
 type QueueFilter = "all" | "awaiting-cleaning" | "unassigned";
 
@@ -79,6 +83,7 @@ function QueueMetric({
 export function CleaningQueue() {
   const { propertyId, routeKey, can } = useWorkspace();
   const canWrite = can("housekeeping.write");
+  const canAssign = useCanAssignCleaners();
   const queue = useQuery({
     queryKey: housekeepingKeys.queue(propertyId, queueQuery),
     queryFn: () => housekeepingApi.queue(propertyId, queueQuery),
@@ -155,11 +160,13 @@ export function CleaningQueue() {
             label: "Mark clean",
             action: "mark-clean",
           } as const)
-        : ({
-            kind: "workflow",
-            label: "Assign cleaner",
-            action: "assign-cleaner",
-          } as const);
+        : canAssign
+          ? ({
+              kind: "workflow",
+              label: "Assign cleaner",
+              action: "assign-cleaner",
+            } as const)
+          : ({ kind: "view", label: "View Room" } as const);
     }
     if (room.condition === "CLEAN") {
       return {
