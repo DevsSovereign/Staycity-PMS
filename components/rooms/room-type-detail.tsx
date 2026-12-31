@@ -65,11 +65,7 @@ import {
 import { PageSpinner } from "../ui/page-spinner";
 import { SelectMenu } from "../ui/select-menu";
 import { focusRing } from "../maintenance/maintenance-parts";
-import {
-  AssessRoomsModal,
-  requirementLabel,
-  requirementTone,
-} from "./activate-room-type";
+import { requirementLabel, requirementTone } from "./activate-room-type";
 import { StopSellingModal } from "./restriction-modals";
 import { primaryButton } from "./room-parts";
 import {
@@ -203,9 +199,9 @@ export function RoomTypeDetail({ propertyId, offer }: DetailProps) {
   const images = offerImages(offer).map((image) => image.url);
   const form = offerToForm(offer);
   const counts = spaces.data ? countSpaces(spaces.data) : null;
-  const active = checklist.data?.offer.isActive ?? offer.isActive ?? null;
+  const active = checklist.data?.isActive ?? offer.isActive ?? null;
   const status = offerStatus({
-    status: offer.status ?? checklist.data?.offer.status,
+    status: offer.status ?? checklist.data?.status,
     isActive: active ?? undefined,
   });
   const draft = active === false && offer.registered === 0;
@@ -451,7 +447,6 @@ export function RoomTypeDetail({ propertyId, offer }: DetailProps) {
             countsError={spaces.error}
             checklist={checklist.data ?? null}
             checklistError={checklist.error}
-            spaces={spaces.data ?? []}
             propertyId={propertyId}
             onOpenActivity={setOpenActivity}
           />
@@ -562,7 +557,6 @@ function OverviewTab({
   countsError,
   checklist,
   checklistError,
-  spaces,
   propertyId,
   onOpenActivity,
 }: {
@@ -571,7 +565,6 @@ function OverviewTab({
   countsError: unknown;
   checklist: ActivationChecklist | null;
   checklistError: unknown;
-  spaces: Space[];
   propertyId: string;
   onOpenActivity: (activity: Activity) => void;
 }) {
@@ -639,10 +632,6 @@ function OverviewTab({
         <Pill tone="green">Open</Pill>
       )
     ) : null;
-  const notAssessed = spaces.filter(
-    (space) => !isRetiredSpace(space) && space.condition === "NOT_ASSESSED",
-  );
-
   return (
     <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
       <div className="flex flex-col gap-5">
@@ -719,12 +708,11 @@ function OverviewTab({
 
         {checklistError ? (
           <FormAlert error={checklistError} />
-        ) : checklist && !checklist.offer.isActive ? (
+        ) : checklist && !checklist.isActive ? (
           <ActivationCard
             propertyId={propertyId}
             offer={offer}
             checklist={checklist}
-            notAssessed={notAssessed}
           />
         ) : (
           <section className={cardClasses}>
@@ -772,15 +760,12 @@ function ActivationCard({
   propertyId,
   offer,
   checklist,
-  notAssessed,
 }: {
   propertyId: string;
   offer: Offer;
   checklist: ActivationChecklist;
-  notAssessed: Space[];
 }) {
   const { can } = useWorkspace();
-  const [assessing, setAssessing] = useState(false);
   const typeHref = `/properties/${propertyId}/rooms/types/${offer.id}`;
   const outstanding = new Set(checklist.outstanding);
 
@@ -788,20 +773,10 @@ function ActivationCard({
     <section className={cardClasses}>
       <div className="flex items-start justify-between gap-3">
         <h2 className="text-lg font-bold text-ink">Activation requirements</h2>
-        {!can("inventory.write") ? null : outstanding.has("rooms") ? (
+        {!can("inventory.write") ? null : outstanding.has("spaces") ? (
           <Link href={`${typeHref}/register`} className={smallOutlineButton}>
             Register rooms
           </Link>
-        ) : outstanding.has("assessment") &&
-          notAssessed.length &&
-          can("housekeeping.write") ? (
-          <button
-            type="button"
-            onClick={() => setAssessing(true)}
-            className={smallOutlineButton}
-          >
-            Record assessment
-          </button>
         ) : checklist.ready ? (
           <Link
             href={`${typeHref}/activate`}
@@ -821,7 +796,12 @@ function ActivationCard({
             key={row.key}
             className="flex items-center justify-between gap-4 py-3 text-[13px]"
           >
-            <dt className="text-ink-muted">{row.label}</dt>
+            <dt className="text-ink-muted">
+              {row.label}
+              {row.met || !row.detail ? null : (
+                <span className="mt-0.5 block text-xs">{row.detail}</span>
+              )}
+            </dt>
             <dd>
               <Pill tone={requirementTone(row.met)}>
                 {requirementLabel(row.met)}
@@ -832,16 +812,10 @@ function ActivationCard({
         <div className="flex items-center justify-between gap-4 py-3 text-[13px] last:pb-0">
           <dt className="text-ink-muted">Offer status</dt>
           <dd>
-            <Pill tone="gray">{humanize(checklist.offer.status)}</Pill>
+            <Pill tone="gray">{humanize(checklist.status)}</Pill>
           </dd>
         </div>
       </dl>
-      {assessing ? (
-        <AssessRoomsModal
-          rooms={notAssessed}
-          onClose={() => setAssessing(false)}
-        />
-      ) : null}
     </section>
   );
 }

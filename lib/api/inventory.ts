@@ -255,24 +255,76 @@ export type OfferUpdate = Partial<Omit<OfferInput, "kind">> & {
   proposedPublicName?: string;
 };
 
+export type ActivationRequirement = {
+  key: string;
+  label: string;
+  met: boolean;
+  detail: string | null;
+};
+
 export type ActivationChecklist = {
-  offer: {
-    id: string;
-    name: string;
-    kind: OfferKind;
-    status: string;
-    isActive: boolean;
-  };
+  offerId: string;
+  name: string;
+  status: string;
+  isActive: boolean;
+  registered: number | null;
+  approvedQuantity: number | null;
   ready: boolean;
-  requirements: {
-    key: string;
-    label: string;
-    met: boolean;
-    detail: string | null;
-  }[];
+  requirements: ActivationRequirement[];
   outstanding: string[];
   managementDeclarationRequired: boolean;
+  note: string | null;
 };
+
+type Loose = Record<string, unknown>;
+
+const MANAGEMENT_DECLARATION = "managementDeclaration";
+
+function asLoose(value: unknown): Loose {
+  return value && typeof value === "object" ? (value as Loose) : {};
+}
+
+function optionalText(value: unknown) {
+  return typeof value === "string" && value ? value : null;
+}
+
+function optionalNumber(value: unknown) {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function readChecklist(value: unknown): ActivationChecklist {
+  const raw = asLoose(value);
+  const requirements = (Array.isArray(raw.items) ? raw.items : []).map(
+    (item): ActivationRequirement => {
+      const row = asLoose(item);
+      return {
+        key: String(row.key ?? ""),
+        label: optionalText(row.label) ?? String(row.key ?? ""),
+        met: row.met === true,
+        detail: optionalText(row.requirement),
+      };
+    },
+  );
+  const unmet = requirements.filter((row) => !row.met);
+  const status = optionalText(raw.status) ?? "";
+  return {
+    offerId: String(raw.offerId ?? ""),
+    name: optionalText(raw.name) ?? "",
+    status,
+    isActive: status === "ACTIVE",
+    registered: optionalNumber(raw.registered),
+    approvedQuantity: optionalNumber(raw.approvedQuantity),
+    ready:
+      raw.ready === true ||
+      unmet.every((row) => row.key === MANAGEMENT_DECLARATION),
+    requirements,
+    outstanding: unmet.map((row) => row.key),
+    managementDeclarationRequired: unmet.some(
+      (row) => row.key === MANAGEMENT_DECLARATION,
+    ),
+    note: optionalText(raw.note),
+  };
+}
 
 export type SpaceRegistration = {
   identifiers?: string[];
@@ -384,9 +436,9 @@ export const inventoryApi = {
     }),
 
   activationChecklist: (propertyId: string, offerId: string) =>
-    request<ActivationChecklist>(`${offer(offerId)}/activation-checklist`, {
+    request<unknown>(`${offer(offerId)}/activation-checklist`, {
       propertyId,
-    }),
+    }).then(readChecklist),
 
   activate: (
     propertyId: string,

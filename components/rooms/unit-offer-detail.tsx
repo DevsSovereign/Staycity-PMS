@@ -177,13 +177,11 @@ function DetailView({
   const images = offerImages(offer).map((image) => image.url);
   const form = offerToForm(offer);
   const canWrite = can("inventory.write");
-  const active = checklist.data?.offer.isActive ?? offer.isActive ?? false;
+  const active = checklist.data?.isActive ?? offer.isActive ?? false;
   const status = checklist.data
     ? {
-        label: humanize(checklist.data.offer.status),
-        tone: checklist.data.offer.isActive
-          ? ("green" as const)
-          : ("gray" as const),
+        label: humanize(checklist.data.status),
+        tone: checklist.data.isActive ? ("green" as const) : ("gray" as const),
       }
     : offerStatus(offer);
   const requested = searchParams.get("tab");
@@ -823,17 +821,12 @@ function ActivationCard({
         Activate
       </button>
     ) : null
-  ) : data.outstanding.includes("rooms") ? (
+  ) : data.outstanding.includes("spaces") ? (
     workspace.can("inventory.write") ? (
       <Link href={hrefs.register(offer.id)} className={smallOutlineButton}>
         Register units
       </Link>
     ) : null
-  ) : data.outstanding.includes("assessment") &&
-    workspace.can("housekeeping.write") ? (
-    <Link href={hrefs.housekeeping} className={smallOutlineButton}>
-      Record assessment
-    </Link>
   ) : null;
 
   return (
@@ -886,6 +879,9 @@ function ActivationCard({
               />
               I confirm this offer is ready to be managed and sold.
             </label>
+          ) : null}
+          {data.note ? (
+            <p className="mt-3 text-xs text-ink-muted">{data.note}</p>
           ) : null}
           <FormAlert error={activate.error} className="mt-3" />
         </>
